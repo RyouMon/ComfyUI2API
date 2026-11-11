@@ -106,3 +106,14 @@
 .composer-tool:focus-visible { outline: 2px solid #99f6e4; outline-offset: 1px; }
 .composer-tool-accent { color: #99e1d7; }
 @media (prefers-reduced-motion: reduce) { .upload-tile, .composer-tool { transition: none; } }
+
+/* Keep long ComfyUI API JSON inside the form field instead of widening the page. */
+.json-editor {
+  field-sizing: fixed;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: auto;
+  resize: vertical;
+  white-space: pre;
+}
