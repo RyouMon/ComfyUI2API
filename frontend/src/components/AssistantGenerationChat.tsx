@@ -28,7 +28,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
+import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
 type MediaKind = 'image' | 'video' | 'audio'
 type AssistantGenerationChatProps = {
@@ -347,7 +347,6 @@ function ConversationSidebar() {
           </ThreadListItemPrimitive.Root>
         </SidebarMenuItem>}</ThreadListPrimitive.Items> : <p className="px-2 py-6 text-xs text-muted-foreground">新创作会保存在这里</p>}
       </SidebarMenu></SidebarGroup></SidebarContent>
-      <SidebarFooter className="border-t px-5 py-4 text-[11px] leading-5 text-muted-foreground">保存在此浏览器 · 切换会话不会中断生成</SidebarFooter>
     </ThreadListPrimitive.Root>
   </Sidebar>
 }

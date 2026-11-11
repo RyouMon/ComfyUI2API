@@ -913,9 +913,10 @@ class AdminStore:
                 data["context_ir_enabled"] = int(context_ir_enabled)
             if table == "model_guides":
                 skills = _decode_json(data.get("skills_json", existing_raw.get("skills_json")), [])
-                if not isinstance(skills, list) or any(not isinstance(x, dict) or not x.get("id") or not x.get("name") or not isinstance(x.get("content"), str) for x in skills):
-                    raise ValueError("指南 Skills 必须包含 id、名称和正文")
-                data["skills_json"] = _json(skills)
+                from .skill_packages import normalise
+                if not isinstance(skills, list):
+                    raise ValueError("指南 Skills 必须是数组")
+                data["skills_json"] = _json([normalise(s) for s in skills])
             if "config_json" in data and not isinstance(data["config_json"], str):
                 data["config_json"] = _json(data["config_json"])
             if not data:
@@ -955,7 +956,8 @@ class AdminStore:
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
         if "skills_json" in result:
-            result["skills_json"] = _decode_json(result["skills_json"], [])
+            from .skill_packages import materialize
+            result["skills_json"] = [materialize(s) for s in _decode_json(result["skills_json"], [])]
         if "workflows_json" in result:
             from .model_variants import provider_ids
             result["ir_provider_ids"] = provider_ids(result)
