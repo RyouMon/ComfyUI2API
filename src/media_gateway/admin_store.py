@@ -1,0 +1,858 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .official_skills import SKILL_ID, DEFAULT_SYSTEM, read_official, public_source, skill_bundle
+from .capabilities import model_capabilities, validate_generation_config
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _decode_json(value: Any, default: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if not value:
+        return default
+    try:
+        return json.loads(str(value))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+
+
+def _read_api_graph(path: Any) -> dict[str, Any] | None:
+    raw_path = str(path or '').strip()
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if not candidate.is_file():
+        return None
+    try:
+        payload = json.loads(candidate.read_text(encoding='utf-8'))
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _canonical_api_json(value: Any) -> tuple[str, dict[str, Any] | None]:
+    if value is None or value == '':
+        return '', None
+    payload = _decode_json(value, None)
+    if not isinstance(payload, dict) or not payload:
+        raise ValueError('ComfyUI API JSON 必须是非空对象')
+    for node_id, node in payload.items():
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError('ComfyUI API JSON 的节点 ID 必须是非空字符串')
+        if not isinstance(node, dict) or not isinstance(node.get('class_type'), str) or not node.get('class_type').strip():
+            raise ValueError(f'节点 {node_id} 必须包含 class_type')
+        if not isinstance(node.get('inputs'), dict):
+            raise ValueError(f'节点 {node_id} 必须包含 inputs 对象')
+    return _json(payload), payload
+
+
+def _default_input_bindings(graph: dict[str, Any]) -> list[dict[str, str]]:
+    candidates = [
+        ('prompt', '提示词', '8', 'value'),
+        ('seed', '随机种子', '60', 'noise_seed'),
+        ('media_state', '媒体引用状态', '2', 'media_state'),
+        ('mode', '生成模式', '3', 'mode'),
+        ('resolution', '分辨率', '3', 'resolution'),
+        ('ratio', '画面比例', '3', 'aspect_ratio'),
+        ('width', '画面宽度', '3', 'width'),
+        ('height', '画面高度', '3', 'height'),
+        ('seconds', '时长（秒）', '3', 'seconds'),
+        ('keyframe_role', '首尾帧角色', '3', 'keyframe_role'),
+        ('ref_image_size', '参考图尺寸', '3', 'ref_image_size'),
+        ('filename_prefix', '输出文件前缀', '7', 'filename_prefix'),
+    ]
+    result: list[dict[str, str]] = []
+    for key, label, node_id, field in candidates:
+        node = graph.get(node_id)
+        if isinstance(node, dict) and isinstance(node.get('inputs'), dict) and field in node['inputs']:
+            result.append({'key': key, 'label': label, 'node_id': node_id, 'field': field})
+    return result
+
+
+def _normalise_bindings(value: Any, graph: dict[str, Any], workflow_id: str) -> list[dict[str, str]]:
+    if value is None:
+        items: Any = _default_input_bindings(graph)
+    else:
+        items = _decode_json(value, None)
+        if not isinstance(items, list):
+            raise ValueError(f'工作流 {workflow_id} 的输入绑定必须是数组')
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise ValueError(f'工作流 {workflow_id} 的第 {index + 1} 个输入绑定必须是对象')
+        key = str(raw.get('key') or '').strip()
+        node_id = str(raw.get('node_id') or raw.get('nodeId') or '').strip()
+        field = str(raw.get('field') or '').strip()
+        label = str(raw.get('label') or key).strip() or key
+        if not key or not node_id or not field:
+            raise ValueError(f'工作流 {workflow_id} 的输入绑定必须包含 key、node_id 和 field')
+        if key in seen:
+            raise ValueError(f'工作流 {workflow_id} 的输入绑定 key 不能重复：{key}')
+        node = graph.get(node_id)
+        if not isinstance(node, dict) or not isinstance(node.get('inputs'), dict):
+            raise ValueError(f'工作流 {workflow_id} 的输入绑定节点不存在：{node_id}')
+        if field not in node['inputs']:
+            raise ValueError(f'工作流 {workflow_id} 的输入字段不存在：{node_id}.{field}')
+        seen.add(key)
+        result.append({'key': key, 'label': label, 'node_id': node_id, 'field': field})
+    return result
+
+
+def _guess_output_node_id(graph: dict[str, Any]) -> str:
+    for node_id, node in graph.items():
+        class_type = str(node.get('class_type') or '').lower() if isinstance(node, dict) else ''
+        if 'savevideo' in class_type or ('video' in class_type and 'output' in class_type) or 'output' in class_type:
+            return str(node_id)
+    return next(iter(graph), '7')
+
+
+def _materialise_workflow(raw: dict[str, Any]) -> dict[str, Any]:
+    item = dict(raw)
+    path = str(item.get('path') or item.get('workflow_path') or '').strip()
+    api_text = str(item.get('api_json') or '').strip()
+    graph: dict[str, Any] | None = None
+    if api_text:
+        try:
+            api_text, graph = _canonical_api_json(api_text)
+        except ValueError:
+            # Keep a readable admin response even if an old database row has bad JSON.
+            graph = None
+    elif path:
+        graph = _read_api_graph(path)
+        if graph is not None:
+            api_text = _json(graph)
+    item['path'] = path
+    item['api_json'] = api_text
+    if graph is not None:
+        try:
+            item['input_bindings'] = _normalise_bindings(item.get('input_bindings'), graph, str(item.get('id') or 'workflow'))
+        except ValueError:
+            item['input_bindings'] = []
+    else:
+        item['input_bindings'] = _decode_json(item.get('input_bindings'), [])
+    item['api_json_configured'] = bool(api_text)
+    return item
+
+
+def _legacy_workflow(row: dict[str, Any]) -> list[dict[str, Any]]:
+    path = str(row.get('workflow_path') or '').strip()
+    item = {
+        'id': 'default',
+        'name': '默认工作流',
+        'path': path,
+        'comfyui_url': str(row.get('comfyui_url') or ''),
+        'comfyui_token': str(row.get('comfyui_token') or ''),
+        'output_node_id': str(row.get('output_node_id') or '7'),
+        'enabled': True,
+    }
+    return [_materialise_workflow(item)]
+
+
+def _normalise_workflows(
+    value: Any,
+    *,
+    legacy: dict[str, Any] | None = None,
+    existing: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Validate and canonicalise the workflow list stored for a video model."""
+    if value is None:
+        items: Any = existing if existing else _legacy_workflow(legacy or {})
+    else:
+        items = _decode_json(value, None)
+    if not isinstance(items, list) or not items:
+        raise ValueError('视频模型至少需要配置一个 ComfyUI API JSON 工作流')
+
+    existing_by_id = {
+        str(item.get('id')): item
+        for item in (existing or [])
+        if isinstance(item, dict) and item.get('id')
+    }
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise ValueError(f'第 {index + 1} 个工作流配置必须是对象')
+        item_id = str(raw.get('id') or f'workflow-{index + 1}').strip()
+        if not item_id or item_id in seen:
+            raise ValueError('工作流 id 必须非空且唯一')
+        seen.add(item_id)
+        previous = existing_by_id.get(item_id, {})
+        path = str(raw.get('path') or raw.get('workflow_path') or previous.get('path') or previous.get('workflow_path') or '').strip()
+        api_value = raw['api_json'] if 'api_json' in raw else previous.get('api_json')
+        if api_value in (None, '') and path:
+            graph_from_path = _read_api_graph(path)
+            api_value = _json(graph_from_path) if graph_from_path is not None else ''
+        api_text, graph = _canonical_api_json(api_value)
+        if not api_text and not path:
+            raise ValueError(f'工作流 {item_id} 缺少 ComfyUI API JSON')
+        bindings_value = raw['input_bindings'] if 'input_bindings' in raw else previous.get('input_bindings')
+        bindings = _normalise_bindings(bindings_value, graph, item_id) if graph is not None else _decode_json(bindings_value, [])
+        token = raw.get('comfyui_token')
+        if token is None:
+            token = raw.get('token')
+        if token is None or not str(token).strip():
+            token = previous.get('comfyui_token', '')
+        comfyui_url = raw.get('comfyui_url') or raw.get('url') or previous.get('comfyui_url')
+        if not comfyui_url and legacy:
+            comfyui_url = legacy.get('comfyui_url')
+        output_node_id = raw.get('output_node_id') or previous.get('output_node_id')
+        if not output_node_id and legacy:
+            output_node_id = legacy.get('output_node_id')
+        output_node_id = str(output_node_id or '').strip()
+        output_explicit = 'output_node_id' in raw or 'output_node_id' in previous
+        api_json_explicit = 'api_json' in raw or bool(previous.get('api_json'))
+        if graph is not None and api_json_explicit and output_node_id not in graph:
+            if output_explicit:
+                raise ValueError(f'工作流 {item_id} 的输出节点不存在：{output_node_id}')
+            output_node_id = _guess_output_node_id(graph)
+        if not output_node_id:
+            output_node_id = '7'
+        result.append(
+            {
+                'id': item_id,
+                'name': str(raw.get('name') or previous.get('name') or item_id).strip() or item_id,
+                'path': path,
+                'api_json': api_text,
+                'input_bindings': bindings,
+                'comfyui_url': str(comfyui_url or '').strip(),
+                'comfyui_token': str(token or ''),
+                'output_node_id': output_node_id,
+                'enabled': bool(raw.get('enabled', previous.get('enabled', True))),
+            }
+        )
+    if not any(item['enabled'] for item in result):
+        raise ValueError('至少需要启用一个 ComfyUI API JSON 工作流')
+    return result
+
+
+def _public_workflows(workflows: Any) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for raw in workflows if isinstance(workflows, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        item = _materialise_workflow(raw)
+        item['comfyui_token_configured'] = bool(item.pop('comfyui_token', ''))
+        result.append(item)
+    return result
+
+
+def _default_workflow(settings: Settings) -> dict[str, Any]:
+    graph = _read_api_graph(settings.workflow_template_path)
+    item: dict[str, Any] = {
+        'id': 'default',
+        'name': '默认工作流',
+        'path': str(settings.workflow_template_path),
+        'comfyui_url': settings.comfyui_base_url,
+        'comfyui_token': settings.comfyui_bearer_token,
+        'output_node_id': settings.output_node_id,
+        'enabled': True,
+    }
+    if graph is not None:
+        item['api_json'] = _json(graph)
+        item['input_bindings'] = _default_input_bindings(graph)
+    return item
+
+
+class AdminStore:
+    """Small SQLite-backed control plane for providers, profiles, prompts and audit logs."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._connection: sqlite3.Connection | None = None
+        self._lock = threading.RLock()
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        if self._connection is None:
+            raise RuntimeError("AdminStore 尚未打开")
+        return self._connection
+
+    def open(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS llm_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'openai_compatible',
+                base_url TEXT NOT NULL,
+                chat_path TEXT NOT NULL DEFAULT '/chat/completions',
+                api_key TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS video_models (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                workflow_path TEXT NOT NULL,
+                workflows_json TEXT NOT NULL DEFAULT '[]',
+                comfyui_url TEXT NOT NULL,
+                comfyui_token TEXT NOT NULL DEFAULT '',
+                output_node_id TEXT NOT NULL DEFAULT '7',
+                context_ir_enabled INTEGER NOT NULL DEFAULT 0,
+                ir_provider_id TEXT,
+                system_prompt_id TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS prompt_skills (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS system_prompts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS request_logs (
+                id TEXT PRIMARY KEY,
+                task_id TEXT,
+                model_id TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'direct',
+                input_json TEXT NOT NULL,
+                normalized_json TEXT NOT NULL DEFAULT '{}',
+                ir_json TEXT,
+                output_json TEXT,
+                status TEXT NOT NULL DEFAULT 'accepted',
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at DESC);
+            """
+        )
+        columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(video_models)").fetchall()}
+        if "workflows_json" not in columns:
+            connection.execute("ALTER TABLE video_models ADD COLUMN workflows_json TEXT NOT NULL DEFAULT '[]'")
+            legacy_rows = connection.execute("SELECT * FROM video_models").fetchall()
+            for legacy_row in legacy_rows:
+                legacy = dict(legacy_row)
+                workflows = _normalise_workflows(None, legacy=legacy)
+                connection.execute(
+                    "UPDATE video_models SET workflows_json = ? WHERE id = ?",
+                    (_json(workflows), legacy["id"]),
+                )
+        else:
+            # Some early development databases already have the column but contain
+            # the empty default. Repair those rows with the same Python path.
+            legacy_rows = connection.execute(
+                "SELECT * FROM video_models WHERE workflows_json IS NULL OR workflows_json = '' OR workflows_json = '[]'"
+            ).fetchall()
+            for legacy_row in legacy_rows:
+                legacy = dict(legacy_row)
+                connection.execute(
+                    "UPDATE video_models SET workflows_json = ? WHERE id = ?",
+                    (_json(_normalise_workflows(None, legacy=legacy)), legacy["id"]),
+                )
+        connection.commit()
+        self._connection = connection
+
+    def close(self) -> None:
+        with self._lock:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+
+    def seed_defaults(self, settings: Settings) -> None:
+        now = utc_now()
+        default_workflow_json = _json([_default_workflow(settings)])
+        with self._lock:
+            rows = self.connection.execute("SELECT COUNT(*) AS n FROM llm_providers").fetchone()
+            if not rows or int(rows["n"]) == 0:
+                self.connection.executemany(
+                    """
+                    INSERT INTO llm_providers (id,name,kind,base_url,chat_path,api_key,model,enabled,config_json,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    [
+                        (
+                            "local-huihui-qwen38-q6",
+                            "本地 Huihui Qwen3.8 27B Q6",
+                            "local",
+                            settings.localai_base_url,
+                            "/chat/completions",
+                            settings.localai_api_key,
+                            settings.localai_model,
+                            1,
+                            _json({"source": "LocalAI", "role": "context-ir"}),
+                            now,
+                            now,
+                        ),
+                        (
+                            "spark-deepseek",
+                            "讯飞星火 DeepSeek",
+                            "spark",
+                            settings.spark_base_url,
+                            "/chat/completions",
+                            settings.spark_api_key,
+                            settings.spark_model,
+                            1 if settings.spark_api_key else 0,
+                            _json({"source": "Spark", "role": "context-ir"}),
+                            now,
+                            now,
+                        ),
+                    ],
+                )
+            vision_provider = self.connection.execute("SELECT id FROM llm_providers WHERE id = ?", ("local-huihui-qwen38-vision",)).fetchone()
+            if vision_provider is None:
+                self.connection.execute(
+                    """
+                    INSERT INTO llm_providers (id,name,kind,base_url,chat_path,api_key,model,enabled,config_json,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        "local-huihui-qwen38-vision",
+                        "本地 Huihui Qwen3.8 27B Vision",
+                        "local",
+                        settings.localai_base_url,
+                        "/chat/completions",
+                        settings.localai_api_key,
+                        "huihui-ai/Huihui-Qwen3.8-27B-abliterated_UD_Q8_K_XL_Vision",
+                        1,
+                        _json({"source": "LocalAI", "role": "media-understanding", "capabilities": ["vision"]}),
+                        now,
+                        now,
+                    ),
+                )
+            # Repair the default LocalAI provider in databases created before
+            # the explicit local provider kind was introduced.
+            self.connection.execute(
+                "UPDATE llm_providers SET kind = 'local' WHERE id = ? AND kind != 'local'",
+                ("local-huihui-qwen38-q6",),
+            )
+            skill = self.connection.execute("SELECT id FROM prompt_skills WHERE slug = 'h3-context-ir'").fetchone()
+            if skill is None:
+                self.connection.execute(
+                    """
+                    INSERT INTO prompt_skills (id,slug,name,description,content,enabled,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        "skill-h3-context-ir",
+                        "h3-context-ir",
+                        "MiniMax H3 Context IR",
+                        "把大白话意图、参考素材和镜头要求编排成可执行的 H3 提示词。",
+                        """你是 MiniMax H3 的 Context IR 编排器。把用户意图转换成可执行的视频提示词。\n\n规则：\n1. 保留用户的主体、动作、场景、时间、风格和情绪，不擅自改变创作目标。\n2. 如果存在参考素材，必须使用 <Picture N>、<Video N>、<Audio N> 标记，并且 N 只能来自输入素材清单。\n3. 输出应明确主体连续性、动作节奏、镜头运动、景别、光线、色彩、环境和音频；避免无关解释。\n4. 首尾帧素材必须尊重 firstFrame/lastFrame 语义，不能把它们当成普通参考图。\n5. 最终只返回 JSON：prompt、references、notes。references 是按执行顺序排列的素材引用。""",
+                        1,
+                        now,
+                        now,
+                    ),
+                )
+            official = self.connection.execute("SELECT id FROM prompt_skills WHERE id = ?", (SKILL_ID,)).fetchone()
+            if official is None:
+                self.connection.execute(
+                    "INSERT INTO prompt_skills (id,slug,name,description,content,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (SKILL_ID, "minimax-official-h3-prompt-writing", "MiniMax 官方 · H3 Prompt Writing",
+                     "MiniMax-AI/MiniMax-H3 官方原文，附基础模式和全能参考指南，按生成模式加载。",
+                     read_official("SKILL.md"), 1, now, now))
+                self.connection.execute(
+                    "UPDATE prompt_skills SET enabled=0, name=?, description=?, updated_at=? WHERE id=? AND name=?",
+                    ("H3 Context IR · 旧版自研规则", "旧版自研简化模板，已由官方技能替代，保留供查阅。", now,
+                     "skill-h3-context-ir", "MiniMax H3 Context IR"))
+            self.connection.execute(
+                "UPDATE system_prompts SET content=?,updated_at=? WHERE id=? AND content=?",
+                (DEFAULT_SYSTEM, now, "system-h3-context-ir",
+                 "你负责将自然语言视频意图编排为 MiniMax H3 可执行的六段式提示词。只输出 JSON，不输出 Markdown，不解释过程。"))
+            prompt = self.connection.execute("SELECT id FROM system_prompts WHERE name = 'H3 Context IR 默认系统提示词'").fetchone()
+            if prompt is None:
+                self.connection.execute(
+                    """
+                    INSERT INTO system_prompts (id,name,content,enabled,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?)
+                    """,
+                    (
+                        "system-h3-context-ir",
+                        "H3 Context IR 默认系统提示词",
+                        DEFAULT_SYSTEM,
+                        1,
+                        now,
+                        now,
+                    ),
+                )
+            model = self.connection.execute("SELECT id FROM video_models WHERE id = 'minimaxh3'").fetchone()
+            if model is None:
+                for values in (
+                    (
+                        "minimaxh3",
+                        "MiniMax H3",
+                        "用户直接提交完整 H3 提示词。",
+                        str(settings.workflow_template_path),
+                        default_workflow_json,
+                        settings.comfyui_base_url,
+                        settings.comfyui_bearer_token,
+                        settings.output_node_id,
+                        0,
+                        None,
+                        "system-h3-context-ir",
+                        1,
+                        _json({"sampling_profile": settings.default_acceleration}),
+                        now,
+                        now,
+                    ),
+                    (
+                        "minimaxh3-context-ir",
+                        "MiniMax H3 · Context IR（在线）",
+                        "用户用自然语言描述目标，由配置的在线 LLM 编排 H3 提示词和参考素材。",
+                        str(settings.workflow_template_path),
+                        default_workflow_json,
+                        settings.comfyui_base_url,
+                        settings.comfyui_bearer_token,
+                        settings.output_node_id,
+                        1,
+                        "spark-deepseek",
+                        "system-h3-context-ir",
+                        1,
+                        _json({"sampling_profile": settings.default_acceleration}),
+                        now,
+                        now,
+                    ),
+                    (
+                        "minimaxh3-local-context-ir",
+                        "MiniMax H3 · Context IR（本地）",
+                        "用户用自然语言描述目标，由本地 Huihui Qwen3.8 编排 H3 提示词和参考素材。",
+                        str(settings.workflow_template_path),
+                        default_workflow_json,
+                        settings.comfyui_base_url,
+                        settings.comfyui_bearer_token,
+                        settings.output_node_id,
+                        1,
+                        "local-huihui-qwen38-q6",
+                        "system-h3-context-ir",
+                        1,
+                        _json({"sampling_profile": settings.default_acceleration}),
+                        now,
+                        now,
+                    ),
+                ):
+                    self.connection.execute(
+                        """
+                        INSERT INTO video_models (id,name,description,workflow_path,workflows_json,comfyui_url,comfyui_token,output_node_id,context_ir_enabled,ir_provider_id,system_prompt_id,enabled,config_json,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        values,
+                    )
+            self.connection.commit()
+
+    def _list(self, table: str, order: str = "updated_at DESC") -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.connection.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
+        return [self._row(row) for row in rows]
+
+    def list_llm_providers(self) -> list[dict[str, Any]]:
+        return self._list("llm_providers")
+
+    def list_video_models(self) -> list[dict[str, Any]]:
+        return self._list("video_models")
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        skills = self._list("prompt_skills")
+        for item in skills:
+            if item["id"] == SKILL_ID:
+                item["source"] = public_source(item["content"])
+        return skills
+
+    def list_system_prompts(self) -> list[dict[str, Any]]:
+        return self._list("system_prompts")
+
+    def get(self, table: str, item_id: str) -> dict[str, Any] | None:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+            raise ValueError("不允许读取此配置表")
+        with self._lock:
+            row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
+        return self._row(row) if row else None
+
+    def get_with_secrets(self, table: str, item_id: str) -> dict[str, Any] | None:
+        if table not in {"llm_providers", "video_models"}:
+            raise ValueError("仅供应商和视频模型支持内部密钥读取")
+        with self._lock:
+            row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["config_json"] = _decode_json(result.get("config_json"), {})
+        if table == "video_models":
+            result["workflows_json"] = [_materialise_workflow(item) for item in (_decode_json(result.get("workflows_json"), _legacy_workflow(result)) or []) if isinstance(item, dict)]
+        return result
+
+    def get_raw(self, table: str, item_id: str) -> dict[str, Any] | None:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+            raise ValueError("不允许读取此配置表")
+        with self._lock:
+            row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_enabled_skill_text(self) -> str:
+        skills = [item for item in self.list_skills() if item.get("enabled")]
+        return "\n\n".join(f"## Skill: {item['name']}\n{item['content']}" for item in skills)
+
+    def get_skill_bundle(self, request: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+        return skill_bundle(self.list_skills(), request)
+
+    def create_request_log(self, *, model_id: str, mode: str, input_data: Any, normalized: Any, ir: Any = None) -> str:
+        log_id = "req_" + uuid.uuid4().hex
+        now = utc_now()
+        with self._lock:
+            self.connection.execute(
+                "INSERT INTO request_logs (id,model_id,mode,input_json,normalized_json,ir_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (log_id, model_id, mode, _json(input_data), _json(normalized), _json(ir) if ir is not None else None, now, now),
+            )
+            self.connection.commit()
+        return log_id
+
+    def update_request_log(self, log_id: str, **fields: Any) -> None:
+        allowed = {"task_id", "mode", "normalized_json", "ir_json", "output_json", "status", "error_message"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"不允许更新日志字段：{sorted(unknown)}")
+        fields = dict(fields)
+        if "normalized_json" in fields and not isinstance(fields["normalized_json"], str):
+            fields["normalized_json"] = _json(fields["normalized_json"])
+        if "ir_json" in fields and fields["ir_json"] is not None and not isinstance(fields["ir_json"], str):
+            fields["ir_json"] = _json(fields["ir_json"])
+        if "output_json" in fields and fields["output_json"] is not None and not isinstance(fields["output_json"], str):
+            fields["output_json"] = _json(fields["output_json"])
+        fields["updated_at"] = utc_now()
+        assignment = ", ".join(f"{name} = ?" for name in fields)
+        with self._lock:
+            self.connection.execute(f"UPDATE request_logs SET {assignment} WHERE id = ?", [*fields.values(), log_id])
+            self.connection.commit()
+
+    @staticmethod
+    def _decode_log_json(value: Any, default: Any = None) -> Any:
+        return _decode_json(value, default)
+
+    @staticmethod
+    def _log_summary(row: sqlite3.Row) -> dict[str, Any]:
+        task_status = row["task_status"]
+        return {
+            "id": row["id"],
+            "task_id": row["task_id"],
+            "model_id": row["model_id"],
+            "mode": row["mode"],
+            "status": row["status"],
+            "error_message": row["error_message"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "task": {
+                "status": task_status,
+                "progress": row["task_progress"],
+                "stage": row["task_stage"],
+                "error": {"code": row["task_error_code"], "message": row["task_error_message"]}
+                if row["task_error_message"] else None,
+            } if task_status else None,
+        }
+
+    def list_request_logs(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        """Return a compact list. Large input and IR JSON is loaded only on detail."""
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = self.connection.execute(
+                """
+                SELECT r.id, r.task_id, r.model_id, r.mode, r.status, r.error_message,
+                       r.created_at, r.updated_at,
+                       t.status AS task_status, t.progress AS task_progress, t.stage AS task_stage,
+                       t.error_code AS task_error_code, t.error_message AS task_error_message
+                FROM request_logs r LEFT JOIN tasks t ON t.id = r.task_id
+                ORDER BY r.created_at DESC LIMIT ? OFFSET ?
+                """,
+                (limit, max(0, offset)),
+            ).fetchall()
+        return [self._log_summary(row) for row in rows]
+
+    def get_request_log(self, log_id: str) -> dict[str, Any] | None:
+        """Return the complete request audit record with its task state."""
+        with self._lock:
+            row = self.connection.execute(
+                """
+                SELECT r.*, t.id AS joined_task_id, t.object AS task_object, t.status AS task_status,
+                       t.progress AS task_progress, t.model AS task_model, t.prompt AS task_prompt,
+                       t.seconds AS task_seconds, t.request_json AS task_request_json,
+                       t.created_at AS task_created_at, t.updated_at AS task_updated_at,
+                       t.started_at AS task_started_at, t.completed_at AS task_completed_at,
+                       t.comfy_prompt_id AS task_comfy_prompt_id, t.output_json AS task_output_json,
+                       t.video_path AS task_video_path, t.error_code AS task_error_code,
+                       t.error_message AS task_error_message, t.stage AS task_stage,
+                       t.cancel_json AS task_cancellation_json
+                FROM request_logs r LEFT JOIN tasks t ON t.id = r.task_id
+                WHERE r.id = ?
+                """,
+                (log_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        result = {
+            "id": row["id"],
+            "task_id": row["task_id"],
+            "model_id": row["model_id"],
+            "mode": row["mode"],
+            "status": row["status"],
+            "error_message": row["error_message"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "input": self._decode_log_json(row["input_json"], {}),
+            "normalized": self._decode_log_json(row["normalized_json"], {}),
+            "context_ir": self._decode_log_json(row["ir_json"], None),
+            "output": self._decode_log_json(row["output_json"], None),
+        }
+        if row["joined_task_id"]:
+            result["task"] = {
+                "id": row["joined_task_id"],
+                "object": row["task_object"],
+                "status": row["task_status"],
+                "progress": row["task_progress"],
+                "model": row["task_model"],
+                "prompt": row["task_prompt"],
+                "seconds": row["task_seconds"],
+                "request": self._decode_log_json(row["task_request_json"], {}),
+                "created_at": row["task_created_at"],
+                "updated_at": row["task_updated_at"],
+                "started_at": row["task_started_at"],
+                "completed_at": row["task_completed_at"],
+                "comfy_prompt_id": row["task_comfy_prompt_id"],
+                "output": self._decode_log_json(row["task_output_json"], None),
+                "video_path": row["task_video_path"],
+                "error": {"code": row["task_error_code"], "message": row["task_error_message"]}
+                if row["task_error_message"] else None,
+                "stage": row["task_stage"],
+                "cancellation": self._decode_log_json(row["task_cancellation_json"], None),
+            }
+        return result
+
+    def counts(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "llm_providers": int(self.connection.execute("SELECT COUNT(*) FROM llm_providers").fetchone()[0]),
+                "video_models": int(self.connection.execute("SELECT COUNT(*) FROM video_models").fetchone()[0]),
+                "skills": int(self.connection.execute("SELECT COUNT(*) FROM prompt_skills").fetchone()[0]),
+                "system_prompts": int(self.connection.execute("SELECT COUNT(*) FROM system_prompts").fetchone()[0]),
+                "requests": int(self.connection.execute("SELECT COUNT(*) FROM request_logs").fetchone()[0]),
+            }
+
+    def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
+        allowed_tables = {
+            "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "enabled", "config_json"},
+            "video_models": {"name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "system_prompt_id", "enabled", "config_json"},
+            "prompt_skills": {"slug", "name", "description", "content", "enabled"},
+            "system_prompts": {"name", "content", "enabled"},
+        }
+        if table not in allowed_tables:
+            raise ValueError("不支持的配置类型")
+        now = utc_now()
+        key = item_id or str(payload.get("id") or (table.rstrip("s") + "-" + uuid.uuid4().hex[:12]))
+        with self._lock:
+            existing_row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone()
+            existing_raw = dict(existing_row) if existing_row else {}
+            data = {key_name: value for key_name, value in payload.items() if key_name in allowed_tables[table]}
+            if table == "video_models":
+                validate_generation_config(_decode_json(payload.get("config_json", existing_raw.get("config_json")), {}))
+                existing_workflows = _decode_json(existing_raw.get("workflows_json"), None)
+                if not isinstance(existing_workflows, list) or not existing_workflows:
+                    existing_workflows = _legacy_workflow(existing_raw) if existing_raw else None
+                workflow_value = payload.get("workflows_json", payload.get("workflows"))
+                legacy = {
+                    "workflow_path": payload.get("workflow_path", existing_raw.get("workflow_path", "")),
+                    "comfyui_url": payload.get("comfyui_url", existing_raw.get("comfyui_url", "")),
+                    "comfyui_token": payload.get("comfyui_token", existing_raw.get("comfyui_token", "")),
+                    "output_node_id": payload.get("output_node_id", existing_raw.get("output_node_id", "7")),
+                }
+                if workflow_value is None and existing_workflows:
+                    # Keep a legacy PATCH compatible: scalar fields update the first workflow.
+                    workflow_value = [dict(item) for item in existing_workflows]
+                    if workflow_value:
+                        first = workflow_value[0]
+                        for field in ("workflow_path", "comfyui_url", "comfyui_token", "output_node_id", "api_json", "input_bindings"):
+                            if field in payload:
+                                first[{"workflow_path": "path"}.get(field, field)] = payload[field]
+                workflows = _normalise_workflows(workflow_value, legacy=legacy, existing=existing_workflows)
+                context_ir_enabled = bool(payload.get("context_ir_enabled", existing_raw.get("context_ir_enabled", False)))
+                if not context_ir_enabled and len(workflows) > 1:
+                    raise ValueError("关闭 Context IR 的视频模型只能配置一个 ComfyUI JSON 工作流")
+                selected = next((item for item in workflows if item["enabled"]), workflows[0])
+                data["workflows_json"] = _json(workflows)
+                data["workflow_path"] = selected["path"]
+                data["comfyui_url"] = selected["comfyui_url"]
+                data["comfyui_token"] = selected["comfyui_token"]
+                data["output_node_id"] = selected["output_node_id"]
+                data["context_ir_enabled"] = int(context_ir_enabled)
+            if "config_json" in data and not isinstance(data["config_json"], str):
+                data["config_json"] = _json(data["config_json"])
+            if not data:
+                raise ValueError("配置内容不能为空")
+            if existing_row:
+                data["updated_at"] = now
+                assignment = ", ".join(f"{name} = ?" for name in data)
+                self.connection.execute(f"UPDATE {table} SET {assignment} WHERE id = ?", [*data.values(), key])
+            else:
+                data["created_at"] = now
+                data["updated_at"] = now
+                columns = ["id", *data.keys()]
+                placeholders = ",".join("?" for _ in columns)
+                self.connection.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})", [key, *data.values()])
+            self.connection.commit()
+        return self.get(table, key) or {}
+
+    def delete(self, table: str, item_id: str) -> bool:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+            raise ValueError("不支持的配置类型")
+        with self._lock:
+            cursor = self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+            self.connection.commit()
+        return cursor.rowcount == 1
+
+    @staticmethod
+    def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        result = dict(row)
+        result["config_json"] = _decode_json(result.get("config_json"), {})
+        if "workflows_json" in result:
+            workflows = _decode_json(result.get("workflows_json"), _legacy_workflow(result))
+            result["workflows_json"] = _public_workflows(workflows)
+            result["workflows"] = result["workflows_json"]
+            result["capabilities"] = model_capabilities(result)
+        for key in ("enabled", "context_ir_enabled"):
+            if key in result:
+                result[key] = bool(result[key])
+        if "api_key" in result:
+            result["api_key_configured"] = bool(result.pop("api_key"))
+        if "comfyui_token" in result:
+            result["comfyui_token_configured"] = bool(result.pop("comfyui_token"))
+        return result
+
+

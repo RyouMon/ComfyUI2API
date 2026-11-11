@@ -1,0 +1,22 @@
+{
+  "workflow": "10-video/minimax-h3/30-minimax-h3-easy-unified-v01",
+  "source_sha256": "8160894c23cfbd448e75ea0e2f7197277d5864614d6356cd19bda9f63b234d65",
+  "version": "v001",
+  "adaptation": [
+    "Expand the source weight/acceleration/sampling subgraphs into their original leaf nodes for a single reference shot.",
+    "Select only the reference transformer; unused FL2VA and disabled quality/GPU switch branches are omitted.",
+    "Keep the source Easy media/context, Larry TurboSampler, optional rgthree stack, AdaLN compatibility, native AV decode and SaveVideo chain.",
+    "Freeze the registered profile at build time: pruned INT8 plus 6-step Larry, pruned INT8 native25, or full INT8 native25.",
+    "Connect a multiline text node so global optimize-on-run cannot rewrite frozen Agent text.",
+    "Remove all example media, text, prior output and machine-specific notes."
+  ],
+  "dependencies": [
+    "ComfyUI",
+    "comfyui-minimaxh3-easy",
+    "minimax-h3-audio-t8",
+    "rgthree-comfy",
+    "ComfyUI-PlagueKind-Nodes"
+  ],
+  "template_sha256": "d98af85b56dfa49642b971281340c96c89621cc3eebf940dc881c665b54e99a6",
+  "api_template_sha256": "919650761e172756afecb74594126cad60b3f4ec7db25dc4c9b26939aaa3165f"
+}

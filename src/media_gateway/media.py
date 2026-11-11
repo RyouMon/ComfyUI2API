@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import mimetypes
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from .config import Settings
+from .workflow import WorkflowError
+
+
+_MEDIA_FIELDS = ("images", "videos", "audios")
+_DEFAULT_MIME = {
+    "images": "image/png",
+    "videos": "video/mp4",
+    "audios": "audio/wav",
+}
+_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+}
+
+
+class MediaInputError(WorkflowError):
+    pass
+
+
+def _safe_name(value: Any, default: str) -> str:
+    raw = Path(str(value or "")).name
+    raw = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._")
+    return raw or default
+
+
+def _mime_from_name(name: str, fallback: str) -> str:
+    guessed, _ = mimetypes.guess_type(name)
+    return guessed or fallback
+
+
+def _extension(mime_type: str, name: str, fallback: str) -> str:
+    existing = Path(name).suffix.lower()
+    if existing and re.fullmatch(r"\.[a-z0-9]{1,8}", existing):
+        return existing
+    return _EXTENSIONS.get(mime_type.lower(), fallback)
+
+
+def _decode_base64(data: str, declared_mime: str) -> tuple[bytes, str]:
+    value = data.strip()
+    mime_type = declared_mime.strip() if declared_mime else ""
+    if value.startswith("data:"):
+        header, separator, encoded = value.partition(",")
+        if not separator or ";base64" not in header.lower():
+            raise MediaInputError("只支持 base64 或 data URL 的媒体输入")
+        mime_type = header[5:].split(";", 1)[0].strip() or mime_type
+        value = encoded
+    if not value:
+        raise MediaInputError("媒体 base64 数据为空")
+    try:
+        payload = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise MediaInputError("媒体 base64 数据无效") from exc
+    return payload, mime_type
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+async def _download(url: str, settings: Settings) -> tuple[bytes, str, str]:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise MediaInputError("媒体 URL 必须是 HTTP(S) 地址")
+    timeout = httpx.Timeout(settings.comfyui_timeout_seconds)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
+            return response.content, content_type, Path(parsed.path).name
+    except httpx.HTTPError as exc:
+        raise MediaInputError(f"下载媒体失败：{urlparse(url).netloc}") from exc
+
+
+def _stored_ref(path: Path, task_dir: Path, mime_type: str, name: str) -> dict[str, str]:
+    return {
+        "type": "file",
+        "path": path.relative_to(task_dir).as_posix(),
+        "mime_type": mime_type,
+        "name": name,
+    }
+
+
+async def materialize_request(request: dict[str, Any], settings: Settings, task_id: str) -> dict[str, Any]:
+    """Download/decode request media into the task directory for restart-safe execution."""
+    task_dir = settings.task_dir(task_id)
+    input_dir = task_dir / "inputs"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    normalized = {key: value for key, value in request.items() if key not in _MEDIA_FIELDS}
+    total_bytes = 0
+    async with httpx.AsyncClient(timeout=httpx.Timeout(settings.comfyui_timeout_seconds), follow_redirects=True) as client:
+        for field in _MEDIA_FIELDS:
+            entries = request.get(field) or []
+            if not isinstance(entries, list):
+                raise MediaInputError(f"{field} 必须是数组")
+            stored: list[dict[str, str]] = []
+            for index, raw in enumerate(entries, start=1):
+                if isinstance(raw, str):
+                    raw = {"type": "url", "url": raw}
+                if not isinstance(raw, dict):
+                    raise MediaInputError(f"{field}[{index}] 不是有效的媒体对象")
+                kind = str(raw.get("type") or "").strip().lower()
+                name = _safe_name(raw.get("name"), f"{field[:-1]}-{index}")
+                declared_mime = str(raw.get("mimeType") or raw.get("mime_type") or "").strip().lower()
+                if kind == "file":
+                    relative = Path(str(raw.get("path") or ""))
+                    source = (task_dir / relative).resolve()
+                    if not _inside(source, task_dir) or not source.is_file():
+                        raise MediaInputError(f"{field}[{index}] 的本地任务文件不存在")
+                    payload = source.read_bytes()
+                    mime_type = declared_mime or _mime_from_name(name, _DEFAULT_MIME[field])
+                elif kind == "url":
+                    url = str(raw.get("url") or "").strip()
+                    parsed = urlparse(url)
+                    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                        raise MediaInputError(f"{field}[{index}] 的 URL 必须是 HTTP(S) 地址")
+                    try:
+                        response = await client.get(url)
+                        response.raise_for_status()
+                    except httpx.HTTPError as exc:
+                        raise MediaInputError(f"下载 {field}[{index}] 失败：{parsed.netloc}") from exc
+                    payload = response.content
+                    response_mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                    mime_type = declared_mime or response_mime or _mime_from_name(name, _DEFAULT_MIME[field])
+                    if name == f"{field[:-1]}-{index}":
+                        name = _safe_name(Path(parsed.path).name, name)
+                elif kind == "base64":
+                    raw_data = raw.get("data")
+                    if not isinstance(raw_data, str):
+                        raise MediaInputError(f"{field}[{index}] 缺少 base64 data")
+                    payload, embedded_mime = _decode_base64(raw_data, declared_mime)
+                    mime_type = embedded_mime or _mime_from_name(name, _DEFAULT_MIME[field])
+                else:
+                    raise MediaInputError(f"{field}[{index}] 只支持 url、base64 或内部 file 类型")
+                if not payload:
+                    raise MediaInputError(f"{field}[{index}] 内容为空")
+                total_bytes += len(payload)
+                if total_bytes > settings.max_media_bytes:
+                    raise MediaInputError(
+                        f"本次参考素材总大小超过限制（{settings.max_media_bytes // 1024 // 1024} MiB）"
+                    )
+                extension = _extension(mime_type, name, {"images": ".bin", "videos": ".mp4", "audios": ".wav"}[field])
+                destination = input_dir / f"{field[:-1]}-{index:02d}{extension}"
+                destination.write_bytes(payload)
+                stored.append(_stored_ref(destination, task_dir, mime_type, name))
+            normalized[field] = stored
+    # Explicit frame fields alias entries in images; keep only stored references.
+    if request.get("first_frame") is not None:
+        normalized["first_frame"] = normalized["images"][0]
+    if request.get("last_frame") is not None:
+        normalized["last_frame"] = normalized["images"][-1]
+    if normalized.get("mode") == "reference" and not normalized.get("images") and not normalized.get("videos"):
+        raise MediaInputError("当前 MiniMax H3 图至少需要一张参考图或一个参考视频")
+    return normalized
+
+
+def task_input_path(task_dir: Path, reference: dict[str, Any]) -> Path:
+    relative = Path(str(reference.get("path") or ""))
+    path = (task_dir / relative).resolve()
+    if not _inside(path, task_dir) or not path.is_file():
+        raise MediaInputError("任务输入文件不存在或超出任务目录")
+    return path
+

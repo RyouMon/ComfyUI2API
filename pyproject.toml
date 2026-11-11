@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfyui2api"
+version = "0.4.0"
+description = "A creative generation API gateway for ComfyUI workflows, video, image and Context IR"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110,<1",
+  "httpx>=0.27,<1",
+  "Pillow>=10,<13",
+  "uvicorn[standard]>=0.23,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+
+
+
+[tool.setuptools.package-data]
+media_gateway = ["assets/*.ts", "assets/official/h3-prompt-writing/*", "assets/official/h3-prompt-writing/references/*"]

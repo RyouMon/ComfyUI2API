@@ -1,0 +1,55 @@
+# Local secrets and environment overrides
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / frontend build output
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Runtime state and generated artifacts
+data/
+artifacts/
+reports/
+*.log
+*.pid
+*.sqlite
+*.sqlite3
+*.db
+
+# Local Toonflow/browser checks
+.toonflow-check/
+.toonflow-check-*/
+
+# Media generated during local tests
+*.mp4
+*.webm
+*.mov
+*.wav
+*.mp3
+*.png
+*.jpg
+*.jpeg
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Generated packaging and TypeScript metadata
+*.egg-info/
+*.tsbuildinfo
+frontend/vite.config.js
+frontend/vite.config.d.ts
+

@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+
+from .config import Settings
+
+
+class LLMError(RuntimeError):
+    def __init__(self, message: str, code: str = "LLM_ERROR"):
+        super().__init__(message)
+        self.code = code
+
+
+def _strip_json(value: str) -> str:
+    text = value.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        return text[start : end + 1]
+    return text
+
+
+class OpenAICompatibleClient:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    async def complete(
+        self,
+        provider: dict[str, Any],
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int = 4096,
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
+        base_url = str(provider.get("base_url") or "").rstrip("/")
+        model = str(provider.get("model") or "").strip()
+        if not base_url or not model:
+            raise LLMError("LLM 供应商缺少接口地址或模型名称", "LLM_CONFIG_INVALID")
+        api_key = str(provider.get("api_key") or "").strip()
+        config = provider.get("config_json") if isinstance(provider.get("config_json"), dict) else {}
+        source = str(config.get("source") or "").strip().lower()
+        is_local_provider = provider.get("kind") == "local" or source == "localai"
+        if not api_key and not is_local_provider:
+            raise LLMError("LLM 供应商尚未配置 API Key", "LLM_KEY_MISSING")
+        path = str(provider.get("chat_path") or "/chat/completions")
+        url = path if path.startswith("http") else base_url + "/" + path.lstrip("/")
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "max_tokens": max_tokens,
+        }
+        if response_format is not None:
+            if is_local_provider:
+                payload["metadata"] = {
+                    "response_format": json.dumps(response_format, ensure_ascii=False, separators=(",", ":")),
+                    "chat_template_kwargs": json.dumps({"enable_thinking": False}, separators=(",", ":")),
+                }
+            else:
+                payload["response_format"] = response_format
+        elif is_local_provider:
+            payload["metadata"] = {
+                "chat_template_kwargs": json.dumps({"enable_thinking": False}, separators=(",", ":")),
+            }
+        timeout = httpx.Timeout(self.settings.comfyui_timeout_seconds, connect=20.0)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, headers=headers, json=payload)
+        except httpx.TimeoutException as exc:
+            raise LLMError("LLM 请求超时", "LLM_TIMEOUT") from exc
+        except httpx.RequestError as exc:
+            raise LLMError("无法连接 LLM 供应商", "LLM_UNAVAILABLE") from exc
+        if response.status_code >= 400:
+            detail = response.text[:1000]
+            raise LLMError(f"LLM 返回 HTTP {response.status_code}: {detail}", "LLM_HTTP")
+        try:
+            result = json.loads(response.content.decode("utf-8"))
+            content = result["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise LLMError("LLM 响应缺少 choices.message.content", "LLM_PROTOCOL") from exc
+        if isinstance(content, list):
+            content = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content)
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError("LLM 没有返回内容", "LLM_PROTOCOL")
+        return content
