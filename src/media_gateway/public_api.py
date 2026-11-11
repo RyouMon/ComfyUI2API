@@ -1,0 +1,313 @@
+"""The production v1 contract shared by image and video clients."""
+from __future__ import annotations
+import base64
+import hashlib
+import json
+import math
+import mimetypes
+import uuid
+from pathlib import Path
+from typing import Literal
+import jsonschema
+from fastapi import APIRouter, Request, Response, Header, HTTPException, Query, Depends
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.security import HTTPBearer
+from comfyui2api_contract.models import (ImageGenerationRequest, VideoGenerationRequest, Task, TaskList,
+    TaskDetails, ModelList, ModelDescriptor, CancelRequest, ErrorResponse)
+from .models import VideoRequest, normalize_video_request, workflow_summaries
+from .images import normalize_image_request, source_value
+from .capabilities import model_capabilities
+from .tasks import TERMINAL_STATUSES
+from .audit import safe_json, read_json
+
+security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer")
+router = APIRouter(dependencies=[Depends(security)], responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}})
+
+
+def fail(status: int, code: str, message: str):
+    raise HTTPException(status, detail={"code": code, "message": message})
+
+
+def authenticate(request: Request):
+    settings = request.app.state.settings
+    if settings.gateway_auth_enabled and request.headers.get("authorization") != "Bearer " + settings.gateway_token and request.headers.get("x-gateway-token") != settings.gateway_token:
+        fail(401, "UNAUTHORIZED", "Gateway token 无效")
+
+
+def get_row(request, task_id):
+    authenticate(request)
+    row = request.app.state.manager.get(task_id)
+    if not row or row.get("deleted"):
+        fail(404, "TASK_NOT_FOUND", "任务不存在或已删除")
+    return row
+
+
+def public_model(profile, settings):
+    config = profile.get("config_json") or {}
+    kind = config.get("media_type", "video")
+    caps = dict(model_capabilities(profile))
+    dim = caps.pop("custom_dimensions")
+    caps["dimensions"] = {"custom": "custom" in caps["resolutions"], "width": {**dim, "default": max(1024, dim["min"])}, "height": {**dim, "default": max(1024, dim["min"])}}
+    aliases = {"first": "first_frame", "last": "last_frame", "first_last": "first_last_frame"}
+    caps["modes"] = [aliases.get(m["id"], m["id"]) for m in caps["modes"]]
+    caps["defaults"]["mode"] = aliases.get(caps["defaults"]["mode"], caps["defaults"]["mode"])
+    if kind == "image":
+        caps.pop("duration", None)
+        caps.pop("audio", None)
+        caps["defaults"].pop("duration", None)
+    else:
+        caps["duration"]["default"] = caps["defaults"]["duration"]
+        caps.update(max_reference_images=9, max_reference_videos=3, max_reference_audios=3,
+                    sampling_profiles=["h3-larry6", "h3-native25"], ref_image_sizes=["match", "1k", "1.5k", "2k", "original"])
+        caps["audio"].pop("description", None)
+        caps["defaults"].update(generate_audio=caps["audio"]["default"], sampling_profile=settings.default_acceleration, ref_image_size="match")
+    enabled = bool(profile.get("context_ir_enabled"))
+    return {"id": profile["id"], "name": profile["name"], "description": profile.get("description", ""), "type": kind,
+            "context_ir": {"enabled": enabled, "execution": "local" if str(profile.get("ir_provider_id", "")).startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False},
+            "workflows": [{"id": w["id"], "name": w["name"], "description": w.get("description", "")} for w in workflow_summaries(profile, settings) if w.get("enabled", True)],
+            "parameters_schema": config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}, "capabilities": caps}
+
+
+def task_view(row):
+    request = row["request"]
+    stage_map = {"uploading": "preparing_inputs", "building_workflow": "preparing_workflow", "submitting": "waiting_for_backend", "polling": "generating", "downloading": "saving_outputs", "recovered": "waiting_for_backend"}
+    stage = "finished" if row["status"] in TERMINAL_STATUSES else stage_map.get(row.get("stage"), row.get("stage") or "queued")
+    outputs = [{k: v for k, v in o.items() if k != "path"} for o in (row.get("output") or {}).get("assets", [])]
+    if not outputs and row.get("video_path") and row["status"] == "completed":
+        outputs = [{"id": "output-1", "type": "video", "role": "primary", "url": f"/v1/tasks/{row['id']}/outputs/output-1", "filename": row["id"] + ".mp4", "mime_type": "video/mp4", "duration": row.get("seconds")}]
+    cancellation = None
+    if row.get("cancel_requested_at"):
+        remote = (row.get("cancellation") or {}).get("comfyui") or {}
+        cancellation = {"requested_at": row["cancel_requested_at"], "reason": row.get("cancel_reason"), "status": "confirmed" if row["status"] == "cancelled" else "failed" if remote.get("state") == "error" else "pending"}
+        if remote.get("state") == "error":
+            cancellation["error"] = {"code": remote.get("code", "CANCEL_FAILED"), "message": remote.get("message", "取消失败"), "retryable": True}
+    return {"id": row["id"], "object": "generation.task", "type": row["object"], "model": row["model"], "status": "running" if row["status"] == "in_progress" else row["status"],
+            "stage": stage, "progress": row["progress"], "version": row.get("version", 1), "created_at": row["created_at"], "updated_at": row["updated_at"], "started_at": row.get("started_at"), "finished_at": row.get("completed_at"),
+            "outputs": outputs, "error": {"code": row["error_code"] or "GENERATION_FAILED", "message": row["error_message"] or "生成失败", "retryable": False} if row["status"] == "failed" else None,
+            "cancellation": cancellation, "metadata": request.get("metadata", {})}
+
+
+def normalize_video(body, settings, profile):
+    caps = public_model(profile, settings)["capabilities"]
+    defaults = caps["defaults"]
+    source = {"model": body.model, "prompt": next(c.text for c in body.content if c.type == "text"), "duration": body.duration or defaults["duration"], "ratio": body.ratio or defaults["ratio"], "resolution": body.resolution or defaults["resolution"], "width": body.width, "height": body.height, "seed": body.seed,
+              "generate_audio": body.generate_audio, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
+              "other": {**body.parameters, "ref_image_size": body.ref_image_size or "match"}, "images": [], "videos": [], "audios": []}
+    mode_map = {"text": "text", "first_frame": "endFrameOptional", "last_frame": "startFrameOptional", "first_last_frame": "startEndRequired", "reference": "reference"}
+    source["mode"] = mode_map[body.inferred_mode()]
+    order = []
+    for c in body.content:
+        if c.type == "text":
+            continue
+        field = {"image_url": "images", "video_url": "videos", "audio_url": "audios"}[c.type]
+        item = source_value(getattr(c, c.type).model_dump(exclude_none=True))
+        if c.role in ("first_frame", "last_frame"):
+            source["firstFrame" if c.role == "first_frame" else "lastFrame"] = item
+        else:
+            source[field].append(item)
+            order.append({"type": field[:-1], "index": len(source[field])})
+    source["referenceOrder"] = order
+    if body.sampling_profile is not None and body.sampling_profile not in caps["sampling_profiles"]:
+        raise ValueError("不支持的采样方案")
+    normalized = normalize_video_request(VideoRequest.model_validate(source), settings, profile)
+    normalized.update(media_type="video", metadata=body.metadata, parameters=body.parameters, explicit_workflow_id=body.workflow_id)
+    normalized["input_roles"] = {}
+    for kind in ("image", "video", "audio"):
+        entries = [{"role": c.role, "content_index": i} for i, c in enumerate(body.content) if c.type == kind + "_url"]
+        if kind == "image" and body.inferred_mode() in {"first_frame", "last_frame", "first_last_frame"}:
+            entries.sort(key=lambda e: 0 if e["role"] == "first_frame" else 1)
+        normalized["input_roles"][kind] = entries
+    normalized["prompt"] = source["prompt"]
+    return normalized
+
+
+async def accept(request, response, body, kind, key):
+    authenticate(request)
+    if not key or not key.strip() or len(key) > 200:
+        fail(422, "IDEMPOTENCY_KEY_REQUIRED", "必须提供 1–200 字符的 Idempotency-Key")
+    raw = body.model_dump(exclude_none=True)
+    fingerprint = hashlib.sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # This deployment has one authenticated gateway identity. Client metadata is never an authorization scope.
+    scope = "gateway:POST:" + request.url.path + ":" + key
+    task_id = "tsk_" + hashlib.sha256(scope.encode()).hexdigest()[:32]
+    manager, admin = request.app.state.manager, request.app.state.admin
+    async with manager.creation_lock:
+        existing = manager.get(task_id)
+        if existing:
+            if existing["request"].get("client_request_fingerprint") != fingerprint:
+                fail(409, "IDEMPOTENCY_CONFLICT", "相同 Idempotency-Key 已用于不同的请求内容")
+            if existing.get("deleted"):
+                fail(410, "IDEMPOTENCY_TASK_DELETED", "原任务已删除；重新生成请使用新标识")
+            response.status_code = 200
+            response.headers["Idempotency-Replayed"] = "true"
+            return task_view(existing)
+        profile = admin.get_with_secrets("video_models", body.model)
+        if not profile or not profile.get("enabled") or (profile.get("config_json") or {}).get("media_type", "video") != kind:
+            fail(422, "MODEL_CAPABILITY_MISMATCH", "模型不存在、停用或类型不匹配")
+        try:
+            schema = (profile.get("config_json") or {}).get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}
+            jsonschema.Draft202012Validator(schema).validate(body.parameters)
+            normalized = normalize_image_request(body, request.app.state.settings, profile) if kind == "image" else normalize_video(body, request.app.state.settings, profile)
+        except (ValueError, jsonschema.ValidationError) as exc:
+            fail(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
+        log_id = admin.create_request_log(model_id=body.model, mode="context-ir" if profile.get("context_ir_enabled") else "direct", input_data=raw, normalized=safe_json(normalized))
+        normalized.update(gateway_origin=str(request.base_url).rstrip("/"), request_log_id=log_id, client_request_fingerprint=fingerprint, original_request=raw)
+        row = await manager.create(normalized, task_id=task_id)
+    response.headers["Location"] = f"/v1/tasks/{task_id}"
+    response.headers["Retry-After"] = "2"
+    response.headers["Idempotency-Replayed"] = "false"
+    return task_view(row)
+
+
+@router.post("/v1/images/generations", tags=["图片生成"], response_model=Task, status_code=202, summary="创建图片生成任务", responses={200: {"model": Task}, 409: {"model": ErrorResponse}, 410: {"model": ErrorResponse}})
+async def create_image(request: Request, response: Response, body: ImageGenerationRequest, idempotency_key: str = Header(min_length=1, max_length=200)):
+    return await accept(request, response, body, "image", idempotency_key)
+
+@router.post("/v1/videos/generations", tags=["视频生成"], response_model=Task, status_code=202, summary="创建视频生成任务", responses={200: {"model": Task}, 409: {"model": ErrorResponse}, 410: {"model": ErrorResponse}})
+async def create_video(request: Request, response: Response, body: VideoGenerationRequest, idempotency_key: str = Header(min_length=1, max_length=200)):
+    return await accept(request, response, body, "video", idempotency_key)
+
+@router.get("/v1/models", tags=["模型目录"], response_model=ModelList, summary="列出图片与视频模型")
+async def list_models(request: Request, type: Literal["image", "video"] | None = None):
+    authenticate(request)
+    models = [public_model(p, request.app.state.settings) for p in request.app.state.admin.list_video_models() if p.get("enabled")]
+    return {"object": "list", "data": [m for m in models if type is None or m["type"] == type]}
+
+@router.get("/v1/models/{model_id}", tags=["模型目录"], response_model=ModelDescriptor, summary="查看模型能力")
+async def get_model(request: Request, model_id: str):
+    authenticate(request)
+    profile = request.app.state.admin.get("video_models", model_id)
+    if not profile or not profile.get("enabled"):
+        fail(404, "MODEL_NOT_FOUND", "模型不存在或已停用")
+    return public_model(profile, request.app.state.settings)
+
+@router.get("/v1/tasks", tags=["任务管理"], response_model=TaskList, summary="查询任务队列与历史")
+async def list_tasks(request: Request, limit: int = Query(50, ge=1, le=100), cursor: str | None = None, type: Literal["image", "video"] | None = None, status: Literal["queued", "running", "cancelling", "completed", "failed", "cancelled"] | None = None, model: str | None = None, session_id: str | None = None, client_id: str | None = None):
+    authenticate(request)
+    filters = [type, status, model, session_id, client_id]
+    before = None
+    if cursor:
+        try:
+            saved = json.loads(base64.urlsafe_b64decode(cursor))
+            if saved["filters"] != filters:
+                raise ValueError()
+            before = tuple(saved["before"])
+        except Exception:
+            fail(422, "INVALID_CURSOR", "游标无效或筛选条件发生变化")
+    rows = request.app.state.manager.store.list_tasks(limit=limit + 1, before=before, media_type=type, status=status, model=model, session_id=session_id, client_id=client_id)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = base64.urlsafe_b64encode(json.dumps({"before": [rows[-1]["created_at"], rows[-1]["id"]], "filters": filters}).encode()).decode() if more else None
+    return {"object": "list", "data": [task_view(r) for r in rows], "next_cursor": next_cursor, "has_more": more}
+
+@router.get("/v1/tasks/{task_id}", tags=["任务管理"], response_model=Task, summary="查看任务状态")
+async def get_task(request: Request, task_id: str):
+    return task_view(get_row(request, task_id))
+
+@router.post("/v1/tasks/{task_id}/cancel", tags=["任务管理"], response_model=Task, summary="明确取消指定任务")
+async def cancel_task(request: Request, task_id: str, body: CancelRequest | None = None):
+    get_row(request, task_id)
+    row = await request.app.state.manager.cancel(task_id, (body.reason if body else None) or "api_request")
+    return task_view(row)
+
+
+def input_assets(row):
+    assets = []
+    original = row["request"].get("original_request") or {}
+    content = original.get("content", [])
+    for field, kind in (("images", "image"), ("videos", "video"), ("audios", "audio")):
+        typed = [(i, c) for i, c in enumerate(content) if c.get("type") == kind + "_url"]
+        for index, entry in enumerate(row["request"].get(field) or [], 1):
+            if entry.get("type") != "file":
+                continue
+            aid = kind + "-" + str(index)
+            roles = row["request"].get("input_roles", {}).get(kind, [])
+            role_info = roles[index-1] if len(roles) >= index else {"role": typed[index-1][1]["role"], "content_index": typed[index-1][0]} if len(typed) >= index else {"role": "reference_" + kind, "content_index": None}
+            role = role_info["role"]
+            assets.append({"id": aid, "type": kind, "name": entry.get("name"), "role": role, "content_index": role_info["content_index"], "reference_index": index, "url": f"/v1/tasks/{row['id']}/inputs/{aid}", "mime_type": entry.get("mime_type", "application/octet-stream")})
+    return assets
+
+def observation_view(report: dict) -> list[dict]:
+    observations = []
+    for item in report.get("assets", report.get("items", [])):
+        visual = item.get("visual") or {}
+        pages = item.get("visual_pages") or []
+        summary = item.get("summary") or visual.get("description") or "\n".join(
+            p.get("description", "") for p in pages if p.get("description")) or None
+        limitations = item.get("limitations") or []
+        if isinstance(limitations, str):
+            limitations = [limitations]
+        limitations = list(limitations) + list(visual.get("uncertainties") or [])
+        for page in pages:
+            limitations.extend(page.get("uncertainties") or [])
+        if item.get("sampling", {}).get("sampled_not_every_frame"):
+            limitations.append("视频观察来自覆盖首尾的抽帧网格，不代表逐帧理解。")
+        audio_note = (item.get("audio") or {}).get("limitations")
+        if audio_note:
+            limitations.append(audio_note)
+        status = item.get("status")
+        observations.append({"input_id": str(item.get("id") or item.get("type", "image") + "-" + str(item.get("index", 1))),
+            "status": "completed" if status in ("complete", "completed") else "skipped" if status == "skipped" else "failed",
+            "summary": summary, "limitations": limitations})
+    if report.get("status") == "failed" and report.get("current_asset") and not any(o["input_id"] == report["current_asset"] for o in observations):
+        observations.append({"input_id": report["current_asset"], "status": "failed", "summary": None, "limitations": [str(report.get("error") or "素材理解失败")]})
+    return observations
+
+
+@router.get("/v1/tasks/{task_id}/details", tags=["任务管理"], response_model=TaskDetails, summary="查看原始输入、IR 与工作流执行过程")
+async def get_details(request: Request, task_id: str):
+    row = get_row(request, task_id)
+    req = row["request"]
+    folder = request.app.state.settings.task_dir(task_id)
+    ir = read_json(folder / "context_ir.json") or {}
+    original = req.get("original_request")
+    if not original:
+        original = {"model": row["model"], "content": [{"type": "text", "text": row["prompt"]}], "duration": int(row["seconds"])}
+    norm = {k: req.get(k) for k in ("model", "prompt", "negative_prompt", "workflow_id", "seed", "width", "height", "ratio", "resolution", "sampling_profile", "ref_image_size", "generate_audio", "n", "output_format")}
+    norm.update(type=row["object"], mode=req.get("generation_mode", req.get("mode", "text")), duration=int(req.get("seconds", 0)) if row["object"] == "video" else None, parameters=req.get("parameters", {}))
+    enabled = req.get("context_ir_enabled", False)
+    report = ir.get("media_understanding") or req.get("media_understanding") or read_json(folder / "understanding" / "manifest.json") or {}
+    observations = observation_view(report)
+    stages = []
+    for event in request.app.state.manager.store.events(task_id):
+        stages.append({"stage": event["stage"] or "queued", "status": "failed" if event["status"] == "failed" else "completed", "started_at": event["at"], "output": {"status": event["status"], "progress": event["progress"]}})
+    trace = read_json(folder / "ir_trace.json") or {}
+    if trace:
+        stages.append({"stage": "writing_prompt", "status": "completed" if trace.get("status") == "completed" else "failed" if trace.get("status") == "failed" else "running", "input": {"guide_id": (req.get("profile_config") or {}).get("guide_id"), "skills": safe_json(trace.get("skills", [])), "provider_model": trace.get("provider_model")}, "output": {"revised_prompt": ir.get("prompt"), "llm": trace.get("llm", {})}, "started_at": trace.get("started_at"), "finished_at": trace.get("completed_at"), "error": {"code": trace.get("error_code", "IR_PROTOCOL"), "message": trace["error"]} if trace.get("error") else None})
+    stages.append({"stage": "preparing_workflow", "status": "completed" if row.get("comfy_prompt_id") else "pending", "output": {"prompt_id": row.get("comfy_prompt_id"), "bindings": safe_json((read_json(folder / "workflow_metadata.json") or {}).get("bindings", []))}})
+    return {"task": task_view(row), "original_request": original, "inputs": input_assets(row), "normalized_request": norm, "context_ir": {"enabled": enabled, "status": "disabled" if not enabled else "completed" if req.get("context_ir_completed") else "failed" if row["status"] == "failed" else "pending" if row["status"] == "queued" else "running", "original_prompt": original.get("prompt") or next((c["text"] for c in original.get("content", []) if c.get("type") == "text"), ""), "revised_prompt": ir.get("prompt"), "selected_workflow_id": ir.get("workflow_id"), "media_observations": observations, "reference_plan": ir.get("references", []), "notes": ir.get("notes")}, "steps": stages}
+
+@router.get("/v1/tasks/{task_id}/inputs/{input_id}", tags=["任务管理"], response_class=FileResponse, summary="读取任务素材")
+async def get_input(request: Request, task_id: str, input_id: str):
+    row = get_row(request, task_id)
+    asset = next((a for a in input_assets(row) if a["id"] == input_id), None)
+    if not asset:
+        fail(404, "INPUT_NOT_FOUND", "任务素材不存在或尚未准备完毕")
+    from .media import task_input_path
+    entry = row["request"][asset["type"] + "s"][asset["reference_index"] - 1]
+    path = task_input_path(request.app.state.settings.task_dir(task_id), entry)
+    return FileResponse(path, media_type=asset["mime_type"])
+
+@router.get("/v1/tasks/{task_id}/outputs/{output_id}", tags=["任务管理"], response_class=FileResponse, summary="预览或下载产物")
+async def get_output(request: Request, task_id: str, output_id: str, download: bool = False):
+    row = get_row(request, task_id)
+    asset = next((a for a in (row.get("output") or {}).get("assets", []) if a["id"] == output_id), None)
+    if asset:
+        path = request.app.state.settings.task_dir(task_id) / asset["path"]
+    elif row.get("video_path") and output_id == "output-1":
+        path = Path(row["video_path"])
+        asset = {"mime_type": "video/mp4", "filename": task_id + ".mp4"}
+    else:
+        fail(404, "OUTPUT_NOT_FOUND", "产物不存在或尚未完成")
+    if not path.is_file():
+        fail(404, "OUTPUT_NOT_FOUND", "产物文件不存在")
+    return FileResponse(path, media_type=asset["mime_type"], filename=asset["filename"] if download else None)
+
+@router.delete("/v1/tasks/{task_id}", tags=["任务管理"], status_code=204, summary="删除已结束任务历史")
+async def delete_task(request: Request, task_id: str):
+    row = get_row(request, task_id)
+    if row["status"] not in TERMINAL_STATUSES:
+        fail(409, "TASK_NOT_TERMINAL", "运行中的任务不能删除，请明确取消后等待结束")
+    request.app.state.manager.store.update(task_id, deleted=1)
+    # Retain media while other task/session references may exist; tombstone prevents replay.
+    return Response(status_code=204)

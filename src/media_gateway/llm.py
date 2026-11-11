@@ -30,6 +30,7 @@ def _strip_json(value: str) -> str:
 class OpenAICompatibleClient:
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.last_response_metadata: dict[str, Any] = {}
 
     async def complete(
         self,
@@ -61,6 +62,11 @@ class OpenAICompatibleClient:
             "top_p": 0.9,
             "max_tokens": max_tokens,
         }
+        # DeepSeek's OpenAI-compatible API defaults to thinking. A prompt adapter
+        # needs a final caption; a reasoning-only reply can consume its entire budget.
+        deepseek = model.lower()
+        if "deepseek" in deepseek and ("flash" in deepseek or "v4" in deepseek):
+            payload["thinking"] = {"type": "enabled" if config.get("enable_thinking") is True else "disabled"}
         if response_format is not None:
             if is_local_provider:
                 payload["metadata"] = {
@@ -86,9 +92,17 @@ class OpenAICompatibleClient:
             raise LLMError(f"LLM 返回 HTTP {response.status_code}: {detail}", "LLM_HTTP")
         try:
             result = json.loads(response.content.decode("utf-8"))
-            content = result["choices"][0]["message"]["content"]
+            choice = result["choices"][0]
+            self.last_response_metadata = {
+                "finish_reason": choice.get("finish_reason"),
+                "usage": result.get("usage", {}),
+                "max_tokens": max_tokens,
+            }
+            content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMError("LLM 响应缺少 choices.message.content", "LLM_PROTOCOL") from exc
+        if choice.get("finish_reason") == "length":
+            raise LLMError(f"LLM 输出额度（{max_tokens} tokens）已耗尽，未获得完整提示词；请关闭推理模式或增加输出额度", "LLM_OUTPUT_LIMIT")
         if isinstance(content, list):
             content = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content)
         if not isinstance(content, str) or not content.strip():

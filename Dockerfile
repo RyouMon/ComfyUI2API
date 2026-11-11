@@ -18,11 +18,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FRONTEND_DIR=/app/frontend/dist
 
 COPY pyproject.toml ./
+RUN --mount=type=cache,target=/root/.cache/pip python -c "import subprocess,tomllib; deps=tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']; subprocess.check_call(['pip','install',*deps,'setuptools>=68','wheel'])"
 COPY src ./src
 COPY workflow ./workflow
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 
-RUN pip install --no-cache-dir .
+RUN pip install --no-deps --no-build-isolation .
 
 EXPOSE 19140
 CMD ["uvicorn", "media_gateway.main:app", "--host", "0.0.0.0", "--port", "19140"]

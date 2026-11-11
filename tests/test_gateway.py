@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import io
+from PIL import Image
 import sqlite3
 import tempfile
 import unittest
@@ -25,6 +27,9 @@ from media_gateway.workflow import EXPECTED_TEMPLATE_SHA256, _sha256, build_grap
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "workflow" / "API模板.json"
+_image = io.BytesIO()
+Image.new("RGB", (64,64), "teal").save(_image, format="PNG")
+PNG_BYTES = _image.getvalue()
 
 
 def make_settings(tmp: Path) -> Settings:
@@ -99,6 +104,8 @@ class MockComfy:
                 },
                 request=request,
             )
+        if request.method == "GET" and path == "/queue":
+            return httpx.Response(200, json={"queue_running": [], "queue_pending": []})
         if request.method == "GET" and path == "/view":
             return httpx.Response(200, content=b"MOCK-MP4", headers={"content-type": "video/mp4"}, request=request)
         if request.method == "GET" and path == "/system_stats":
@@ -143,7 +150,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 row = store.create("vid_schema_migration", request)
                 cancelled, changed = store.request_cancel(row["id"], "test")
                 self.assertTrue(changed)
-                self.assertEqual(cancelled["status"], "cancelled")
+                self.assertEqual(cancelled["status"], "cancelling")
                 self.assertIsNotNone(cancelled["cancellation"])
             finally:
                 store.close()
@@ -189,12 +196,13 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                     "context_ir_enabled": False,
                     "enabled": True,
                 }
-                with self.assertRaisesRegex(ValueError, "关闭 Context IR 的视频模型只能配置一个"):
+                with self.assertRaisesRegex(ValueError, "关闭 Context IR 的生成模型只能配置一个"):
                     admin.upsert("video_models", base, "workflow-cardinality")
 
+                admin.migrate_guides()
                 saved = admin.upsert(
                     "video_models",
-                    {**base, "context_ir_enabled": True},
+                    {**base, "context_ir_enabled": True, "ir_provider_id": "local-huihui-qwen38-q6", "config_json": {"guide_id": "minimax-h3"}},
                     "workflow-cardinality",
                 )
                 self.assertEqual([item["id"] for item in saved["workflows"]], ["local-workflow", "remote-workflow"])
@@ -376,7 +384,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                         ratio="16:9",
                         resolution="480P",
                         mode="reference",
-                        images=[{"type": "base64", "data": base64.b64encode(b"image").decode(), "mimeType": "image/png"}],
+                        images=[{"type": "base64", "data": base64.b64encode(PNG_BYTES).decode(), "mimeType": "image/png"}],
                     ),
                     settings,
                 )
@@ -407,14 +415,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client:
                     response = await client.post(
-                        "/v1/videos",
-                        json={
-                            "model": "minimax-h3-easy-unified-v1",
-                            "prompt": "api test",
-                            "duration": 1,
-                            "mode": "reference",
-                            "images": [{"type": "base64", "data": base64.b64encode(b"image").decode(), "mimeType": "image/png"}],
-                        },
+                        "/v1/videos/generations",
+                        headers={"Idempotency-Key": "video-api-test"},
+                        json={"model": "minimaxh3", "content": [{"type": "text", "text": "api test"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()}, "role": "reference_image"}], "duration": 1, "resolution": "360P"},
                     )
                     self.assertEqual(response.status_code, 202, response.text)
                     task_id = response.json()["id"]
@@ -462,8 +465,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(first["status"], "cancelled")
                 self.assertEqual(second["status"], "cancelled")
                 self.assertEqual(mock.cancel_calls, [prompt_id])
-                self.assertEqual(second["cancellation"]["comfyui"]["state"], "dispatched")
-                self.assertTrue(second["cancellation"]["comfyui"]["delivered"])
+                self.assertEqual(second["cancellation"]["comfyui"]["state"], "confirmed")
             finally:
                 await manager.stop()
 
@@ -494,7 +496,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await manager.stop()
 
-    async def test_event_stream_disconnect_cancels_only_that_task(self) -> None:
+    async def test_event_stream_disconnect_never_cancels_task(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             settings = replace(
@@ -529,14 +531,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 first = await anext(stream)
                 self.assertEqual(first["status"], "in_progress")
                 await stream.aclose()
-                deadline = asyncio.get_running_loop().time() + 1
-                while asyncio.get_running_loop().time() < deadline:
-                    current = manager.get(row["id"])
-                    if current["status"] == "cancelled" and mock.cancel_calls:
-                        break
-                    await asyncio.sleep(0.01)
-                self.assertEqual(manager.get(row["id"])["status"], "cancelled")
-                self.assertEqual(mock.cancel_calls, [prompt_id])
+                await asyncio.sleep(.05)
+                self.assertEqual(manager.get(row["id"])["status"], "in_progress")
+                self.assertEqual(mock.cancel_calls, [])
             finally:
                 await manager.stop()
 
@@ -573,10 +570,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 )
                 row = await manager.create(request)
                 await asyncio.wait_for(comfy.submit_started.wait(), timeout=2)
-                cancelled = await manager.cancel(row["id"])
-                self.assertEqual(cancelled["status"], "cancelled")
-                self.assertEqual(cancelled["cancellation"]["comfyui"]["state"], "submission_pending")
+                cancel_task = asyncio.create_task(manager.cancel(row["id"]))
+                await asyncio.sleep(.01)
                 comfy.release_submit.set()
+                cancelled = await asyncio.wait_for(cancel_task, 3)
+                self.assertEqual(cancelled["status"], "cancelled")
                 deadline = asyncio.get_running_loop().time() + 2
                 while asyncio.get_running_loop().time() < deadline:
                     if mock.cancel_calls:

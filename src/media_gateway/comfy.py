@@ -176,6 +176,7 @@ class ComfyUIClient:
         progress_callback: Any = None,
         output_node_id: str = "7",
         should_stop: Callable[[], bool] | None = None,
+        media_type: str = "video",
     ) -> list[ComfyOutput]:
         deadline = asyncio.get_running_loop().time() + self.settings.task_timeout_seconds
         while True:
@@ -191,7 +192,7 @@ class ComfyUIClient:
                 detail = str(messages)[-1500:] if messages else "ComfyUI 未提供失败原因"
                 raise ComfyUIError(f"ComfyUI 工作流执行失败：{detail}", "COMFYUI_JOB_FAILED")
             outputs = record.get("outputs")
-            files = self._collect_video_files(outputs, output_node_id)
+            files = self._collect_video_files(outputs, output_node_id, media_type)
             if files and (bool(status.get("completed")) or status_name in {"success", "completed", "done", ""}):
                 downloaded: list[ComfyOutput] = []
                 for item in files:
@@ -210,7 +211,7 @@ class ComfyUIClient:
                         await progress_callback(95)
                     return downloaded
             if status_name in {"success", "completed", "done"} and status.get("completed") and not files:
-                raise ComfyUIError("ComfyUI 已完成，但没有找到视频输出", "COMFYUI_NO_OUTPUT")
+                raise ComfyUIError("ComfyUI 已完成，但指定输出节点没有返回产物", "COMFYUI_NO_OUTPUT")
             if progress_callback is not None:
                 await progress_callback(25)
             await asyncio.sleep(self.settings.poll_seconds)
@@ -226,14 +227,14 @@ class ComfyUIClient:
         return response.content, content_type or "video/mp4"
 
     @staticmethod
-    def _collect_video_files(value: Any, preferred_node_id: str = "7") -> list[dict[str, str]]:
+    def _collect_video_files(value: Any, preferred_node_id: str = "7", media_type: str = "video") -> list[dict[str, str]]:
         found: list[dict[str, str]] = []
         seen: set[tuple[str, str, str]] = set()
 
         def visit(node: Any) -> None:
             if isinstance(node, dict):
                 filename = node.get("filename")
-                if isinstance(filename, str) and Path(filename).suffix.lower() in _VIDEO_SUFFIXES:
+                if isinstance(filename, str) and Path(filename).suffix.lower() in ({".png", ".jpg", ".jpeg", ".webp"} if media_type == "image" else _VIDEO_SUFFIXES):
                     item = {
                         "filename": filename,
                         "subfolder": str(node.get("subfolder") or "").replace("\\", "/").strip("/"),
@@ -251,6 +252,5 @@ class ComfyUIClient:
 
         if isinstance(value, dict) and preferred_node_id in value:
             visit(value[preferred_node_id])
-        visit(value)
         return found
 

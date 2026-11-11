@@ -1,0 +1,214 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设计决策 · ComfyUI2API</title><style>body{margin:0;background:#fafafa;color:#27272a;font:15px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1060px;margin:auto;padding:36px 24px 80px}nav{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:24px}a{color:#1d4ed8}h1{font-size:28px;line-height:1.4}h2{margin-top:36px;font-size:21px}table{border-collapse:collapse;width:100%;font-size:13px;display:block;overflow-x:auto}td,th{padding:10px 14px;border:1px solid #e4e4e7;vertical-align:top;text-align:left}th{background:#f4f4f5}code{background:#f4f4f5;border-radius:4px;padding:2px 4px;font-size:13px;overflow-wrap:anywhere}pre{padding:16px;border:1px solid #e4e4e7;background:white;border-radius:8px;overflow:auto}pre code{background:transparent;overflow-wrap:normal}li{margin:8px 0}p,td{overflow-wrap:anywhere}</style></head><body><main><nav><a href="/docs">← Swagger API 草案</a><a href="/openapi.json?download=true">下载 OpenAPI JSON</a></nav><h1>ComfyUI2API 媒体 API 设计草案 v1</h1>
+<p>状态：<code>draft-not-implemented</code>。核对日期：2026-11-11。</p>
+<p>这是请求/响应与生命周期契约，尚未替换生产接口。定义来自 <code>src/comfyui2api_contract</code> 的独立 FastAPI/Pydantic 声明。预览进程没有 production lifespan，不导入 <code>media_gateway</code>，不访问服务数据、LLM 或 ComfyUI。所有业务路由仅返回 501；Swagger 禁止试运行。结构非法的请求仍可返回标准 422，用于契约测试。</p>
+<h2>展示与导出</h2>
+<pre><code class="language-powershell">Set-Location D:\Projects\ComfyUI2API
+.\.venv\Scripts\python.exe docs\api-design\export.py
+.\.venv\Scripts\python.exe -m uvicorn comfyui2api_contract.api:app --app-dir src --host 127.0.0.1 --port 19142
+</code></pre>
+<ul>
+<li>Swagger：<code>http://127.0.0.1:19142/docs</code></li>
+<li>说明：<code>http://127.0.0.1:19142/design</code></li>
+<li>自动生成：<code>http://127.0.0.1:19142/openapi.json</code></li>
+<li>下载：<code>http://127.0.0.1:19142/openapi.json?download=true</code></li>
+<li>导出文件：本目录 <code>openapi.json</code></li>
+</ul>
+<h2>业务分组与 URL</h2>
+<table>
+<thead>
+<tr>
+<th>分组</th>
+<th>方法</th>
+<th>路径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>图片生成</td>
+<td>POST</td>
+<td>/v1/images/generations</td>
+</tr>
+<tr>
+<td>视频生成</td>
+<td>POST</td>
+<td>/v1/videos/generations</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>GET</td>
+<td>/v1/tasks</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>GET</td>
+<td>/v1/tasks/{task_id}</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>POST</td>
+<td>/v1/tasks/{task_id}/cancel</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>GET</td>
+<td>/v1/tasks/{task_id}/details</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>GET</td>
+<td>/v1/tasks/{task_id}/inputs/{input_id}</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>GET</td>
+<td>/v1/tasks/{task_id}/outputs/{output_id}</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>DELETE</td>
+<td>/v1/tasks/{task_id}</td>
+</tr>
+<tr>
+<td>辅助：模型目录</td>
+<td>GET</td>
+<td>/v1/models</td>
+</tr>
+<tr>
+<td>辅助：模型目录</td>
+<td>GET</td>
+<td>/v1/models/{model_id}</td>
+</tr>
+</tbody>
+</table>
+<p>两类创建首次返回 202 + Task；幂等重放返回 200 + 原任务当前快照。Location 指向统一查询 URL，Retry-After 提供轮询间隔。所有正式接口使用 Bearer Token，所有响应带 X-Request-ID。preview-only 的 501 是预览站保护，不代表最终生产实现。</p>
+<h2>选用与不采用</h2>
+<ol>
+<li>借鉴方舟与 MiniMax 视频 <code>content[] + type + role</code>，并保留 ordered 输入；不照搬视频专属查询 URL。</li>
+<li>图片接受 <code>prompt + images[]</code>，同一路由覆盖文生图和参考图；不按 MiniMax 再拆 /images/edits，降低客户端分支。每项素材为 <code>{url, name?}</code>。</li>
+<li>借鉴 MiniMax 尺寸互斥规则：<code>ratio + resolution</code> 与 <code>resolution=custom + width + height</code> 二选一，后者禁止 ratio。不默默忽略冲突或舍入不合法尺寸。</li>
+<li>图片 <code>n</code> 为准确数量，保留每个产物实际 seed；不用方舟 max_images 上限替代 n。部分失败保留成功产物，status=failed，error.details 列出失败的 0 基输出索引。</li>
+<li>借鉴 MiniMax <code>revised_prompt</code> 的可观测性：任务详情给出 Context IR 最终提示词、素材理解与编排、规范化字段、ComfyUI 提交结果。</li>
+<li>不采用图片同步、SSE、水印、供应商临时链接直接交付、云端账单字段、HTTP 回调、服务优先级、任意工作流透传、供应商文件协议 mm_file://。</li>
+<li>当前 H3 的 1–15 秒/步长 1、360P、尾帧单独生成、参考素材能力继续来自本地模型配置。不复制 MiniMax 云端 4 秒起步、768P/2K 等配额。</li>
+<li>本轮不加入独立 IR 预览或“基于供应商 task_id 再生成”接口。IR 由模型配置控制；重新生成在客户端回填参数后，用新幂等 key 创建任务。若未来需要先审阅 IR 再生成，可单独设计预处理资源，避免把它假装成成片任务。</li>
+</ol>
+<h2>请求与能力校验</h2>
+<ul>
+<li><code>model</code> 必填；选择直通、在线 IR 或本地 IR 模型，不额外开放请求级 LLM 凭据、system_prompt 覆盖或 IR 开关。</li>
+<li>公共字段：model、ratio、resolution、width、height、seed、workflow_id、parameters、metadata。</li>
+<li>视频：content（恰好一个非空 text）、可选 mode、duration、generate_audio、sampling_profile、ref_image_size。mode 可从 role 推导；显式值冲突则 422。</li>
+<li>图片：prompt、negative_prompt、images、mask、n、output_format。mask/negative_prompt/n/format 等都必须由模型明确支持；草案列出字段不表示现有后端已实现。</li>
+<li>视频首帧和尾帧各最多一张，不与 reference_* 混用；全能参考至少有一张图片或一个视频；数量、尺寸、格式、时长按模型能力校验。</li>
+<li>素材支持 HTTP(S) 和带 MIME 的 data URI；裸 Base64 先由客户端适配。允许服务器可达的本地 HTTP 地址，不接受客户端 file:// 和磁盘路径。引用本网关的 inputs/outputs URL 时走内部授权读取，不把网关 Token 发到外部 URL；下载外部媒体也不继承客户端鉴权头。</li>
+<li>数量/大小/类型/采样方案等约束按模型与服务配置，不把一家供应商限制硬编码为整个网关上限。</li>
+<li>标准 JSON 字段禁止额外 key；<code>parameters</code> 仅按该模型公开 JSON Schema 2020-12 放行，不能作为绕过标准字段校验的通道。声明为 disabled 的特性也不能放入 parameters 偷渡。</li>
+<li><code>workflow_id</code> 明确给定后不得由 IR 改选；IR 关闭只允许一个工作流，IR 开启可配置多个。公开 API 不返回工作流节点 JSON 和 ComfyUI/LLM 凭据。</li>
+<li>视觉素材必须先理解再写提示词；视频抽帧网格及局限记录在 media_observations。当前不引入音频理解；音频素材可按模型能力转交生成器，理解记录明确 skipped，不能据频谱编造语义。</li>
+<li>直通模型保留原始提示词。IR 不得修改显式指定的尺寸、时长、种子等生成参数；最终全部字段保存在 normalized_request。</li>
+</ul>
+<h2>可靠性和状态</h2>
+<p><code>queued → running → completed / failed</code>；活动任务显式取消：<code>queued / running → cancelling → cancelled</code>。已经确认的终态不可逆。取消操作失败时保留 cancellation.error 并继续追踪实际执行；不得仅因 HTTP 接受取消就把状态标为 cancelled。</p>
+<p>stage 细分素材准备、理解、写提示词、图映射、等待后端、生成、保存；不把 IR 阶段当独立生成任务。上游接单状态未知用 stage=submission_unknown，按回执核对，禁止盲目二次提交。终态失败允许保留部分 outputs。取消与完成竞态采用原子终态提交：在停止确认前真实完成且产物已保存时，可从 cancelling 转为 completed；取消确认一旦落盘，后到的回执不得改写 cancelled。</p>
+<ul>
+<li>Idempotency-Key 必填、最多 200 个 ASCII 非空白字符；身份+方法+路径为作用域，相同 key 不得重复入队。</li>
+<li>幂等至少持久化 24 小时，跨重启；同 key 不同参数 409；已删除任务在去重窗口内返回 410，不复活。</li>
+<li>先保存任务与幂等记录，再做耗时下载、理解和生成。参数错误 422 无任务，前端保留输入与重试按钮。</li>
+<li>同一任务更新 version 递增，前端按 task_id+version 接收；session_id 只负责关联，不得将另一会话结果写入当前消息。</li>
+<li>查看详情、路由切换、关页、断网、停止轮询不发取消。取消请求仅由用户点击停止或明确 API 调用触发。</li>
+<li>取消同时适用于图片/视频、IR/Comfy 阶段。仅对该任务的 ComfyUI prompt_id 发停止；不可使用可能误伤其他任务的全局中断。</li>
+<li>已完成任务再收到取消，返回原 completed。DELETE 仅可删除终态，活动任务返回 409；不把 DELETE 用作停止按钮。</li>
+<li>下载地址由网关持久化交付；二进制支持 Range/206/416，任务列表不塞原始媒体和执行大对象。</li>
+<li>历史详情中的 original_request 保留原始输入；重新生成使用 inputs 里的持久化素材 URL，避免原始外部链接过期。</li>
+</ul>
+<h2>旧字段迁移（下一实施阶段）</h2>
+<table>
+<thead>
+<tr>
+<th>旧字段或地址</th>
+<th>新契约</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>POST /v1/videos</td>
+<td>POST /v1/videos/generations</td>
+</tr>
+<tr>
+<td>/v1/videos/{id} 与 /v1/tasks/{id} 别名</td>
+<td>只保留 /v1/tasks/{id}</td>
+</tr>
+<tr>
+<td>/v1/videos/{id}/cancel</td>
+<td>/v1/tasks/{id}/cancel</td>
+</tr>
+<tr>
+<td>/v1/videos/{id}/content</td>
+<td>/v1/tasks/{id}/outputs/{output_id}</td>
+</tr>
+<tr>
+<td>prompt（视频）</td>
+<td>content 中唯一 text 项</td>
+</tr>
+<tr>
+<td>images / videos / audios / firstFrame / lastFrame / referenceOrder</td>
+<td>有序 content + 明确 role；各类型从 1 编号</td>
+</tr>
+<tr>
+<td>duration / seconds</td>
+<td>只留 duration（绑定层可映射到 seconds）</td>
+</tr>
+<tr>
+<td>generateAudio</td>
+<td>generate_audio</td>
+</tr>
+<tr>
+<td>workflowId</td>
+<td>workflow_id</td>
+</tr>
+<tr>
+<td>acceleration / sampling_profile</td>
+<td>sampling_profile</td>
+</tr>
+<tr>
+<td>other.ref_image_size</td>
+<td>ref_image_size</td>
+</tr>
+<tr>
+<td>other 与任意 extra</td>
+<td>已声明的 parameters</td>
+</tr>
+<tr>
+<td>in_progress</td>
+<td>running；成功仍是 completed</td>
+</tr>
+<tr>
+<td>video_url</td>
+<td>outputs[].url</td>
+</tr>
+<tr>
+<td>/events、cancel_on_disconnect、水印、stream</td>
+<td>新协议不提供</td>
+</tr>
+</tbody>
+</table>
+<p>后续需修改服务实现、聊天轮询/持久化和 Toonflow .ts 导出，再做真实图像/视频/取消端到端测试。Toonflow 可以分别实现 generateImage/generateVideo，再共享任务轮询和取消逻辑；供应商元数据和 models 继续用字面量。协议通过不等于已经实机生成。</p>
+<h2>开发校验</h2>
+<pre><code class="language-powershell">uv pip install --python .venv\Scripts\python.exe --target artifacts\api-design\tooling &quot;openapi-spec-validator&gt;=0.7,&lt;0.8&quot; &quot;Markdown&gt;=3.7,&lt;4&quot;
+.\.venv\Scripts\python.exe docs\api-design\export.py
+.\.venv\Scripts\python.exe docs\api-design\render.py
+.\.venv\Scripts\python.exe docs\api-design\validate.py
+.\.venv\Scripts\python.exe -m pytest tests\test_api_contract.py -q
+</code></pre>
+<p>工具依赖只装在忽略目录，不更改生产依赖。</p>
+<h2>来源与验证边界</h2>
+<ul>
+<li>MiniMax 图片指南：https://platform.minimax.cn/docs/guides/image-generation</li>
+<li>MiniMax 视频指南：https://platform.minimax.cn/docs/guides/video-generation</li>
+<li>MiniMax H3 创建：https://platform.minimax.cn/docs/api-reference/video-generation-v2-create</li>
+<li>MiniMax H3 查询：https://platform.minimax.cn/docs/api-reference/video-generation-v2-query</li>
+<li>MiniMax H3 删除：https://platform.minimax.cn/docs/api-reference/video-generation-v2-delete</li>
+<li>MiniMax H3 Context IR：https://platform.minimax.cn/docs/api-reference/video-generation-v2-h3-context-ir</li>
+<li>方舟官方文档与快照：<code>../api-reference/volcengine-ark/README.md</code></li>
+<li>当前网关依据：models.py、capabilities.py、workflow.py、tasks.py、main.py 和 context_ir.py。</li>
+</ul>
+<p>实际验证仅覆盖契约模型校验、示例、OpenAPI 生成和预览页面。模型能力动态校验、幂等存储、任务状态机、下载 Range 和取消行为属于待实施要求，预览 stub 不会执行它们。</p></main></body></html>

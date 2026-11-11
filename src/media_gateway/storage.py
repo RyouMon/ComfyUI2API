@@ -73,6 +73,8 @@ class TaskStore:
             "cancel_requested_at": "TEXT",
             "cancel_reason": "TEXT",
             "cancel_json": "TEXT",
+            "version": "INTEGER NOT NULL DEFAULT 1",
+            "deleted": "INTEGER NOT NULL DEFAULT 0",
         }
         for name, sql_type in additions.items():
             if name not in columns:
@@ -98,13 +100,14 @@ class TaskStore:
                 INSERT INTO tasks (
                     id, object, status, progress, model, prompt, seconds,
                     request_json, created_at, updated_at, stage
-                ) VALUES (?, 'video', 'queued', 0, ?, ?, ?, ?, ?, ?, 'queued')
+                ) VALUES (?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, 'queued')
                 """,
                 (
                     task_id,
+                    request.get("media_type", "video"),
                     str(request["model"]),
                     str(request["prompt"]),
-                    float(request["seconds"]),
+                    float(request.get("seconds", 0)),
                     json.dumps(request, ensure_ascii=False, separators=(",", ":")),
                     now,
                     now,
@@ -139,39 +142,23 @@ class TaskStore:
 
     def recover_in_progress(self) -> list[str]:
         with self._lock:
-            rows = self.connection.execute(
-                "SELECT id, comfy_prompt_id FROM tasks WHERE status = 'in_progress'"
-            ).fetchall()
-            recoverable: list[str] = []
-            now = utc_now()
+            rows = self.connection.execute("SELECT * FROM tasks WHERE status IN ('in_progress', 'running', 'cancelling') AND deleted=0").fetchall()
+            ids = []
             for row in rows:
-                if row["comfy_prompt_id"]:
-                    self.connection.execute(
-                        "UPDATE tasks SET status = 'queued', stage = 'recovered', updated_at = ? WHERE id = ?",
-                        (now, row["id"]),
-                    )
-                    recoverable.append(str(row["id"]))
-                else:
-                    self.connection.execute(
-                        """
-                        UPDATE tasks
-                        SET status = 'failed', stage = 'service_restart',
-                            error_code = 'SUBMISSION_UNKNOWN',
-                            error_message = '服务在提交到 ComfyUI 前重启，任务没有可安全恢复的远端任务 ID',
-                            updated_at = ?, completed_at = ?
-                        WHERE id = ?
-                        """,
-                        (now, now, row["id"]),
-                    )
+                # Known upstream IDs resume polling; pre-submit work is safe to restart.
+                # A cancellation stays pending until the upstream job is confirmed stopped.
+                new_status = "cancelling" if row["status"] == "cancelling" else "queued"
+                self.connection.execute("UPDATE tasks SET status=?, version=version+1, updated_at=? WHERE id=?", (new_status, utc_now(), row["id"]))
+                ids.append(str(row["id"]))
             self.connection.commit()
-        return recoverable
+            return ids
 
     def update(self, task_id: str, **fields: Any) -> _JSON:
         allowed = {
             "status", "progress", "updated_at", "started_at", "completed_at",
             "comfy_prompt_id", "output_json", "video_path", "error_code",
             "error_message", "stage", "cancel_requested_at", "cancel_reason",
-            "cancel_json", "request_json", "prompt",
+            "cancel_json", "request_json", "prompt", "deleted",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -187,7 +174,7 @@ class TaskStore:
         values = list(fields.values()) + [task_id]
         with self._lock:
             cursor = self.connection.execute(
-                f"UPDATE tasks SET {assignments} WHERE id = ?", values
+                f"UPDATE tasks SET version = version + 1, {assignments} WHERE id = ?", values
             )
             if cursor.rowcount != 1:
                 raise KeyError(task_id)
@@ -216,8 +203,8 @@ class TaskStore:
         values = list(fields.values()) + [task_id, *_TERMINAL_STATUSES]
         with self._lock:
             cursor = self.connection.execute(
-                f"UPDATE tasks SET {assignments} "
-                f"WHERE id = ? AND status NOT IN ({placeholders})",
+                f"UPDATE tasks SET version = version + 1, {assignments} "
+                f"WHERE id = ? AND status NOT IN ({placeholders}) AND status != 'cancelling'",
                 values,
             )
             if cursor.rowcount == 1:
@@ -257,7 +244,7 @@ class TaskStore:
             cursor = self.connection.execute(
                 f"""
                 UPDATE tasks
-                SET status = 'cancelled', progress = 100, stage = 'cancelled',
+                SET status = 'cancelling', version = version + 1,
                     cancel_requested_at = ?, cancel_reason = ?, cancel_json = ?,
                     completed_at = ?, updated_at = ?
                 WHERE id = ? AND status NOT IN ({placeholders})
@@ -266,7 +253,7 @@ class TaskStore:
                     now,
                     reason,
                     json.dumps(cancellation, ensure_ascii=False, separators=(",", ":")),
-                    now,
+                    None,
                     now,
                     task_id,
                     *_TERMINAL_STATUSES,
@@ -285,3 +272,25 @@ class TaskStore:
         raw_cancel = result.pop("cancel_json")
         result["cancellation"] = json.loads(raw_cancel) if raw_cancel else None
         return result
+
+
+    def list_tasks(self, *, limit: int = 50, before: tuple[str, str] | None = None,
+                   media_type: str | None = None, status: str | None = None,
+                   model: str | None = None, session_id: str | None = None,
+                   client_id: str | None = None) -> list[_JSON]:
+        conditions, args = ["deleted=0"], []
+        for column, value in (("object", media_type), ("status", status), ("model", model)):
+            if value:
+                conditions.append(column + "=?")
+                args.append(value)
+        for key, value in (("session_id", session_id), ("client_id", client_id)):
+            if value:
+                conditions.append("json_extract(request_json, '$.metadata." + key + "')=?")
+                args.append(value)
+        if before:
+            conditions.append("(created_at, id) < (?, ?)")
+            args.extend(before)
+        args.append(limit)
+        with self._lock:
+            rows = self.connection.execute("SELECT * FROM tasks WHERE " + " AND ".join(conditions) + " ORDER BY created_at DESC, id DESC LIMIT ?", args).fetchall()
+        return [self._row(r) for r in rows]

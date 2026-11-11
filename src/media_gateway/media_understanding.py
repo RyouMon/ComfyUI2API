@@ -288,12 +288,12 @@ class MediaUnderstanding:
                                               "coverage": [0, duration], "method": "uniform_with_endpoints", "sampled_not_every_frame": True}
                     has_audio = any(s.get("codec_type") == "audio" for s in streams)
                     if has_audio:
-                        record["audio"] = await self.audio(source, asset_folder)
+                        record["audio"] = {"status": "skipped", "limitations": "音频内容理解尚未启用；音频只作为生成参考传递，不转写，也不从频谱推断内容。"}
                     elif kind == "audio":
                         raise UnderstandingError(f"{asset_id} 不含音频流")
                     else:
                         record["audio"] = {"status": "no_audio_stream"}
-                record["status"] = "complete"
+                record["status"] = "skipped" if kind == "audio" else "complete"
                 report["assets"].append(record)
                 report["completed"] += 1
                 await publish()

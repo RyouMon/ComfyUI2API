@@ -122,7 +122,7 @@ def test_frame_times_cover_start_and_tail() -> None:
 
 
 @pytest.mark.anyio
-async def test_understanding_reads_image_video_pages_and_audio(tmp_path: Path) -> None:
+async def test_understanding_reads_images_and_video_but_skips_audio(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     task_dir = settings.task_dir("task-all-media")
     write_inputs(task_dir)
@@ -136,10 +136,13 @@ async def test_understanding_reads_image_video_pages_and_audio(tmp_path: Path) -
     assert report["completed"] == 3
     assert len(report["assets"]) == 3
     assert len(client.calls) >= 2
-    assert len(analyzer.transcriptions) == 2  # standalone audio + video audio
+    assert analyzer.transcriptions == []  # Audio understanding is explicitly disabled.
     assert (task_dir / "understanding" / "manifest.json").is_file()
 
     image_asset, video_asset, audio_asset = report["assets"]
+    assert audio_asset["status"] == "skipped"
+    assert video_asset["audio"]["status"] == "skipped"
+    assert audio_asset["audio"]["status"] == "skipped"
     assert image_asset["visual"]["description"]
     assert video_asset["sampling"]["sampled_not_every_frame"] is True
     assert video_asset["visual_pages"]

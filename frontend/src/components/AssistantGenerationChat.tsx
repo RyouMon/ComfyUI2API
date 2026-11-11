@@ -109,7 +109,7 @@ function optionLabel(mode: Mode) {
   if (mode.first_frame && mode.last_frame) return '首尾帧'
   if (mode.first_frame) return '首帧'
   if (mode.last_frame) return '尾帧'
-  if (mode.requires_visual) return '全能参考'
+  if (mode.requires_visual) return mode.label || '全能参考'
   return mode.label || mode.id
 }
 
@@ -234,7 +234,7 @@ function UserMessage() {
 }
 
 function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: string; threadId: string }) {
-  const done = meta.status === 'completed' && Boolean(meta.videoUrl)
+  const done = meta.status === 'completed' && Boolean(meta.videoUrl || meta.outputs?.length)
   const failed = meta.status === 'failed'
   const cancelled = meta.status === 'cancelled'
   return (
@@ -244,6 +244,7 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
         <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
       </div>
       {!done && !failed && !cancelled && meta.status !== 'unknown' && <div className="space-y-2"><div className="flex justify-between text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{meta.progress ?? 0}%</span></div><progress className="h-1.5 w-full accent-primary" max={100} value={meta.progress ?? 0} /></div>}
+      {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o=>o.type==='image').map(o=><a key={o.id} href={o.url} target="_blank" rel="noreferrer" className="group relative block overflow-hidden rounded-xl bg-muted/20"><img src={o.url} alt="生成图片" className="max-h-[600px] w-full object-contain" loading="lazy"/><span className="absolute bottom-2 right-2 rounded-lg bg-background/90 px-3 py-1 text-xs opacity-0 transition group-hover:opacity-100">查看原图</span></a>)}</div>}
       {meta.videoUrl && <video controls preload="metadata" src={meta.videoUrl} className="max-h-[520px] w-full rounded-xl bg-black shadow-sm" />}
       {meta.syncError && <p className="break-words text-sm text-amber-700">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
@@ -251,6 +252,7 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
         {!terminal(meta.status) && Boolean(meta.taskId || meta.requestConfig) && <Button variant="ghost" size="sm" disabled={meta.cancelRequested} onClick={() => void chatJobs.stop(threadId, messageId)}><CircleStop className="size-3.5" />停止</Button>}
         <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:regenerate', { detail: { threadId, messageId } }))}><RotateCcw className="size-3.5" />重新生成</Button>
+        {meta.outputs?.filter(o=>o.type==='image').map((o,i)=><Button key={o.id} asChild variant="ghost" size="sm"><a href={o.url+'?download=true'} download><ArrowDownToLine className="size-3.5"/>下载图片{(meta.outputs?.length||0)>1?' '+(i+1):''}</a></Button>)}
         {meta.videoUrl && <Button asChild variant="ghost" size="sm"><a href={meta.videoUrl} download><ArrowDownToLine className="size-3.5" />下载视频</a></Button>}
       </div>
     </div>
@@ -262,7 +264,7 @@ function ChatEmptyState() {
     <ThreadPrimitive.Empty>
       <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pb-8 pt-[clamp(4rem,16vh,10rem)] text-center sm:pb-12">
         <p className="mb-4 text-[11px] font-medium uppercase tracking-[0.28em] text-muted-foreground">ComfyUI2API</p>
-        <h1 className="text-3xl font-semibold tracking-[-0.04em] text-foreground sm:text-5xl">你想制作什么视频？</h1>
+        <h1 className="text-3xl font-semibold tracking-[-0.04em] text-foreground sm:text-5xl">你想创作什么？</h1>
         <div className="mt-8 flex flex-wrap justify-center gap-2"><Suggestion text="雨夜街角的固定镜头" /><Suggestion text="橘猫回头看向镜头" /><Suggestion text="柔和光线下的产品展示" /></div>
       </div>
     </ThreadPrimitive.Empty>
@@ -302,17 +304,20 @@ function GenerationControls({ models, config, setConfig }: { models: GenerationM
   const model = models.find((item) => item.id === config.modelId) || models[0]
   const caps = model?.capabilities
   const mode = caps?.modes.find((item) => item.id === config.modeId) || caps?.modes[0]
-  if (!model || !caps || !mode) return <div className="border-b bg-muted/20 p-4 text-sm text-muted-foreground">请先在设置中的视频模型里启用并配置生成能力。</div>
+  if (!model || !caps || !mode) return <div className="border-b bg-muted/20 p-4 text-sm text-muted-foreground">请先在设置中的生成模型里启用并配置生成能力。</div>
+  const isImage = model.config_json?.media_type === 'image'
   const durationValues = Array.from({ length: Math.floor((caps.duration.max - caps.duration.min) / caps.duration.step) + 1 }, (_, index) => caps.duration.min + index * caps.duration.step)
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
-      <CompactPicker label="视频模型" value={config.modelId} options={models.map((item) => ({ value: item.id, label: item.name, description: item.id, badge: item.context_ir_enabled ? 'Context IR' : '直连' }))} onChange={(value) => setConfig({ modelId: value })} icon={Sparkles} className="max-w-full sm:min-w-[210px]" />
+      <CompactPicker label="生成模型" value={config.modelId} options={models.map((item) => ({ value: item.id, label: item.name, description: item.id, badge: item.context_ir_enabled ? 'Context IR' : '直连' }))} onChange={(value) => setConfig({ modelId: value })} icon={Sparkles} className="max-w-full sm:min-w-[210px]" />
       <CompactPicker label="生成模式" value={mode.id} options={caps.modes.map((item) => ({ value: item.id, label: optionLabel(item), description: item.label }))} onChange={(value) => setConfig({ modeId: value })} icon={Film} />
       <CompactPicker label="画面比例" value={config.ratio} options={caps.ratios.map((item) => ({ value: item, label: item }))} onChange={(value) => setConfig({ ratio: value })} icon={ImageIcon} />
       <CompactPicker label="分辨率" value={config.resolution} options={caps.resolutions.map((item) => ({ value: item, label: item }))} onChange={(value) => setConfig({ resolution: value })} icon={ImageIcon} />
-      <CompactPicker label="时长" value={String(config.duration)} options={durationValues.map((item) => ({ value: String(item), label: `${item}s` }))} onChange={(value) => setConfig({ duration: Number(value) })} icon={AudioLines} />
-      <button type="button" aria-label={caps.audio.toggle ? '生成音频' : '固定音频'} title={caps.audio.toggle ? '生成音频' : '固定音频'} disabled={!caps.audio.toggle} onClick={() => caps.audio.toggle && setConfig({ audio: !config.audio })} className={cn('inline-flex h-9 items-center gap-1.5 rounded-xl border border-transparent px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50', config.audio && caps.audio.toggle && 'bg-primary/10 text-primary')}><AudioLines className="size-3.5" /><span>{caps.audio.toggle ? (config.audio ? '音频开' : '音频关') : '固定音频'}</span></button>
+      {!isImage && <CompactPicker label="时长" value={String(config.duration)} options={durationValues.map((item) => ({ value: String(item), label: `${item}s` }))} onChange={(value) => setConfig({ duration: Number(value) })} icon={AudioLines} />}
+      {!isImage && <button type="button" aria-label={caps.audio.toggle ? '生成音频' : '固定音频'} title={caps.audio.toggle ? '生成音频' : '固定音频'} disabled={!caps.audio.toggle} onClick={() => caps.audio.toggle && setConfig({ audio: !config.audio })} className={cn('inline-flex h-9 items-center gap-1.5 rounded-xl border border-transparent px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50', config.audio && caps.audio.toggle && 'bg-primary/10 text-primary')}><AudioLines className="size-3.5" /><span>{caps.audio.toggle ? (config.audio ? '音频开' : '音频关') : '固定音频'}</span></button>}
+      {isImage && <><CompactPicker label="图片数量" value={String(config.n||1)} options={Array.from({length:caps.n?.max||1},(_,i)=>({value:String(i+1),label:(i+1)+' 张'}))} onChange={value=>setConfig({n:Number(value)})} icon={ImageIcon}/><CompactPicker label="输出格式" value={config.outputFormat||'png'} options={(caps.output_formats||['png']).map(x=>({value:x,label:x.toUpperCase()}))} onChange={value=>setConfig({outputFormat:value})} icon={ImageIcon}/></>}
       <div className="ml-auto flex items-center gap-0.5"><button type="button" aria-label="打开设置" title="打开设置" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))} className="inline-flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><Settings2 className="size-4" /></button></div>
+      {isImage && caps.negative_prompt && <details className="w-full px-2 text-xs text-muted-foreground"><summary className="cursor-pointer">反向提示词</summary><input aria-label="反向提示词" className="mt-2 h-9 w-full rounded-lg border bg-background px-3 text-foreground" value={config.negativePrompt||''} onChange={e=>setConfig({negativePrompt:e.target.value})}/></details>}
       {config.resolution === 'custom' && <div className="mt-2 grid max-w-md gap-2 sm:grid-cols-2"><NumberField label="宽度" value={config.width} min={caps.custom_dimensions?.min} max={caps.custom_dimensions?.max} step={caps.custom_dimensions?.step} onChange={(value) => setConfig({ width: value })} /><NumberField label="高度" value={config.height} min={caps.custom_dimensions?.min} max={caps.custom_dimensions?.max} step={caps.custom_dimensions?.step} onChange={(value) => setConfig({ height: value })} /></div>}
     </div>
   )
@@ -375,7 +380,7 @@ function ChatComposer({ models, config, setConfig }: { models: GenerationModel[]
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5">
           <GenerationControls models={models} config={config} setConfig={setConfig} />
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <ComposerPrimitive.Send asChild><button type="button" aria-label="生成视频" title="生成视频" className="flex h-9 items-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Send className="size-3.5" /><span className="hidden sm:inline">生成视频</span></button></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send asChild><button type="button" aria-label="生成" title="生成" className="flex h-9 items-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Send className="size-3.5" /><span className="hidden sm:inline">生成</span></button></ComposerPrimitive.Send>
           </div>
         </div>
         <p className="mt-2 hidden text-[11px] text-muted-foreground sm:block">Enter 换行 · Ctrl/⌘ + Enter 发送</p>
@@ -415,7 +420,7 @@ function ChatRuntimeBridge({ models, setConfig, onNotice }: { models: Generation
           await aui.composer.addAttachment(file)
         }
         aui.composer.setText(saved.prompt)
-        onNotice(saved.config ? '已恢复原始提示词、参数和素材。可以修改后点击“生成视频”。' : '已恢复原始提示词和素材；这条旧记录未保存模型参数，请核对后生成。')
+        onNotice(saved.config ? '已恢复原始提示词、参数和素材。可以修改后点击“生成”。' : '已恢复原始提示词和素材；这条旧记录未保存模型参数，请核对后生成。')
       } catch (error) {
         if (!disposed) onNotice(`恢复输入失败：${error instanceof Error ? error.message : String(error)}`)
       } finally { busyRef.current = false }
@@ -501,7 +506,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
-  if (!models.length) return <div className="mx-auto w-full max-w-3xl"><Card><CardHeader><CardTitle>还没有可用的视频模型</CardTitle><CardDescription>进入设置，配置至少一个视频模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
+  if (!models.length) return <div className="mx-auto w-full max-w-3xl"><Card><CardHeader><CardTitle>还没有可用的生成模型</CardTitle><CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>

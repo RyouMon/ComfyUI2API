@@ -1,0 +1,123 @@
+from __future__ import annotations
+import copy
+import json
+import math
+import secrets
+from pathlib import Path
+from typing import Any
+from .capabilities import model_capabilities
+from .models import _workflow_items
+from .workflow import WorkflowError
+
+
+def normalize_image_request(body, settings, profile: dict) -> dict:
+    caps = model_capabilities(profile)
+    config = profile.get("config_json") or {}
+    mode = "inpaint" if body.mask else "reference" if body.images else "text"
+    if mode not in [m["id"] for m in caps["modes"]]:
+        raise ValueError("模型未声明此图片生成模式：" + mode)
+    if len(body.images) > caps["max_images"] or body.n > caps["n"]["max"]:
+        raise ValueError("参考图或输出数量超出模型能力")
+    if body.negative_prompt is not None and not caps["negative_prompt"]:
+        raise ValueError("该模型不支持反向提示词")
+    output_format = body.output_format or caps["defaults"]["output_format"]
+    if output_format not in caps["output_formats"]:
+        raise ValueError("模型未声明此输出格式")
+    ratio = body.ratio or caps["defaults"]["ratio"]
+    resolution = body.resolution or caps["defaults"]["resolution"]
+    if resolution not in caps["resolutions"] or (resolution != "custom" and ratio not in caps["ratios"]):
+        raise ValueError("比例或分辨率不在模型声明范围内")
+    dim = caps["custom_dimensions"]
+    if resolution == "custom":
+        width, height = body.width, body.height
+        if not width or not height:
+            raise ValueError("自定义分辨率必须提供宽高")
+    else:
+        a, b = map(int, ratio.split(":"))
+        area = float(resolution[:-2]) * 1048576
+        width = round(math.sqrt(area * a / b) / dim["step"]) * dim["step"]
+        height = round(math.sqrt(area * b / a) / dim["step"]) * dim["step"]
+    if any(x < dim["min"] or x > dim["max"] or x % dim["step"] for x in (width, height)):
+        raise ValueError("图片宽高超出模型范围或未按步长对齐")
+    if resolution == "custom":
+        divisor = math.gcd(width, height)
+        ratio = f"{width // divisor}:{height // divisor}"
+    workflows = [w for w in _workflow_items(profile, settings) if w["enabled"]]
+    workflow_id = body.workflow_id or (config.get("mode_workflows") or {}).get(mode)
+    selected = next((w for w in workflows if w["id"] == workflow_id), None) if workflow_id else workflows[0]
+    if selected is None:
+        raise ValueError("工作流不存在或已停用")
+    result = {
+        "media_type": "image", "model": body.model, "prompt": body.prompt,
+        "negative_prompt": body.negative_prompt or "", "mode": mode, "generation_mode": mode,
+        "seconds": 0, "n": body.n, "output_format": output_format,
+        "width": width, "height": height, "ratio": ratio, "resolution": resolution,
+        "seed": body.seed if body.seed is not None else secrets.randbelow(2**53),
+        "images": [source_value(x.model_dump(exclude_none=True)) for x in body.images], "videos": [], "audios": [],
+        "parameters": body.parameters, "metadata": body.metadata, "workflows": workflows,
+        "profile_config": config, "context_ir_enabled": bool(profile.get("context_ir_enabled")),
+        "explicit_workflow_id": body.workflow_id,
+    }
+    apply_workflow(result, selected)
+    return result
+
+
+def source_value(source: dict) -> dict:
+    url = source["url"]
+    if url.startswith("data:"):
+        return {"type": "base64", "data": url, "name": source.get("name", "")}
+    return {"type": "url", "url": url, "name": source.get("name", "")}
+
+
+def apply_workflow(request: dict, selected: dict) -> None:
+    request.update(workflow_id=selected["id"], workflow_template_path=selected["path"],
+                   workflow_api_json=selected.get("api_json", ""), workflow_input_bindings=selected.get("input_bindings", []),
+                   comfyui_url=selected["comfyui_url"], comfyui_token=selected["comfyui_token"], output_node_id=selected["output_node_id"])
+
+
+def build_image_graph(request: dict, uploaded_media: dict, task_id: str, index: int = 0) -> tuple[dict, dict]:
+    raw = request.get("workflow_api_json")
+    graph = json.loads(raw) if isinstance(raw, str) and raw else copy.deepcopy(raw) if isinstance(raw, dict) else json.loads(Path(request["workflow_template_path"]).read_text(encoding="utf-8"))
+    values = {k: request.get(k) for k in ("prompt", "negative_prompt", "width", "height", "ratio", "resolution")}
+    values.update(seed=(request["seed"] + index) % (2**53), n=1, batch_size=1,
+                  image_count=len(uploaded_media.get("images", [])), filename_prefix=f"comfyui2api/{task_id}/{index + 1:02d}")
+    values.update({"parameters." + k: v for k, v in request.get("parameters", {}).items()})
+    applied = []
+    for binding in request.get("workflow_input_bindings", []):
+        key, nid, field = binding["key"], str(binding["node_id"]), binding["field"]
+        if nid not in graph or field not in graph[nid]["inputs"]:
+            raise WorkflowError("图片输入绑定不存在：" + nid + "." + field)
+        inputs = graph[nid]["inputs"]
+        if key == "images":
+            prefix = field.rsplit(".", 1)[0] + ".image_"
+            for name in list(inputs):
+                if name.startswith(prefix):
+                    del inputs[name]
+            for i, ref in enumerate(uploaded_media.get("images", []), 1):
+                node_id = f"gateway_image_{i}"
+                filename = "/".join(x for x in (ref.get("subfolder", ""), ref["name"]) if x)
+                graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": filename}}
+                inputs[prefix + str(i)] = [node_id, 0]
+            applied.append({**binding, "value": len(uploaded_media.get("images", []))})
+        elif key in values and values[key] is not None:
+            inputs[field] = values[key]
+            applied.append({**binding, "value": values[key]})
+        else:
+            raise WorkflowError("未声明的图片输入绑定：" + key)
+    if not any(b["key"] == "prompt" for b in applied):
+        raise WorkflowError("图片工作流必须绑定 prompt")
+    output = str(request["output_node_id"])
+    if output not in graph:
+        raise WorkflowError("图片输出节点不存在")
+    # Execute only the configured output's dependency closure. Preview/comparison
+    # nodes and the canvas's old example files must not generate side effects.
+    needed = set()
+    def visit(nid):
+        if nid in needed:
+            return
+        needed.add(nid)
+        for value in graph[nid].get("inputs", {}).values():
+            if isinstance(value, list) and len(value) == 2 and str(value[0]) in graph and isinstance(value[1], int):
+                visit(str(value[0]))
+    visit(output)
+    return {k: v for k, v in graph.items() if k in needed}, {"bindings": applied, "output_node_id": output, "seed": values["seed"]}

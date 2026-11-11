@@ -17,6 +17,8 @@ MODES = [
 
 def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
     config = profile.get("config_json") or {}
+    if config.get("media_type") == "image":
+        return image_capabilities(config)
     configured = config.get("generation") or {}
     mode_ids = configured.get("modes", [m["id"] for m in MODES])
     duration = configured.get("duration") or {"min": 1, "max": 15, "step": 1}
@@ -40,6 +42,9 @@ def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_generation_config(config: dict[str, Any]) -> None:
+    if config.get("media_type") == "image":
+        validate_image_config(config)
+        return
     value = config.get("generation")
     if value is None:
         return
@@ -76,3 +81,49 @@ def validate_selection(value: Any, profile: dict[str, Any], *, mode: str, second
         raise ValueError("时长不在该视频模型的配置范围内")
     if value.generate_audio is False and not caps["audio"]["toggle"]:
         raise ValueError("当前 MiniMax H3 执行图固定保留视频音频输出，暂不支持关闭音频")
+
+
+def image_capabilities(config: dict) -> dict:
+    g = config.get("generation") or {}
+    max_images = int(g.get("max_images", 0))
+    mode_ids = g.get("modes", ["text", "reference"] if max_images else ["text"])
+    resolutions = g.get("resolutions", ["1MP", "custom"])
+    ratios = g.get("ratios", ["1:1", "16:9", "9:16", "4:3", "3:4"])
+    d = g.get("defaults") or {}
+    return {
+        "modes": [{"id": m, "label": {"text": "文本生成", "reference": "参考图生成", "inpaint": "局部重绘"}[m], "request_mode": m, "images": max_images if m != "text" else 0, "videos": 0, "audios": 0, "requires_visual": m != "text"} for m in mode_ids],
+        "ratios": ratios, "resolutions": resolutions,
+        "duration": {"min": 1, "max": 1, "step": 1},
+        "audio": {"supported": False, "toggle": False, "default": False, "description": ""},
+        "max_images": max_images, "n": {"min": 1, "max": int(g.get("max_outputs", 4)), "step": 1, "default": 1},
+        "negative_prompt": bool(g.get("negative_prompt", False)), "mask": bool(g.get("mask", False)),
+        "output_formats": g.get("output_formats", ["png", "jpeg", "webp"]),
+        "defaults": {"mode": d.get("mode", mode_ids[0]), "ratio": d.get("ratio", ratios[0]), "resolution": d.get("resolution", resolutions[0]), "duration": 1, "n": 1, "output_format": d.get("output_format", "png")},
+        "custom_dimensions": g.get("custom_dimensions", {"min": 512, "max": 4096, "step": 16}),
+    }
+
+
+def validate_image_config(config: dict) -> None:
+    import re
+    g = config.get("generation") or {}
+    caps = image_capabilities(config)
+    if not caps["modes"] or any(m["id"] not in {"text", "reference", "inpaint"} for m in caps["modes"]):
+        raise ValueError("图片模式无效")
+    if not caps["ratios"] or any(not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", r) for r in caps["ratios"]):
+        raise ValueError("图片比例无效")
+    if not caps["resolutions"] or any(r != "custom" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?MP", r) for r in caps["resolutions"]):
+        raise ValueError("图片分辨率使用面积档位，例如 1MP、4MP、custom")
+    if caps["mask"] or "inpaint" in [m["id"] for m in caps["modes"]]:
+        raise ValueError("当前图片工作流适配器尚未配置蒙版转换，不能声明局部重绘能力")
+    if not 0 <= caps["max_images"] <= 16 or not 1 <= caps["n"]["max"] <= 16:
+        raise ValueError("参考图／输出数量超出 0–16／1–16 范围")
+    if "reference" in [m["id"] for m in caps["modes"]] and not caps["max_images"]:
+        raise ValueError("参考图模式需要设置参考图数量")
+    if not caps["output_formats"] or set(caps["output_formats"]) - {"png", "jpeg", "webp"}:
+        raise ValueError("输出格式只支持 png、jpeg、webp")
+    for k, choices in (("mode", [m["id"] for m in caps["modes"]]), ("ratio", caps["ratios"]), ("resolution", caps["resolutions"]), ("output_format", caps["output_formats"])):
+        if caps["defaults"][k] not in choices:
+            raise ValueError("默认选项不在声明的图片能力中：" + k)
+    dim = caps["custom_dimensions"]
+    if any(type(dim.get(k)) is not int for k in ("min", "max", "step")) or not 16 <= dim["min"] <= dim["max"] <= 16384 or dim["step"] < 1:
+        raise ValueError("图片尺寸范围无效")

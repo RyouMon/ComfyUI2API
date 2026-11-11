@@ -25,8 +25,7 @@ from .tasks import TaskManager, task_payload
 _CONFIG_TABLES: dict[str, str] = {
     "llm-providers": "llm_providers",
     "video-models": "video_models",
-    "skills": "prompt_skills",
-    "system-prompts": "system_prompts",
+    "model-guides": "model_guides",
 }
 
 
@@ -109,6 +108,7 @@ def create_app(
         admin = AdminStore(resolved_settings.db_path)
         admin.open()
         admin.seed_defaults(resolved_settings)
+        admin.migrate_guides()
         comfy = ComfyUIClient(resolved_settings, transport=comfy_transport)
         manager = TaskManager(resolved_settings, store, comfy, admin=admin)
         await manager.start()
@@ -123,7 +123,7 @@ def create_app(
 
     app = FastAPI(
         title=resolved_settings.service_name,
-        version="0.4.0",
+        version="1.0.0",
         description="ComfyUI2API：创意生成 API 网关 for ComfyUI。将 ComfyUI API JSON 工作流封装为可配置模型，提供统一的对话 UI、HTTP API、Context IR 和任务管理。",
         lifespan=lifespan,
     )
@@ -131,7 +131,7 @@ def create_app(
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        return {"status": "ok", "service": "comfyui2api", "version": "0.4.0"}
+        return {"status": "ok", "service": "comfyui2api", "version": "1.0.0"}
 
     @app.get("/readyz")
     async def readyz(request: Request) -> dict[str, Any]:
@@ -248,11 +248,9 @@ def create_app(
         if row["status"] != "completed" or not row.get("video_path"):
             raise HTTPException(status_code=409, detail="视频尚未完成")
         path = Path(row["video_path"]).resolve()
-        video_root = (settings.data_dir / "videos").resolve()
-        try:
-            path.relative_to(video_root)
-        except ValueError as exc:
-            raise HTTPException(status_code=500, detail="视频输出路径无效") from exc
+        roots = [(settings.data_dir / "videos").resolve(), settings.task_dir(task_id).resolve()]
+        if not any(path.is_relative_to(root) for root in roots):
+            raise HTTPException(status_code=500, detail="视频输出路径无效")
         if not path.is_file():
             raise HTTPException(status_code=404, detail="视频文件不存在")
         return FileResponse(path, media_type=(row.get("output") or {}).get("videos", [{}])[0].get("mime_type", "video/mp4"), filename=f"{task_id}.mp4")
@@ -294,7 +292,7 @@ def create_app(
         settings = request.app.state.settings
         admin: AdminStore = request.app.state.admin
         _check_auth(request, settings)
-        return {"service": settings.service_name, "version": "0.4.0", "counts": admin.counts(), "llmProviders": admin.list_llm_providers(), "videoModels": admin.list_video_models(), "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
+        return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "llmProviders": admin.list_llm_providers(), "videoModels": admin.list_video_models(), "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
 
     @app.get("/admin/export/toonflow.ts", response_model=None)
     async def export_toonflow(request: Request) -> FileResponse:
@@ -416,6 +414,7 @@ def create_app(
             "video_models": AdminStore.list_video_models,
             "prompt_skills": AdminStore.list_skills,
             "system_prompts": AdminStore.list_system_prompts,
+            "model_guides": AdminStore.list_guides,
         }[table]
         app.add_api_route(f"/admin/{route_name}", config_list_route(table, list_method), methods=["GET"], name=f"list_{route_name}", operation_id=f"list_{route_name}")
 
@@ -443,6 +442,42 @@ def create_app(
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", update_config, methods=["PATCH"], name=f"patch_{route_name}", operation_id=f"patch_{route_name}")
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", update_config, methods=["PUT"], name=f"put_{route_name}", operation_id=f"put_{route_name}")
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", delete_config, methods=["DELETE"], name=f"delete_{route_name}", operation_id=f"delete_{route_name}")
+
+    from .public_api import router
+    app.router.routes = [r for r in app.router.routes if getattr(r, "path", "") not in {"/v1/models", "/v1/tasks/{task_id}", "/v1/tasks/{task_id}/cancel", "/v1/videos", "/v1/tasks/{task_id}/events", "/v1/videos/{task_id}/events"}]
+    for route in app.routes:
+        if getattr(route, "path", "").startswith("/admin/") or getattr(route, "path", "").startswith("/v1/videos/"):
+            route.include_in_schema = False
+    app.include_router(router)
+    app.version = "1.0.0"
+    app.description = "ComfyUI2API：图片与视频创建独立，任务队列、取消、详情和产物统一管理。Context IR 按模型指南执行。"
+
+    @app.get("/admin/guide-presets", include_in_schema=False)
+    async def guide_presets(request: Request):
+        _check_auth(request, request.app.state.settings)
+        from .guides import presets
+        return {"data": presets()}
+
+    from fastapi.exceptions import RequestValidationError
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse(status_code=422, content={"error": {"code": "VALIDATION_ERROR", "message": "; ".join(e["msg"] for e in exc.errors()), "retryable": False, "details": [{"loc": list(e["loc"]), "message": e["msg"]} for e in exc.errors()]}, "request_id": getattr(request.state, "request_id", "")})
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        if not request.url.path.startswith("/v1/"):
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        detail = exc.detail if isinstance(exc.detail, dict) else {"code": "HTTP_" + str(exc.status_code), "message": str(exc.detail)}
+        return JSONResponse(status_code=exc.status_code, content={"error": {**detail, "retryable": exc.status_code >= 500}, "request_id": getattr(request.state, "request_id", "")})
+
+    @app.middleware("http")
+    async def request_identity(request: Request, call_next):
+        request.state.request_id = "req_" + __import__("uuid").uuid4().hex
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request.state.request_id
+        if request.url.path == "/openapi.json" and request.query_params.get("download") == "true":
+            response.headers["Content-Disposition"] = 'attachment; filename="comfyui2api.openapi.json"'
+        return response
 
     return app
 

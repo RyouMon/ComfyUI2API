@@ -48,10 +48,14 @@ def h3_mode(request: dict[str, Any]) -> str:
 def skill_bundle(skills: list[dict[str, Any]], request: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     texts, trace = [], []
     for skill in skills:
-        if not skill.get("enabled"):
+        if not skill.get("enabled", True):
             continue
         content = str(skill.get("content") or "")
         item = {"id": skill["id"], "name": skill["name"], "sha256": hashlib.sha256(content.encode()).hexdigest()}
+        if skill.get("source"):
+            source = skill["source"]
+            item.update(source=source, source_url=source.get("url"), provenance=skill.get("provenance"),
+                        official=skill.get("provenance") == "official" and source.get("sha256") == item["sha256"])
         text = f"## Skill: {skill['name']}\n{content}"
         if skill["id"] == SKILL_ID:
             mode = h3_mode(request)

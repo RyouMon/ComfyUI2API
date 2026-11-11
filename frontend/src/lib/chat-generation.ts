@@ -51,18 +51,17 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
     const type = { image: 'Picture', video: 'Video', audio: 'Audio' }[asset.kind]
     resolved = resolved.replaceAll(`@${asset.name}`, `<${type} ${referenceOrder[index].index}>`)
   })
-  return {
-    model: model.id, prompt: resolved || '根据参考素材生成视频，保持主体、动作与镜头连贯。',
-    duration: current.duration, ratio: current.ratio, resolution: current.resolution,
-    ...(current.resolution === 'custom' ? { width: current.width, height: current.height } : {}),
-    mode: mode.request_mode, generateAudio: current.audio,
-    images: required ? [] : images,
-    videos: assets.filter(asset => asset.kind === 'video').map(asset => asset.payload),
-    audios: assets.filter(asset => asset.kind === 'audio').map(asset => asset.payload),
-    ...(mode.first_frame ? { firstFrame: images[0] } : {}),
-    ...(mode.last_frame ? { lastFrame: images[mode.first_frame ? 1 : 0] } : {}), referenceOrder,
-    other: { composer_prompt: prompt, source: 'assistant-ui', chat_thread_id: user.threadId, chat_user_message_id: user.id },
+  const source = (asset: typeof assets[number]) => ({url: 'data:' + asset.payload.mimeType + ';base64,' + asset.payload.data, name: asset.name})
+  const common = {model: model.id, ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
+  if(model.config_json?.media_type === 'image') return {...common,prompt:resolved || '根据参考素材生成图片。',images:assets.map(source),n:current.n||1,output_format:current.outputFormat||'png',...(caps.negative_prompt && current.negativePrompt ? {negative_prompt:current.negativePrompt}: {})}
+  const content:any[]=[{type:'text',text:resolved || '根据参考素材生成视频，保持主体、动作与镜头连贯。'}]
+  let imageIndex=0
+  for(const asset of assets){
+    const role=asset.kind==='image' ? mode.first_frame && imageIndex++===0 ? 'first_frame' : mode.last_frame ? 'last_frame' : 'reference_image' : 'reference_'+asset.kind
+    content.push({type:asset.kind+'_url',[asset.kind+'_url']:source(asset),role})
   }
+  return {...common,content,duration:current.duration,generate_audio:current.audio}
+
 }
 export async function legacySubmission(taskId: string, models: GenerationModel[]) {
   const detail = await api(`/admin/tasks/${encodeURIComponent(taskId)}/detail`)

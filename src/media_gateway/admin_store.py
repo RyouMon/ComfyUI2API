@@ -292,6 +292,11 @@ class AdminStore:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS model_guides (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                system_prompt TEXT NOT NULL DEFAULT '', skills_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS llm_providers (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -591,7 +596,7 @@ class AdminStore:
         return self._list("system_prompts")
 
     def get(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
@@ -611,18 +616,40 @@ class AdminStore:
         return result
 
     def get_raw(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
         return dict(row) if row else None
+
+    def list_guides(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._row(r) for r in self.connection.execute("SELECT * FROM model_guides ORDER BY name").fetchall()]
+
+    def migrate_guides(self) -> None:
+        for profile in self.list_video_models():
+            config = dict(profile.get("config_json") or {})
+            if config.get("guide_id"):
+                continue
+            prompt_id = profile.get("system_prompt_id")
+            prompt = self.get_raw("system_prompts", str(prompt_id)) if prompt_id else None
+            guide_id = "minimax-h3" if prompt_id in (None, "system-h3-context-ir") else "legacy-" + str(prompt_id)
+            if not self.get("model_guides", guide_id):
+                self.upsert("model_guides", {"id": guide_id, "name": guide_id, "description": "从现有视频模型迁移，保留官方 H3 提示词规则", "system_prompt": (prompt or {}).get("content") or DEFAULT_SYSTEM, "skills_json": [s for s in self.list_skills() if s.get("enabled")], "enabled": True})
+            config["guide_id"] = guide_id
+            with self._lock:
+                self.connection.execute("UPDATE video_models SET config_json=? WHERE id=?", (_json(config), profile["id"]))
+                self.connection.commit()
 
     def get_enabled_skill_text(self) -> str:
         skills = [item for item in self.list_skills() if item.get("enabled")]
         return "\n\n".join(f"## Skill: {item['name']}\n{item['content']}" for item in skills)
 
     def get_skill_bundle(self, request: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-        return skill_bundle(self.list_skills(), request)
+        from .guides import bundle
+        profile = self.get_with_secrets("video_models", str(request["model"])) or {}
+        _, text, used = bundle(self, profile, request)
+        return text, used
 
     def create_request_log(self, *, model_id: str, mode: str, input_data: Any, normalized: Any, ir: Any = None) -> str:
         log_id = "req_" + uuid.uuid4().hex
@@ -766,6 +793,7 @@ class AdminStore:
 
     def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
         allowed_tables = {
+            "model_guides": {"name", "description", "system_prompt", "skills_json", "enabled"},
             "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "enabled", "config_json"},
             "video_models": {"name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "system_prompt_id", "enabled", "config_json"},
             "prompt_skills": {"slug", "name", "description", "content", "enabled"},
@@ -800,9 +828,31 @@ class AdminStore:
                             if field in payload:
                                 first[{"workflow_path": "path"}.get(field, field)] = payload[field]
                 workflows = _normalise_workflows(workflow_value, legacy=legacy, existing=existing_workflows)
+                config = _decode_json(payload.get("config_json", existing_raw.get("config_json")), {})
                 context_ir_enabled = bool(payload.get("context_ir_enabled", existing_raw.get("context_ir_enabled", False)))
+                guide_id = config.get("guide_id")
+                guide = self.get("model_guides", str(guide_id)) if guide_id else None
+                if guide_id and not guide:
+                    raise ValueError("模型指南不存在")
+                if context_ir_enabled and (not guide or not guide.get("enabled")):
+                    raise ValueError("启用 Context IR 必须选择已启用的模型指南")
+                if context_ir_enabled:
+                    provider_id = payload.get("ir_provider_id", existing_raw.get("ir_provider_id"))
+                    provider = self.get("llm_providers", str(provider_id)) if provider_id else None
+                    if not provider or not provider.get("enabled"):
+                        raise ValueError("启用 Context IR 必须选择已启用的 LLM")
+                schema = config.get("parameters_schema")
+                if schema:
+                    from jsonschema import Draft202012Validator
+                    Draft202012Validator.check_schema(schema)
+                    if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
+                        raise ValueError("扩展参数 Schema 必须是 object 且 additionalProperties=false")
+                    keys = set(schema.get("properties", {}))
+                    bound = {b["key"].removeprefix("parameters.") for w in workflows for b in w["input_bindings"] if b["key"].startswith("parameters.")}
+                    if keys != bound:
+                        raise ValueError("扩展参数必须逐一绑定工作流输入")
                 if not context_ir_enabled and len(workflows) > 1:
-                    raise ValueError("关闭 Context IR 的视频模型只能配置一个 ComfyUI JSON 工作流")
+                    raise ValueError("关闭 Context IR 的生成模型只能配置一个 ComfyUI JSON 工作流")
                 selected = next((item for item in workflows if item["enabled"]), workflows[0])
                 data["workflows_json"] = _json(workflows)
                 data["workflow_path"] = selected["path"]
@@ -810,6 +860,11 @@ class AdminStore:
                 data["comfyui_token"] = selected["comfyui_token"]
                 data["output_node_id"] = selected["output_node_id"]
                 data["context_ir_enabled"] = int(context_ir_enabled)
+            if table == "model_guides":
+                skills = _decode_json(data.get("skills_json", existing_raw.get("skills_json")), [])
+                if not isinstance(skills, list) or any(not isinstance(x, dict) or not x.get("id") or not x.get("name") or not isinstance(x.get("content"), str) for x in skills):
+                    raise ValueError("指南 Skills 必须包含 id、名称和正文")
+                data["skills_json"] = _json(skills)
             if "config_json" in data and not isinstance(data["config_json"], str):
                 data["config_json"] = _json(data["config_json"])
             if not data:
@@ -828,9 +883,11 @@ class AdminStore:
         return self.get(table, key) or {}
 
     def delete(self, table: str, item_id: str) -> bool:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
             raise ValueError("不支持的配置类型")
         with self._lock:
+            if table == "model_guides" and self.connection.execute("SELECT 1 FROM video_models WHERE json_extract(config_json, '$.guide_id')=?", (item_id,)).fetchone():
+                raise ValueError("此指南仍被生成模型引用，请先更换模型指南")
             cursor = self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
             self.connection.commit()
         return cursor.rowcount == 1
@@ -841,6 +898,8 @@ class AdminStore:
             return None
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
+        if "skills_json" in result:
+            result["skills_json"] = _decode_json(result["skills_json"], [])
         if "workflows_json" in result:
             workflows = _decode_json(result.get("workflows_json"), _legacy_workflow(result))
             result["workflows_json"] = _public_workflows(workflows)

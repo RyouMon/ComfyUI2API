@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import io
+from PIL import Image
 import binascii
 import mimetypes
 import re
@@ -107,7 +109,28 @@ def _stored_ref(path: Path, task_dir: Path, mime_type: str, name: str) -> dict[s
     }
 
 
-async def materialize_request(request: dict[str, Any], settings: Settings, task_id: str) -> dict[str, Any]:
+def local_output(url: str, origin: str, settings: Settings, store):
+    """Resolve this gateway's own outputs without forwarding credentials or HTTP loopback."""
+    parsed, gateway = urlparse(url), urlparse(origin)
+    if not store or (parsed.scheme, parsed.netloc) != (gateway.scheme, gateway.netloc):
+        return None
+    match = re.fullmatch(r"/v1/tasks/([A-Za-z0-9_-]+)/outputs/([A-Za-z0-9_-]+)", parsed.path)
+    if not match:
+        return None
+    row = store.get(match[1])
+    if not row or row.get("deleted"):
+        raise MediaInputError("引用的任务不存在或已删除")
+    asset = next((a for a in (row.get("output") or {}).get("assets", []) if a.get("id") == match[2]), None)
+    if not asset:
+        raise MediaInputError("引用的任务产物尚未完成或不存在")
+    folder = settings.task_dir(row["id"])
+    path = (folder / asset["path"]).resolve()
+    if not _inside(path, folder) or not path.is_file():
+        raise MediaInputError("引用的任务产物文件不存在")
+    return path.read_bytes(), asset["mime_type"]
+
+
+async def materialize_request(request: dict[str, Any], settings: Settings, task_id: str, *, store=None) -> dict[str, Any]:
     """Download/decode request media into the task directory for restart-safe execution."""
     task_dir = settings.task_dir(task_id)
     input_dir = task_dir / "inputs"
@@ -140,13 +163,17 @@ async def materialize_request(request: dict[str, Any], settings: Settings, task_
                     parsed = urlparse(url)
                     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                         raise MediaInputError(f"{field}[{index}] 的 URL 必须是 HTTP(S) 地址")
-                    try:
-                        response = await client.get(url)
-                        response.raise_for_status()
-                    except httpx.HTTPError as exc:
-                        raise MediaInputError(f"下载 {field}[{index}] 失败：{parsed.netloc}") from exc
-                    payload = response.content
-                    response_mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                    local = local_output(url, request.get("gateway_origin", ""), settings, store)
+                    if local is not None:
+                        payload, response_mime = local
+                    else:
+                        try:
+                            response = await client.get(url)
+                            response.raise_for_status()
+                        except httpx.HTTPError as exc:
+                            raise MediaInputError(f"下载 {field}[{index}] 失败：{parsed.netloc}") from exc
+                        payload = response.content
+                        response_mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                     mime_type = declared_mime or response_mime or _mime_from_name(name, _DEFAULT_MIME[field])
                     if name == f"{field[:-1]}-{index}":
                         name = _safe_name(Path(parsed.path).name, name)
@@ -160,6 +187,12 @@ async def materialize_request(request: dict[str, Any], settings: Settings, task_
                     raise MediaInputError(f"{field}[{index}] 只支持 url、base64 或内部 file 类型")
                 if not payload:
                     raise MediaInputError(f"{field}[{index}] 内容为空")
+                if field == "images":
+                    try:
+                        with Image.open(io.BytesIO(payload)) as image:
+                            image.verify()
+                    except Exception as exc:
+                        raise MediaInputError(f"{field}[{index}] 不是可解码的图片") from exc
                 total_bytes += len(payload)
                 if total_bytes > settings.max_media_bytes:
                     raise MediaInputError(

@@ -15,18 +15,37 @@ OtherAPI ->  Toonflow
 - 视频生成和图像生成：工作流以 ComfyUI API JSON 形式注册，模型层只暴露稳定的业务参数；
 - 本地或远程 ComfyUI：每个工作流可配置 ComfyUI 地址、Token、输入绑定和输出节点；
 - 持久化任务：任务状态、输入、Context IR 中间结果、最终提示词、实际写入的节点字段、ComfyUI prompt ID 和输出文件都可追踪；
-- 统一 API：保留 `/v1/videos` 及现有任务、事件流、取消和管理接口，便于 Toonflow 和其他客户端继续使用；
-- 对话 UI：默认进入生成对话，设置页管理 LLM、视频模型、工作流、技能、系统提示词和请求日志；
+- 统一 API：图片和视频分别创建，统一通过 `/v1/tasks` 查询、取消、下载和删除；接受任务即持久化，支持幂等重试；
+- 对话 UI：默认进入生成对话，设置页管理 LLM、生成模型、工作流、模型指南和请求日志；
 - OpenAPI / Swagger：`/openapi.json` 下载规范，`/docs` 打开 Swagger UI，管理台开发者页面也提供入口；
 - Toonflow：`/admin/export/toonflow.ts` 导出可直接导入的适配器。Provider ID 继续使用 `mediaGateway`，以兼容已经配置的 Toonflow 客户端。
 
-## 当前内置模型模式
+## 生成模型与模型指南
 
 - `minimaxh3`：用户直接提交完整 MiniMax H3 提示词；
 - `minimaxh3-context-ir`：在线 LLM 根据自然语言、素材和技能生成 H3 提示词，并选择已启用的工作流；
 - `minimaxh3-local-context-ir`：使用本地模型完成同样的 Context IR 流程。
 
-模型可以绑定一个或多个 ComfyUI API JSON 工作流。关闭 Context IR 的模型只配置一个工作流；开启 Context IR 的模型可以配置多个，Context IR 输出的 `workflowId` 决定本次任务使用哪一个。
+图片模型由管理页面导入当前 ComfyUI 导出的 API JSON：
+
+| 模型 ID | 已配置模式 | 最低分辨率档位 | 指南来源 |
+| --- | --- | --- | --- |
+| minimax-h3-image | 文本、参考图 | 4MP | MiniMax 官方 Image PE |
+| qwen-image-2.1 | 文本、参考图 | 0.25MP | Qwen 官方 prompt_rewrite |
+| moss-image | 文本 | 0.25MP | OpenMOSS 官方 Prompt Enhancer Skill |
+| anima | 文本 | 0.25MP | 根据官方模型卡整理，非官方独立 Skill |
+
+这些是本机已导出并验收的工作流能力，不等同于基础模型的全部能力。官方指令由配置的 LLM 执行，不会在网关部署官方 PE 模型权重。
+
+```text
+生成模型 → 模型指南（Model Guide）→ 系统提示词 + Skills
+```
+
+生成模型用 `config_json.guide_id` 引用指南；指南拥有系统提示词和 Skills。每次 IR 只加载这份指南中匹配当前生成模式的已启用 Skill，不读取全局技能。在线和本地 IR 模型可以共用指南，执行用的 LLM 独立配置。关闭 IR 时提示词直接写入工作流。
+
+图片逐张观察，视频按时间抽帧并生成网格供视觉模型理解。音频仅作为生成参考传递；当前不做音频内容理解，不用频谱替代理解。
+
+模型可以绑定一个或多个 ComfyUI API JSON 工作流。关闭 Context IR 的模型只配置一个工作流；开启 Context IR 的模型可以配置多个，Context IR 输出的 `workflow_id` 决定本次任务使用哪一个。
 
 ## 启动
 
@@ -54,14 +73,26 @@ Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务运行后管理台
 
 ## API
 
-`POST /v1/videos` 接受统一视频请求，支持 1 到 15 秒整数时长、比例、分辨率、文生视频、单图、首尾帧、图片 / 视频 / 音频参考素材，以及可选 `workflowId`。任务可通过 `/v1/videos/{task_id}` 查询，通过 `/v1/videos/{task_id}/events` 订阅 SSE，通过 `POST /v1/videos/{task_id}/cancel` 取消指定任务。
+创建接口：
+
+- `POST /v1/images/generations`：提示词、参考图、比例/尺寸、数量、格式等。
+- `POST /v1/videos/generations`：content 中传文本及带角色的图片/视频/音频引用，另设时长、比例、分辨率等。
+- 创建必须带 `Idempotency-Key`。首次接受返回 202，原样重放返回同一任务（200），相同 key 配不同请求返回 409。
+- `GET /v1/tasks`、`GET /v1/tasks/{id}` 统一列出和轮询任务。
+- `POST /v1/tasks/{id}/cancel` 只停止指定任务；图片和视频都支持。
+- `GET /v1/tasks/{id}/details` 查看输入、素材观察、IR 结果与工作流字段。
+- `GET /v1/tasks/{id}/outputs/{output_id}` 下载结果。
+- `DELETE /v1/tasks/{id}` 隐藏已结束任务，运行中任务需先取消；底层媒体保留以保护已有引用。
+
+视频工作流支持 1–15 秒整数请求。实际输出帧数由模型工作流对齐，输出的 duration 返回实测时长。旧版视频查询/内容路由仅为历史记录保留，不再使用旧创建或 SSE 接口。
+
+完整字段与模型能力请查本机 `/docs` 和 `/v1/models/{model_id}`。
 
 管理接口包括：
 
 - `/admin/llm-providers`
 - `/admin/video-models`
-- `/admin/skills`
-- `/admin/system-prompts`
+- `/admin/model-guides`（系统提示词与 Skills 归属指南）
 - `/admin/requests`
 - `/admin/bootstrap`
 
@@ -102,4 +133,4 @@ npm run build --prefix frontend
 .\\.venv\\Scripts\\python.exe -m pytest -q
 ```
 
-2026-11-11 的真实浏览器复现和回归证据见 `reports/session-isolation-2026-11-11.md`。
+本机真实生成结果、探测信息和浏览器截图保存在 `artifacts/image-api-implementation/`。测试摘要与模型来源见 `docs/image-video-acceptance-2026-11-11.md`。

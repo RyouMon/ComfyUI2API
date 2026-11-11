@@ -61,14 +61,14 @@ class ChatJobs {
       }
       let response: Response
       try {
-        response = await fetch('/v1/videos', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `${message.threadId}:${message.id}` }, body: JSON.stringify(body) })
+        response = await fetch(this.models.find(m => m.id === meta.requestConfig?.modelId)?.config_json?.media_type === 'image' ? '/v1/images/generations' : '/v1/videos/generations', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `${message.threadId}:${message.id}` }, body: JSON.stringify(body) })
       } catch {
         throw new Error('任务创建响应未收到，正在用原请求标识确认；不会重复创建任务')
       }
       const task = await response.json()
       if (!response.ok) {
         if (response.status >= 500) throw new Error(`服务暂时不可用（HTTP ${response.status}）`)
-        const detail = task.detail
+        const detail = task.error || task.detail
         const error = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((item: any) => item.msg).join('；') : detail?.message || '提交失败'
         await this.fail(message, `任务创建失败：${error}`)
         return
@@ -80,10 +80,10 @@ class ChatJobs {
     // Read the latest stop flag after asynchronous submission/recovery.
     meta = chatStore.getMessage(message.threadId, message.id)?.metadata.custom || meta
     if (meta.cancelRequested && !terminal(meta.status)) {
-      const task = await api(`/v1/videos/${encodeURIComponent(meta.taskId!)}/cancel`, { method: 'POST' })
+      const task = await api(`/v1/tasks/${encodeURIComponent(meta.taskId!)}/cancel`, { method: 'POST' })
       await chatStore.updateTask(message.threadId, message.id, task)
     } else {
-      const task = await api(`/v1/videos/${encodeURIComponent(meta.taskId!)}`)
+      const task = await api(`/v1/tasks/${encodeURIComponent(meta.taskId!)}`)
       await chatStore.updateTask(message.threadId, message.id, task)
     }
     await chatStore.patchMessage(message.threadId, message.id, current => current.metadata.custom.legacy ? { ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, legacy: false } } } : undefined)
