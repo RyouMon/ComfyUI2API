@@ -19,6 +19,7 @@ from .images import normalize_image_request, source_value
 from .capabilities import model_capabilities
 from .tasks import TERMINAL_STATUSES
 from .audit import safe_json, read_json
+from .model_variants import variants, resolve_model, ir_snapshot
 
 security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer")
 router = APIRouter(dependencies=[Depends(security)], responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}})
@@ -42,7 +43,7 @@ def get_row(request, task_id):
     return row
 
 
-def public_model(profile, settings):
+def public_model(profile, settings, option=None):
     config = profile.get("config_json") or {}
     kind = config.get("media_type", "video")
     caps = dict(model_capabilities(profile))
@@ -62,8 +63,8 @@ def public_model(profile, settings):
         caps["audio"].pop("description", None)
         caps["defaults"].update(generate_audio=caps["audio"]["default"], sampling_profile=settings.default_acceleration, ref_image_size="match")
     enabled = bool(profile.get("context_ir_enabled"))
-    return {"id": profile["id"], "name": profile["name"], "description": profile.get("description", ""), "type": kind,
-            "context_ir": {"enabled": enabled, "execution": "local" if str(profile.get("ir_provider_id", "")).startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False},
+    return {"id": option["api_model_id"] if option else profile["id"], "base_model_id": profile["id"], "name": profile["name"] + (" · " + option["name"] if option else ""), "description": profile.get("description", ""), "type": kind,
+            "context_ir": {"enabled": enabled, "execution": "local" if str(option["id"] if option else profile.get("ir_provider_id", "")).startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False, "provider_id": option["id"] if option else profile.get("ir_provider_id") if enabled else None, "provider_name": option["name"] if option else None, "llm_model": option["model"] if option else None},
             "workflows": [{"id": w["id"], "name": w["name"], "description": w.get("description", "")} for w in workflow_summaries(profile, settings) if w.get("enabled", True)],
             "parameters_schema": config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}, "capabilities": caps}
 
@@ -90,7 +91,7 @@ def task_view(row):
 def normalize_video(body, settings, profile):
     caps = public_model(profile, settings)["capabilities"]
     defaults = caps["defaults"]
-    source = {"model": body.model, "prompt": next(c.text for c in body.content if c.type == "text"), "duration": body.duration or defaults["duration"], "ratio": body.ratio or defaults["ratio"], "resolution": body.resolution or defaults["resolution"], "width": body.width, "height": body.height, "seed": body.seed,
+    source = {"model": profile["id"], "prompt": next(c.text for c in body.content if c.type == "text"), "duration": body.duration or defaults["duration"], "ratio": body.ratio or defaults["ratio"], "resolution": body.resolution or defaults["resolution"], "width": body.width, "height": body.height, "seed": body.seed,
               "generate_audio": body.generate_audio, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
               "other": {**body.parameters, "ref_image_size": body.ref_image_size or "match"}, "images": [], "videos": [], "audios": []}
     mode_map = {"text": "text", "first_frame": "endFrameOptional", "last_frame": "startFrameOptional", "first_last_frame": "startEndRequired", "reference": "reference"}
@@ -110,7 +111,7 @@ def normalize_video(body, settings, profile):
     if body.sampling_profile is not None and body.sampling_profile not in caps["sampling_profiles"]:
         raise ValueError("不支持的采样方案")
     normalized = normalize_video_request(VideoRequest.model_validate(source), settings, profile)
-    normalized.update(media_type="video", metadata=body.metadata, parameters=body.parameters, explicit_workflow_id=body.workflow_id)
+    normalized.update(model=body.model, media_type="video", metadata=body.metadata, parameters=body.parameters, explicit_workflow_id=body.workflow_id)
     normalized["input_roles"] = {}
     for kind in ("image", "video", "audio"):
         entries = [{"role": c.role, "content_index": i} for i, c in enumerate(body.content) if c.type == kind + "_url"]
@@ -141,7 +142,7 @@ async def accept(request, response, body, kind, key):
             response.status_code = 200
             response.headers["Idempotency-Replayed"] = "true"
             return task_view(existing)
-        profile = admin.get_with_secrets("video_models", body.model)
+        profile, _ = resolve_model(admin, body.model)
         if not profile or not profile.get("enabled") or (profile.get("config_json") or {}).get("media_type", "video") != kind:
             fail(422, "MODEL_CAPABILITY_MISMATCH", "模型不存在、停用或类型不匹配")
         try:
@@ -150,6 +151,7 @@ async def accept(request, response, body, kind, key):
             normalized = normalize_image_request(body, request.app.state.settings, profile) if kind == "image" else normalize_video(body, request.app.state.settings, profile)
         except (ValueError, jsonschema.ValidationError) as exc:
             fail(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
+        normalized.update(base_model_id=profile["id"], ir_provider_id=profile.get("ir_provider_id"), ir_model_snapshot=ir_snapshot(profile) if profile.get("context_ir_enabled") else None)
         log_id = admin.create_request_log(model_id=body.model, mode="context-ir" if profile.get("context_ir_enabled") else "direct", input_data=raw, normalized=safe_json(normalized))
         normalized.update(gateway_origin=str(request.base_url).rstrip("/"), request_log_id=log_id, client_request_fingerprint=fingerprint, original_request=raw)
         row = await manager.create(normalized, task_id=task_id)
@@ -170,16 +172,18 @@ async def create_video(request: Request, response: Response, body: VideoGenerati
 @router.get("/v1/models", tags=["模型目录"], response_model=ModelList, summary="列出图片与视频模型")
 async def list_models(request: Request, type: Literal["image", "video"] | None = None):
     authenticate(request)
-    models = [public_model(p, request.app.state.settings) for p in request.app.state.admin.list_video_models() if p.get("enabled")]
+    models = [public_model(p, request.app.state.settings, option) for p, option in variants(request.app.state.admin)]
     return {"object": "list", "data": [m for m in models if type is None or m["type"] == type]}
 
 @router.get("/v1/models/{model_id}", tags=["模型目录"], response_model=ModelDescriptor, summary="查看模型能力")
 async def get_model(request: Request, model_id: str):
     authenticate(request)
-    profile = request.app.state.admin.get("video_models", model_id)
+    profile, option = resolve_model(request.app.state.admin, model_id)
     if not profile or not profile.get("enabled"):
         fail(404, "MODEL_NOT_FOUND", "模型不存在或已停用")
-    return public_model(profile, request.app.state.settings)
+    result = public_model(profile, request.app.state.settings, option)
+    result["id"] = model_id
+    return result
 
 @router.get("/v1/tasks", tags=["任务管理"], response_model=TaskList, summary="查询任务队列与历史")
 async def list_tasks(request: Request, limit: int = Query(50, ge=1, le=100), cursor: str | None = None, type: Literal["image", "video"] | None = None, status: Literal["queued", "running", "cancelling", "completed", "failed", "cancelled"] | None = None, model: str | None = None, session_id: str | None = None, client_id: str | None = None):

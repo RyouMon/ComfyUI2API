@@ -111,6 +111,16 @@ class ComfyUIClient:
             raise ComfyUIError("ComfyUI system_stats 返回结构无效", "COMFYUI_PROTOCOL")
         return payload
 
+    async def queue_status(self) -> dict[str, Any]:
+        response = await self._request("GET", "/queue")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ComfyUIError("ComfyUI queue 不是有效 JSON", "COMFYUI_PROTOCOL") from exc
+        if not isinstance(payload, dict) or any(not isinstance(payload.get(k), list) for k in ("queue_running", "queue_pending")):
+            raise ComfyUIError("ComfyUI queue 返回结构无效", "COMFYUI_PROTOCOL")
+        return payload
+
     async def upload(self, path: Path, subfolder: str) -> dict[str, str]:
         mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         try:

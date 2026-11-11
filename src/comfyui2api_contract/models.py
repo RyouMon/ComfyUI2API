@@ -321,6 +321,9 @@ class WorkflowSummary(ContractModel):
 
 
 class IRCapability(ContractModel):
+    provider_id: str | None = None
+    provider_name: str | None = None
+    llm_model: str | None = None
     enabled: bool
     execution: Literal["online", "local"] | None = Field(default=None, description="由管理员配置，不接受请求方临时传 API Key 或任意 LLM 地址。")
     visual_understanding: bool
@@ -328,6 +331,7 @@ class IRCapability(ContractModel):
 
 
 class ModelBase(ContractModel):
+    base_model_id: ModelId | None = Field(default=None, description="平台内的生成模型 ID。IR 模型按所选 LLM 展开为独立 API 模型。")
     id: ModelId
     name: str
     description: str

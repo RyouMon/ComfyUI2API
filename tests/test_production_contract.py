@@ -167,3 +167,49 @@ def test_details_recover_visual_observations_after_ir_failure(service):
     assert observations[0]['summary']=='orange fox'
     assert observations[1]['summary']=='static camera' and observations[1]['limitations']
     assert observations[2]['status']=='skipped' and observations[2]['limitations']
+
+
+def test_admin_image_results_preserve_all_typed_outputs(service):
+    client, _, _ = service
+    accepted = client.post('/v1/images/generations', json=body(n=2), headers={'Idempotency-Key': 'audit-images'})
+    assert accepted.status_code == 202, accepted.text
+    tid = accepted.json()['id']
+    task = wait(client, tid)
+    assert task['status'] == 'completed', task
+    detail = client.get(f'/admin/tasks/{tid}/detail').json()
+    assert 'video_url' not in detail['task']
+    expected = [{k: v for k, v in output.items() if v is not None} for output in task['outputs']]
+    assert detail['task']['outputs'] == expected
+    assert len(detail['task']['outputs']) == 2
+    assert client.get('/admin/requests/' + detail['id']).json()['task']['outputs'] == expected
+    for output in detail['task']['outputs']:
+        assert output['type'] == 'image'
+        assert 'path' not in output
+        response = client.get(output['url'], params={'download': 'true'})
+        assert response.status_code == 200
+        assert response.headers['content-type'] == 'image/png'
+        assert 'attachment;' in response.headers['content-disposition']
+        assert Image.open(io.BytesIO(response.content)).size == (64, 64)
+
+
+def test_admin_legacy_video_result_uses_task_output_endpoint(tmp_path):
+    from media_gateway.audit import enrich_detail
+    detail = enrich_detail({'task_id': 'vid_old', 'task': {
+        'status': 'completed', 'video_path': '/data/tasks/vid_old/video.mp4',
+        'output': {'filename': 'video.mp4'},
+    }}, tmp_path)
+    output = detail['task']['outputs'][0]
+    assert output['type'] == 'video'
+    assert output['mime_type'] == 'video/mp4'
+    assert output['url'] == '/v1/tasks/vid_old/outputs/output-1'
+    assert not enrich_detail({'task_id': 'tsk_empty', 'task': {'status': 'failed'}}, tmp_path)['task']['outputs']
+
+
+def test_seed_defaults_preserves_config_after_default_model_removed(service):
+    _, _, app = service
+    admin = app.state.admin
+    admin.connection.execute("DELETE FROM video_models WHERE id = 'minimaxh3'")
+    admin.connection.commit()
+    before = admin.connection.execute('SELECT * FROM video_models ORDER BY id').fetchall()
+    admin.seed_defaults(app.state.settings)
+    assert admin.connection.execute('SELECT * FROM video_models ORDER BY id').fetchall() == before

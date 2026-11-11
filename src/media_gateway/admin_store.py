@@ -231,6 +231,7 @@ def _normalise_workflows(
                 'path': path,
                 'api_json': api_text,
                 'input_bindings': bindings,
+                'comfyui_instance_id': raw.get('comfyui_instance_id', previous.get('comfyui_instance_id')),
                 'comfyui_url': str(comfyui_url or '').strip(),
                 'comfyui_token': str(token or ''),
                 'output_node_id': output_node_id,
@@ -292,6 +293,11 @@ class AdminStore:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS comfyui_instances (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
+                comfyui_token TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+                description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS model_guides (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
                 system_prompt TEXT NOT NULL DEFAULT '', skills_json TEXT NOT NULL DEFAULT '[]',
@@ -363,6 +369,11 @@ class AdminStore:
             """
         )
         columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(video_models)").fetchall()}
+        if "comfyui_instance_id" not in columns:
+            connection.execute("ALTER TABLE video_models ADD COLUMN comfyui_instance_id TEXT")
+        if "ir_provider_ids_json" not in columns:
+            connection.execute("ALTER TABLE video_models ADD COLUMN ir_provider_ids_json TEXT NOT NULL DEFAULT '[]'")
+            connection.execute("UPDATE video_models SET ir_provider_ids_json=json_array(ir_provider_id) WHERE ir_provider_id IS NOT NULL AND ir_provider_id != ''")
         if "workflows_json" not in columns:
             connection.execute("ALTER TABLE video_models ADD COLUMN workflows_json TEXT NOT NULL DEFAULT '[]'")
             legacy_rows = connection.execute("SELECT * FROM video_models").fetchall()
@@ -510,7 +521,8 @@ class AdminStore:
                         now,
                     ),
                 )
-            model = self.connection.execute("SELECT id FROM video_models WHERE id = 'minimaxh3'").fetchone()
+            # Seed an empty catalog only; users may remove or rename a default model.
+            model = self.connection.execute("SELECT id FROM video_models LIMIT 1").fetchone()
             if model is None:
                 for values in (
                     (
@@ -574,6 +586,15 @@ class AdminStore:
                     )
             self.connection.commit()
 
+    def migrate_instances(self) -> None:
+        from .instances import migrate_instances
+        migrate_instances(self)
+
+    def list_comfyui_instances(self) -> list[dict[str, Any]]:
+        from .instances import references
+        with self._lock:
+            return [{**item, "models": references(self, item["id"])} for item in self._list("comfyui_instances")]
+
     def _list(self, table: str, order: str = "updated_at DESC") -> list[dict[str, Any]]:
         with self._lock:
             rows = self.connection.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
@@ -596,14 +617,14 @@ class AdminStore:
         return self._list("system_prompts")
 
     def get(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
         return self._row(row) if row else None
 
     def get_with_secrets(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models"}:
+        if table not in {"llm_providers", "video_models", "comfyui_instances"}:
             raise ValueError("仅供应商和视频模型支持内部密钥读取")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
@@ -612,11 +633,16 @@ class AdminStore:
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
         if table == "video_models":
+            from .model_variants import provider_ids
+            result["ir_provider_ids"] = provider_ids(result)
+            result.pop("ir_provider_ids_json", None)
             result["workflows_json"] = [_materialise_workflow(item) for item in (_decode_json(result.get("workflows_json"), _legacy_workflow(result)) or []) if isinstance(item, dict)]
+            from .instances import hydrate_profile
+            result = hydrate_profile(self, result)
         return result
 
     def get_raw(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
@@ -647,7 +673,7 @@ class AdminStore:
 
     def get_skill_bundle(self, request: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         from .guides import bundle
-        profile = self.get_with_secrets("video_models", str(request["model"])) or {}
+        profile = request.get("ir_model_snapshot") or self.get_with_secrets("video_models", str(request.get("base_model_id", request["model"]))) or {}
         _, text, used = bundle(self, profile, request)
         return text, used
 
@@ -784,6 +810,7 @@ class AdminStore:
     def counts(self) -> dict[str, int]:
         with self._lock:
             return {
+                "comfyui_instances": int(self.connection.execute("SELECT COUNT(*) FROM comfyui_instances").fetchone()[0]),
                 "llm_providers": int(self.connection.execute("SELECT COUNT(*) FROM llm_providers").fetchone()[0]),
                 "video_models": int(self.connection.execute("SELECT COUNT(*) FROM video_models").fetchone()[0]),
                 "skills": int(self.connection.execute("SELECT COUNT(*) FROM prompt_skills").fetchone()[0]),
@@ -793,9 +820,10 @@ class AdminStore:
 
     def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
         allowed_tables = {
+            "comfyui_instances": {"name", "base_url", "comfyui_token", "description", "enabled"},
             "model_guides": {"name", "description", "system_prompt", "skills_json", "enabled"},
             "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "enabled", "config_json"},
-            "video_models": {"name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "system_prompt_id", "enabled", "config_json"},
+            "video_models": {"comfyui_instance_id", "name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "ir_provider_ids_json", "system_prompt_id", "enabled", "config_json"},
             "prompt_skills": {"slug", "name", "description", "content", "enabled"},
             "system_prompts": {"name", "content", "enabled"},
         }
@@ -803,11 +831,33 @@ class AdminStore:
             raise ValueError("不支持的配置类型")
         now = utc_now()
         key = item_id or str(payload.get("id") or (table.rstrip("s") + "-" + uuid.uuid4().hex[:12]))
-        with self._lock:
+        with self._lock, self.connection:
             existing_row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone()
             existing_raw = dict(existing_row) if existing_row else {}
             data = {key_name: value for key_name, value in payload.items() if key_name in allowed_tables[table]}
+            if table == "comfyui_instances":
+                from .instances import canonical_url
+                data["name"] = str(payload.get("name", existing_raw.get("name", ""))).strip()
+                if not data["name"]:
+                    raise ValueError("请填写实例名称")
+                data["base_url"] = canonical_url(payload.get("base_url", existing_raw.get("base_url", "")))
+                token = payload.get("comfyui_token")
+                data["comfyui_token"] = "" if payload.get("clear_token") else str(token or existing_raw.get("comfyui_token", ""))
+                if any(c in data["comfyui_token"] for c in ("\n", "\r")):
+                    raise ValueError("Token 不能包含换行")
+                data["enabled"] = int(bool(payload.get("enabled", existing_raw.get("enabled", True))))
             if table == "video_models":
+                from .model_variants import provider_ids
+                if ":ir:" in key:
+                    raise ValueError("模型 ID 不能包含保留的 :ir: 标识")
+                ids = payload.get("ir_provider_ids")
+                if ids is None:
+                    ids = ([payload["ir_provider_id"]] if payload.get("ir_provider_id") else []) if "ir_provider_id" in payload else provider_ids(existing_raw)
+                if not isinstance(ids, list) or any(not isinstance(pid, str) or not pid.strip() for pid in ids):
+                    raise ValueError("用于 IR 的 LLM 必须是供应商 ID 数组")
+                ids = list(dict.fromkeys(ids))
+                data["ir_provider_ids_json"] = _json(ids)
+                data["ir_provider_id"] = ids[0] if ids else None
                 validate_generation_config(_decode_json(payload.get("config_json", existing_raw.get("config_json")), {}))
                 existing_workflows = _decode_json(existing_raw.get("workflows_json"), None)
                 if not isinstance(existing_workflows, list) or not existing_workflows:
@@ -837,10 +887,8 @@ class AdminStore:
                 if context_ir_enabled and (not guide or not guide.get("enabled")):
                     raise ValueError("启用 Context IR 必须选择已启用的模型指南")
                 if context_ir_enabled:
-                    provider_id = payload.get("ir_provider_id", existing_raw.get("ir_provider_id"))
-                    provider = self.get("llm_providers", str(provider_id)) if provider_id else None
-                    if not provider or not provider.get("enabled"):
-                        raise ValueError("启用 Context IR 必须选择已启用的 LLM")
+                    if not ids or any(not (self.get("llm_providers", pid) or {}).get("enabled") for pid in ids):
+                        raise ValueError("启用 Context IR 必须至少选择一个已启用的 LLM")
                 schema = config.get("parameters_schema")
                 if schema:
                     from jsonschema import Draft202012Validator
@@ -853,11 +901,14 @@ class AdminStore:
                         raise ValueError("扩展参数必须逐一绑定工作流输入")
                 if not context_ir_enabled and len(workflows) > 1:
                     raise ValueError("关闭 Context IR 的生成模型只能配置一个 ComfyUI JSON 工作流")
+                from .instances import bind_instances
+                instance_id, workflows = bind_instances(self, workflows, payload.get("comfyui_instance_id", existing_raw.get("comfyui_instance_id")))
+                data["comfyui_instance_id"] = instance_id
                 selected = next((item for item in workflows if item["enabled"]), workflows[0])
                 data["workflows_json"] = _json(workflows)
                 data["workflow_path"] = selected["path"]
-                data["comfyui_url"] = selected["comfyui_url"]
-                data["comfyui_token"] = selected["comfyui_token"]
+                data["comfyui_url"] = ""
+                data["comfyui_token"] = ""
                 data["output_node_id"] = selected["output_node_id"]
                 data["context_ir_enabled"] = int(context_ir_enabled)
             if table == "model_guides":
@@ -883,9 +934,14 @@ class AdminStore:
         return self.get(table, key) or {}
 
     def delete(self, table: str, item_id: str) -> bool:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides"}:
+        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
             raise ValueError("不支持的配置类型")
         with self._lock:
+            if table == "comfyui_instances":
+                from .instances import references
+                used = references(self, item_id)
+                if used:
+                    raise ValueError("实例仍被生成模型引用，请先切换实例：" + "、".join(m["name"] for m in used))
             if table == "model_guides" and self.connection.execute("SELECT 1 FROM video_models WHERE json_extract(config_json, '$.guide_id')=?", (item_id,)).fetchone():
                 raise ValueError("此指南仍被生成模型引用，请先更换模型指南")
             cursor = self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
@@ -901,6 +957,9 @@ class AdminStore:
         if "skills_json" in result:
             result["skills_json"] = _decode_json(result["skills_json"], [])
         if "workflows_json" in result:
+            from .model_variants import provider_ids
+            result["ir_provider_ids"] = provider_ids(result)
+            result.pop("ir_provider_ids_json", None)
             workflows = _decode_json(result.get("workflows_json"), _legacy_workflow(result))
             result["workflows_json"] = _public_workflows(workflows)
             result["workflows"] = result["workflows_json"]
@@ -912,6 +971,9 @@ class AdminStore:
             result["api_key_configured"] = bool(result.pop("api_key"))
         if "comfyui_token" in result:
             result["comfyui_token_configured"] = bool(result.pop("comfyui_token"))
+        if "workflows_json" in result and result.get("comfyui_instance_id"):
+            result.pop("comfyui_url", None)
+            result.pop("comfyui_token_configured", None)
         return result
 
 

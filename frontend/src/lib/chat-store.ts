@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
 
-export type ChatConfig = { modelId: string; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string }
+export type ChatConfig = { modelId: string; irProviderId?: string; apiModelId?: string; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string }
 export type TaskMeta = {
   version?: number; outputs?: {id:string;type:string;url:string;filename:string}[]; taskId?: string; status?: string; stage?: string; progress?: number; videoUrl?: string; error?: string;
   modelName?: string; userMessageId?: string; requestConfig?: ChatConfig; cancelRequested?: boolean;

@@ -101,3 +101,16 @@ test('legacy failures with only runtime error metadata stay failures and remain 
   assert.equal(messages[1].metadata.custom.userMessageId, 'u')
   assert.match(messages[1].content[0].text, /当前模式需要 1 张图片/)
 })
+
+
+test('IR LLM choice and frozen API variant survive history restore and task updates', async () => {
+  const name=crypto.randomUUID(), store=await make(name)
+  const response=reply()
+  response.metadata.custom.requestConfig={...response.metadata.custom.requestConfig!,irProviderId:'local',apiModelId:'model:ir:local'}
+  await store.appendPair('A',user(),response)
+  store.close()
+  const restored=await make(name)
+  const config=restored.getSnapshot().messages.A[1].metadata.custom.requestConfig!
+  assert.equal(config.irProviderId,'local')
+  assert.equal(config.apiModelId,'model:ir:local')
+})

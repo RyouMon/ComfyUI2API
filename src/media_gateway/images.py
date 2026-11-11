@@ -70,7 +70,7 @@ def source_value(source: dict) -> dict:
 
 
 def apply_workflow(request: dict, selected: dict) -> None:
-    request.update(workflow_id=selected["id"], workflow_template_path=selected["path"],
+    request.update(comfyui_instance_id=selected.get("comfyui_instance_id"), comfyui_instance_name=selected.get("comfyui_instance_name"), workflow_id=selected["id"], workflow_template_path=selected["path"],
                    workflow_api_json=selected.get("api_json", ""), workflow_input_bindings=selected.get("input_bindings", []),
                    comfyui_url=selected["comfyui_url"], comfyui_token=selected["comfyui_token"], output_node_id=selected["output_node_id"])
 

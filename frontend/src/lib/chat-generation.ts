@@ -2,6 +2,14 @@ import type { CompleteAttachment } from '@assistant-ui/react'
 import type { ChatConfig, ChatMessage } from './chat-store'
 import { api, type GenerationModel } from './api'
 
+export function apiModelId(config: ChatConfig, model: GenerationModel): string {
+  if (config.apiModelId) return config.apiModelId
+  if (!model.context_ir_enabled) return model.id
+  const option = model.ir_llms?.find(p => p.id === config.irProviderId) || (!config.irProviderId ? model.ir_llms?.[0] : undefined)
+  if (!option && model.ir_llms) throw new Error('所选 IR LLM 已不可用，请重新选择。')
+  return option?.api_model_id || model.id
+}
+
 export type MediaKind = 'image' | 'video' | 'audio'
 export type GatewayAsset = { type: 'base64'; data: string; mimeType: string; name: string }
 export const promptText = (message: ChatMessage) => message.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim()
@@ -52,7 +60,7 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
     resolved = resolved.replaceAll(`@${asset.name}`, `<${type} ${referenceOrder[index].index}>`)
   })
   const source = (asset: typeof assets[number]) => ({url: 'data:' + asset.payload.mimeType + ';base64,' + asset.payload.data, name: asset.name})
-  const common = {model: model.id, ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
+  const common = {model: apiModelId(current, model), ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
   if(model.config_json?.media_type === 'image') return {...common,prompt:resolved || '根据参考素材生成图片。',images:assets.map(source),n:current.n||1,output_format:current.outputFormat||'png',...(caps.negative_prompt && current.negativePrompt ? {negative_prompt:current.negativePrompt}: {})}
   const content:any[]=[{type:'text',text:resolved || '根据参考素材生成视频，保持主体、动作与镜头连贯。'}]
   let imageIndex=0
@@ -71,12 +79,13 @@ export async function legacySubmission(taskId: string, models: GenerationModel[]
   const referenceOrder: any[] = fields.referenceOrder || input.referenceOrder || []
   const order = new Map(referenceOrder.map((item, index) => [`${item.type}:${item.index}`, index]))
   media.sort((a, b) => (order.get(`${a.kind}:${a.index}`) ?? 10000 + a.index) - (order.get(`${b.kind}:${b.index}`) ?? 10000 + b.index))
-  const modelId = String(detail.model_id || fields.model || input.model || '')
+  const publicId = String(input.model || fields.model || detail.model_id || '')
+  const modelId = String(fields.base_model_id || models.find(m=>m.ir_llms?.some(p=>p.api_model_id===publicId))?.id || publicId)
   const model = models.find(item => item.id === modelId)
   const first = Boolean(input.firstFrame || fields.firstFrame || media.some(item => item.role === 'first_frame'))
   const last = Boolean(input.lastFrame || fields.lastFrame || media.some(item => item.role === 'last_frame'))
   const mode = model?.capabilities?.modes.find(item => first || last ? Boolean(item.first_frame) === first && Boolean(item.last_frame) === last : item.request_mode === (input.mode || fields.mode) && !item.first_frame && !item.last_frame)
-  const config: ChatConfig = { modelId, modeId: fields.generation_mode || mode?.id || input.mode || fields.mode || '', ratio: input.ratio || fields.ratio || '16:9', resolution: input.resolution || fields.resolution || '360P', duration: Number(input.duration ?? fields.seconds ?? fields.duration ?? 1), width: Number(input.width ?? fields.width ?? 864), height: Number(input.height ?? fields.height ?? 480), audio: input.generateAudio ?? fields.generate_audio ?? fields.generateAudio ?? true }
+  const config: ChatConfig = { modelId, irProviderId: fields.ir_provider_id || model?.ir_llms?.find(p=>p.api_model_id===publicId)?.id, apiModelId: publicId, modeId: fields.generation_mode || mode?.id || input.mode || fields.mode || '', ratio: input.ratio || fields.ratio || '16:9', resolution: input.resolution || fields.resolution || '360P', duration: Number(input.duration ?? fields.seconds ?? fields.duration ?? 1), width: Number(input.width ?? fields.width ?? 864), height: Number(input.height ?? fields.height ?? 480), audio: input.generateAudio ?? fields.generate_audio ?? fields.generateAudio ?? true }
   const attachments: CompleteAttachment[] = media.filter(item => item.url).map(item => ({
     id: crypto.randomUUID(), type: item.kind === 'image' ? 'image' : 'file', name: item.name || `${item.kind}-${item.index}`,
     contentType: item.mime_type || `${item.kind}/${item.kind === 'image' ? 'png' : item.kind === 'video' ? 'mp4' : 'mpeg'}`, status: { type: 'complete' },

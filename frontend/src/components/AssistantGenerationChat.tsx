@@ -19,15 +19,16 @@ import {
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
-import { ArrowDownToLine, AudioLines, Check, ChevronDown, CircleStop, Film, FolderCog, ImageIcon, Loader2, Menu, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, AudioLines, Check, ChevronDown, CircleStop, Cpu, Film, FolderCog, ImageIcon, Loader2, Menu, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
 import { stateLabel, terminal, type GenerationModel, type Mode } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
-import { attachmentFile, legacySubmission, promptText } from '@/lib/chat-generation'
+import { apiModelId, attachmentFile, legacySubmission, promptText } from '@/lib/chat-generation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
 type MediaKind = 'image' | 'video' | 'audio'
 type AssistantGenerationChatProps = {
@@ -117,6 +118,7 @@ function configDefaults(model?: GenerationModel): ChatConfig {
   const caps = model?.capabilities
   return {
     modelId: model?.id || '',
+    irProviderId: model?.ir_llms?.[0]?.id,
     modeId: caps?.defaults.mode || caps?.modes[0]?.id || '',
     ratio: caps?.defaults.ratio || caps?.ratios[0] || '',
     resolution: caps?.defaults.resolution || caps?.resolutions[0] || '',
@@ -225,7 +227,7 @@ function formatMessageError(value: unknown): string {
 function UserMessage() {
   return (
     <MessagePrimitive.Root className="flex w-full justify-end py-3">
-      <div className="max-w-[min(92%,780px)] rounded-2xl rounded-br-md bg-primary px-4 py-3 text-primary-foreground shadow-sm sm:px-5">
+      <div className="max-w-[min(92%,780px)] rounded-2xl rounded-br-md bg-primary px-4 py-3 text-primary-foreground shadow-sm dark:bg-secondary dark:text-secondary-foreground sm:px-5">
         <div className="mb-3 flex flex-wrap justify-end gap-2"><MessagePrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} variant="message" />}</MessagePrimitive.Attachments></div>
         <MessagePrimitive.Parts />
       </div>
@@ -246,7 +248,7 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
       {!done && !failed && !cancelled && meta.status !== 'unknown' && <div className="space-y-2"><div className="flex justify-between text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{meta.progress ?? 0}%</span></div><progress className="h-1.5 w-full accent-primary" max={100} value={meta.progress ?? 0} /></div>}
       {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o=>o.type==='image').map(o=><a key={o.id} href={o.url} target="_blank" rel="noreferrer" className="group relative block overflow-hidden rounded-xl bg-muted/20"><img src={o.url} alt="生成图片" className="max-h-[600px] w-full object-contain" loading="lazy"/><span className="absolute bottom-2 right-2 rounded-lg bg-background/90 px-3 py-1 text-xs opacity-0 transition group-hover:opacity-100">查看原图</span></a>)}</div>}
       {meta.videoUrl && <video controls preload="metadata" src={meta.videoUrl} className="max-h-[520px] w-full rounded-xl bg-black shadow-sm" />}
-      {meta.syncError && <p className="break-words text-sm text-amber-700">{meta.syncError}</p>}
+      {meta.syncError && <p className="break-words text-sm text-amber-700 dark:text-amber-300">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
@@ -310,6 +312,7 @@ function GenerationControls({ models, config, setConfig }: { models: GenerationM
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
       <CompactPicker label="生成模型" value={config.modelId} options={models.map((item) => ({ value: item.id, label: item.name, description: item.id, badge: item.context_ir_enabled ? 'Context IR' : '直连' }))} onChange={(value) => setConfig({ modelId: value })} icon={Sparkles} className="max-w-full sm:min-w-[210px]" />
+      {model.context_ir_enabled && <CompactPicker label="IR 使用的 LLM" value={config.irProviderId || ''} options={(model.ir_llms || []).map(p=>({value:p.id,label:p.name,description:p.model}))} onChange={value=>setConfig({irProviderId:value,apiModelId:undefined})} icon={Cpu} />}
       <CompactPicker label="生成模式" value={mode.id} options={caps.modes.map((item) => ({ value: item.id, label: optionLabel(item), description: item.label }))} onChange={(value) => setConfig({ modeId: value })} icon={Film} />
       <CompactPicker label="画面比例" value={config.ratio} options={caps.ratios.map((item) => ({ value: item, label: item }))} onChange={(value) => setConfig({ ratio: value })} icon={ImageIcon} />
       <CompactPicker label="分辨率" value={config.resolution} options={caps.resolutions.map((item) => ({ value: item, label: item }))} onChange={(value) => setConfig({ resolution: value })} icon={ImageIcon} />
@@ -327,45 +330,26 @@ function NumberField({ label, value, min, max, step, onChange }: { label: string
   return <label className="space-y-1.5 text-xs"><span className="text-muted-foreground">{label}</span><input className="h-9 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring/30" type="number" value={value} min={min} max={max} step={step} onChange={(event) => onChange(Number(event.target.value))} /></label>
 }
 
-function ConversationSidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
-  const hasThreads = useAuiState((state) => state.threads.threadIds.length > 0)
-  return (
-    <>
-      {mobileOpen && <button type="button" aria-label="关闭会话列表" className="fixed inset-0 z-20 bg-black/25 lg:hidden" onClick={onClose} />}
-      <ThreadListPrimitive.Root className={cn('absolute inset-y-0 left-0 z-30 flex h-full min-h-0 w-72 shrink-0 flex-col border-r bg-background shadow-xl lg:static lg:z-auto lg:w-64 lg:shadow-none', mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0')}>
-        <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
-          <div>
-            <p className="text-sm font-semibold">会话</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">历史创作记录</p>
-          </div>
-          <div className="flex items-center gap-1">
-            <ThreadListPrimitive.New asChild>
-              <button type="button" aria-label="新会话" title="新会话" className="inline-flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Plus className="size-4" /></button>
-            </ThreadListPrimitive.New>
-            <button type="button" aria-label="关闭会话列表" title="关闭会话列表" className="inline-flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden" onClick={onClose}><X className="size-4" /></button>
-          </div>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
-          {hasThreads ? <div className="space-y-1">
-            <ThreadListPrimitive.Items>
-              {() => <ThreadListItemPrimitive.Root className="group relative flex items-center rounded-xl transition-colors data-[active=true]:bg-muted">
-                <ThreadListItemPrimitive.Trigger asChild>
-                  <button type="button" onClick={onClose} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
-                    <MessageSquare className="size-4 shrink-0 opacity-70" />
-                    <span className="min-w-0 flex-1 truncate"><ThreadListItemPrimitive.Title fallback="新会话" /></span>
-                  </button>
-                </ThreadListItemPrimitive.Trigger>
-                <ThreadListItemPrimitive.Delete asChild>
-                  <button type="button" aria-label="删除会话" title="删除会话" className="mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Trash2 className="size-3.5" /></button>
-                </ThreadListItemPrimitive.Delete>
-              </ThreadListItemPrimitive.Root>}
-            </ThreadListPrimitive.Items>
-          </div> : <div className="px-3 py-8 text-center text-xs text-muted-foreground">还没有历史会话</div>}
-        </div>
-        <div className="shrink-0 border-t px-4 py-3 text-[11px] leading-5 text-muted-foreground">会话保存在当前浏览器中，切换时不会重新提交任务。</div>
-      </ThreadListPrimitive.Root>
-    </>
-  )
+function ConversationSidebar() {
+  const hasThreads = useAuiState(state => state.threads.threadIds.length > 0)
+  const { setOpenMobile } = useSidebar()
+  return <Sidebar className="absolute inset-y-0 h-full" collapsible="offcanvas">
+    <ThreadListPrimitive.Root className="flex h-full min-h-0 flex-col">
+      <SidebarHeader className="gap-3 p-3">
+        <div className="flex items-center justify-between px-2 pt-1"><span className="text-sm font-semibold tracking-tight">创作空间</span><Button variant="ghost" size="icon" className="size-7 md:hidden" aria-label="关闭会话列表" onClick={()=>setOpenMobile(false)}><X className="size-4"/></Button></div>
+        <SidebarMenu><SidebarMenuItem><ThreadListPrimitive.New asChild><SidebarMenuButton onClick={()=>setOpenMobile(false)} className="h-10 border bg-background shadow-sm" tooltip="新会话"><Plus className="size-4"/><span>新会话</span></SidebarMenuButton></ThreadListPrimitive.New></SidebarMenuItem></SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent><SidebarGroup><SidebarGroupLabel>最近会话</SidebarGroupLabel><SidebarMenu>
+        {hasThreads ? <ThreadListPrimitive.Items>{()=> <SidebarMenuItem>
+          <ThreadListItemPrimitive.Root className="group/thread relative rounded-md data-[active=true]:bg-sidebar-accent">
+            <ThreadListItemPrimitive.Trigger asChild><SidebarMenuButton onClick={()=>setOpenMobile(false)} className="h-10 pr-9"><MessageSquare className="size-4 opacity-60"/><span className="truncate"><ThreadListItemPrimitive.Title fallback="新会话"/></span></SidebarMenuButton></ThreadListItemPrimitive.Trigger>
+            <ThreadListItemPrimitive.Delete asChild><SidebarMenuAction showOnHover aria-label="删除会话" title="删除会话" className="top-2.5 hover:bg-destructive/10 hover:text-destructive"><Trash2 className="size-3.5"/></SidebarMenuAction></ThreadListItemPrimitive.Delete>
+          </ThreadListItemPrimitive.Root>
+        </SidebarMenuItem>}</ThreadListPrimitive.Items> : <p className="px-2 py-6 text-xs text-muted-foreground">新创作会保存在这里</p>}
+      </SidebarMenu></SidebarGroup></SidebarContent>
+      <SidebarFooter className="border-t px-5 py-4 text-[11px] leading-5 text-muted-foreground">保存在此浏览器 · 切换会话不会中断生成</SidebarFooter>
+    </ThreadListPrimitive.Root>
+  </Sidebar>
 }
 
 function ChatComposer({ models, config, setConfig }: { models: GenerationModel[]; config: ChatConfig; setConfig: (patch: Partial<ChatConfig>) => void }) {
@@ -439,14 +423,14 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   configRef.current = config
   openTaskRef.current = onOpenTask
 
-  const setConfig = useCallback((patch: Partial<ChatConfig>) => setConfigState(current => ({ ...current, ...patch })), [])
+  const setConfig = useCallback((patch: Partial<ChatConfig>) => setConfigState(current => ({ ...current, ...((patch.modelId || patch.irProviderId) ? {apiModelId: undefined} : {}), ...patch })), [])
   const selectedModel = models.find((model) => model.id === config.modelId) || models[0]
   const caps = selectedModel?.capabilities
   useEffect(() => {
     if (!selectedModel) return
     const defaults = configDefaults(selectedModel)
-    setConfigState((current) => ({ ...current, modeId: caps?.modes.some((item) => item.id === current.modeId) ? current.modeId : defaults.modeId, ratio: caps?.ratios.includes(current.ratio) ? current.ratio : defaults.ratio, resolution: caps?.resolutions.includes(current.resolution) ? current.resolution : defaults.resolution, duration: current.duration >= (caps?.duration.min || 0) && current.duration <= (caps?.duration.max || Number.MAX_SAFE_INTEGER) && ((current.duration - (caps?.duration.min || 0)) % (caps?.duration.step || 1) === 0) ? current.duration : defaults.duration, audio: caps?.audio.toggle ? current.audio : defaults.audio }))
-  }, [selectedModel?.id, caps])
+    setConfigState((current) => ({ ...current, irProviderId: selectedModel.ir_llms?.some(p=>p.id===current.irProviderId) ? current.irProviderId : defaults.irProviderId, modeId: caps?.modes.some((item) => item.id === current.modeId) ? current.modeId : defaults.modeId, ratio: caps?.ratios.includes(current.ratio) ? current.ratio : defaults.ratio, resolution: caps?.resolutions.includes(current.resolution) ? current.resolution : defaults.resolution, duration: current.duration >= (caps?.duration.min || 0) && current.duration <= (caps?.duration.max || Number.MAX_SAFE_INTEGER) && ((current.duration - (caps?.duration.min || 0)) % (caps?.duration.step || 1) === 0) ? current.duration : defaults.duration, audio: caps?.audio.toggle ? current.audio : defaults.audio }))
+  }, [selectedModel, caps])
 
   const attachmentAdapter = useMemo<AttachmentAdapter>(() => new MediaAttachmentAdapter(), [])
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot)
@@ -477,11 +461,13 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
       },
     },
     onNew: async message => {
-      const currentConfig = { ...configRef.current }
+      const currentConfig = { ...configRef.current, apiModelId: undefined as string | undefined }
+      const currentModel = models.find(model=>model.id===currentConfig.modelId)
+      if (currentModel) currentConfig.apiModelId = apiModelId(currentConfig, currentModel)
       const now = new Date().toISOString()
       const userId = crypto.randomUUID(), responseId = crypto.randomUUID()
       const user: ChatMessage = { id: userId, threadId, role: 'user', createdAt: now, content: [...message.content], attachments: message.role === 'user' ? (message.attachments || []).map(({ file: _file, ...attachment }) => attachment) : [], metadata: { custom: {} } }
-      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', userMessageId: userId, requestConfig: currentConfig, modelName: models.find(model => model.id === currentConfig.modelId)?.name } } }
+      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p=>p.id===currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
       try {
         await chatStore.appendPair(threadId, user, assistant)
         try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId) } catch { /* No impact on persisted messages. */ }
@@ -504,7 +490,6 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
     return () => { window.removeEventListener('media-gateway:open-task', open); window.removeEventListener('media-gateway:open-settings', settings) }
   }, [onOpenSettings])
 
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
   if (!models.length) return <div className="mx-auto w-full max-w-3xl"><Card><CardHeader><CardTitle>还没有可用的生成模型</CardTitle><CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
 
@@ -513,13 +498,10 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
       <ChatRuntimeBridge models={models} setConfig={setConfig} onNotice={setRegenerateNotice} />
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {(regenerateNotice || state.error) && <div className="shrink-0 border-b border-primary/15 bg-primary/5 px-4 py-2 text-xs text-primary" role="status">{regenerateNotice || state.error}</div>}
-        <div className="flex shrink-0 items-center justify-between border-b px-2 py-2 lg:hidden">
-          <button type="button" onClick={() => setMobileSidebarOpen(true)} className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><Menu className="size-4" />会话</button>
-          <span className="text-xs text-muted-foreground">新会话</span>
-        </div>
-        <div className="relative flex min-h-0 min-w-0 flex-1">
-          <ConversationSidebar mobileOpen={mobileSidebarOpen} onClose={() => setMobileSidebarOpen(false)} />
+        <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{'--sidebar-width':'15rem'} as React.CSSProperties}>
+          <ConversationSidebar />
           <ThreadPrimitive.Root className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex h-12 shrink-0 items-center gap-2 px-3"><SidebarTrigger aria-label="切换会话列表" title="切换会话列表"/><span className="min-w-0 truncate text-xs text-muted-foreground">{state.threads.find(t=>t.id===threadId)?.title || '新会话'}</span></div>
             <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 sm:px-4">
               <ChatEmptyState />
               <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
@@ -533,7 +515,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
               <div className="shrink-0 px-1 pb-4 pt-2 sm:px-4 sm:pb-8"><ChatComposer models={models} config={config} setConfig={setConfig} /></div>
             </AuiIf>
           </ThreadPrimitive.Root>
-        </div>
+        </SidebarProvider>
       </div>
     </AssistantRuntimeProvider>
   )

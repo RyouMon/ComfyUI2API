@@ -23,6 +23,7 @@ from .tasks import TaskManager, task_payload
 
 
 _CONFIG_TABLES: dict[str, str] = {
+    "comfyui-instances": "comfyui_instances",
     "llm-providers": "llm_providers",
     "video-models": "video_models",
     "model-guides": "model_guides",
@@ -108,6 +109,7 @@ def create_app(
         admin = AdminStore(resolved_settings.db_path)
         admin.open()
         admin.seed_defaults(resolved_settings)
+        admin.migrate_instances()
         admin.migrate_guides()
         comfy = ComfyUIClient(resolved_settings, transport=comfy_transport)
         manager = TaskManager(resolved_settings, store, comfy, admin=admin)
@@ -292,20 +294,18 @@ def create_app(
         settings = request.app.state.settings
         admin: AdminStore = request.app.state.admin
         _check_auth(request, settings)
-        return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "llmProviders": admin.list_llm_providers(), "videoModels": admin.list_video_models(), "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
+        from .model_variants import llm_options
+        providers = {p["id"]: p for p in admin.list_llm_providers()}
+        models = [{**p, "ir_llms": llm_options(p, providers)} for p in admin.list_video_models()]
+        return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "comfyuiInstances": admin.list_comfyui_instances(), "llmProviders": list(providers.values()), "videoModels": models, "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
 
     @app.get("/admin/export/toonflow.ts", response_model=None)
-    async def export_toonflow(request: Request) -> FileResponse:
+    async def export_toonflow(request: Request):
         settings = request.app.state.settings
         _check_auth(request, settings)
-        export_path = Path(__file__).resolve().parent / "assets" / "mediaGateway.ts"
-        if not export_path.is_file():
-            raise HTTPException(status_code=404, detail="Toonflow 适配器文件不存在")
-        return FileResponse(
-            export_path,
-            media_type="text/plain; charset=utf-8",
-            filename="mediaGateway.ts",
-        )
+        from .toonflow_export import render_toonflow
+        from fastapi.responses import Response
+        return Response(render_toonflow(request.app.state.admin, settings), media_type="text/plain; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="mediaGateway.ts"'})
 
     @app.get("/admin/requests")
     async def admin_requests(request: Request, limit: int = 100, offset: int = 0) -> dict[str, Any]:
@@ -402,6 +402,15 @@ def create_app(
             comfy = {"ok": False, "code": exc.code, "message": str(exc)}
         return {"service": "comfyui2api", "comfyui": comfy, "counts": request.app.state.admin.counts()}
 
+    @app.get("/admin/comfyui-instances/{instance_id}/health")
+    async def comfyui_instance_health(request: Request, instance_id: str):
+        _check_auth(request, request.app.state.settings)
+        instance = request.app.state.admin.get_with_secrets("comfyui_instances", instance_id)
+        if not instance:
+            raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
+        from .instances import check_health
+        return await check_health(request.app.state.settings, request.app.state.manager.comfy._transport, instance)
+
     def config_list_route(table: str, list_method: Callable[[AdminStore], list[dict[str, Any]]]):
         async def handler(request: Request) -> dict[str, Any]:
             _check_auth(request, request.app.state.settings)
@@ -410,6 +419,7 @@ def create_app(
 
     for route_name, table in _CONFIG_TABLES.items():
         list_method = {
+            "comfyui_instances": AdminStore.list_comfyui_instances,
             "llm_providers": AdminStore.list_llm_providers,
             "video_models": AdminStore.list_video_models,
             "prompt_skills": AdminStore.list_skills,
@@ -422,6 +432,8 @@ def create_app(
             _check_auth(request, request.app.state.settings)
             payload = await request.json()
             try:
+                if table == "comfyui_instances" and payload.get("id") and request.app.state.admin.get(table, payload["id"]):
+                    raise HTTPException(status_code=409, detail="实例 ID 已存在")
                 return request.app.state.admin.upsert(table, dict(payload))
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
@@ -430,13 +442,30 @@ def create_app(
             _check_auth(request, request.app.state.settings)
             payload = await request.json()
             try:
+                if table == "comfyui_instances" and not request.app.state.admin.get(table, item_id):
+                    raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
                 return request.app.state.admin.upsert(table, _admin_secret_payload(request.app.state.admin, table, item_id, dict(payload)), item_id)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
 
         async def delete_config(request: Request, item_id: str, table: str = table) -> dict[str, Any]:
             _check_auth(request, request.app.state.settings)
-            return {"deleted": request.app.state.admin.delete(table, item_id), "id": item_id}
+            try:
+                return {"deleted": request.app.state.admin.delete(table, item_id), "id": item_id}
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail={"code": "CONFIG_IN_USE", "message": str(exc)}) from exc
+
+        async def get_config(request: Request, item_id: str, table: str = table):
+            _check_auth(request, request.app.state.settings)
+            item = request.app.state.admin.get(table, item_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="配置不存在")
+            if table == "comfyui_instances":
+                from .instances import references
+                item["models"] = references(request.app.state.admin, item_id)
+            return item
+
+        app.add_api_route(f"/admin/{route_name}/{{item_id}}", get_config, methods=["GET"], name=f"get_{route_name}", operation_id=f"get_{route_name}")
 
         app.add_api_route(f"/admin/{route_name}", create_config, methods=["POST"], name=f"create_{route_name}", operation_id=f"create_{route_name}")
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", update_config, methods=["PATCH"], name=f"patch_{route_name}", operation_id=f"patch_{route_name}")

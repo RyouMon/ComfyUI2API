@@ -19,14 +19,27 @@ function Media({ item }: { item: any }) {
     {item.url ? <>{item.kind === 'image' && <img loading="lazy" src={item.url} alt={item.name} className="h-44 w-full rounded object-contain bg-muted/20" />}{item.kind === 'video' && <video controls preload="metadata" src={item.url} className="h-44 w-full rounded bg-black" />}{item.kind === 'audio' && <audio controls preload="metadata" src={item.url} className="w-full" />}<a className="mt-3 inline-flex items-center gap-1 text-xs underline underline-offset-4" href={item.url} download={item.name}><Download className="size-3" />下载原素材</a></> : <p className="text-xs text-muted-foreground">任务未保存此素材，原始描述见请求 JSON。</p>}
   </div>
 }
+type ResultOutput = { id: string; type: string; url: string; filename?: string }
+function GeneratedOutput({ output, index, count }: { output: ResultOutput; index: number; count: number }) {
+  const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
+  const title = `生成${label}${count > 1 ? ` ${index + 1}` : ''}`
+  const downloadUrl = `${output.url}${output.url.includes('?') ? '&' : '?'}download=true`
+  return <Card className="min-w-0"><CardContent className="space-y-3">
+    {output.type === 'image' && <a href={output.url} target="_blank" rel="noreferrer" aria-label={`查看${title}`}><img loading="lazy" src={output.url} alt={title} className="max-h-[560px] w-full rounded-lg bg-muted/20 object-contain" /></a>}
+    {output.type === 'video' && <video controls preload="metadata" src={output.url} aria-label={title} className="max-h-[560px] w-full rounded-lg bg-black" />}
+    {output.type === 'audio' && <audio controls preload="metadata" src={output.url} aria-label={title} className="w-full" />}
+    <Button asChild><a href={downloadUrl} download={output.filename || true}><Download className="size-4" />下载{title}</a></Button>
+  </CardContent></Card>
+}
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return <section className="space-y-3"><h3 className="text-sm font-semibold">{title}</h3>{children}</section>
 }
 function RequestDetail({ detail }: { detail: any }) {
   const task = detail.task || {}, ir = detail.context_ir, report = detail.understanding || ir?.media_understanding
   const final = detail.final_fields || {}, { prompt, ...fields } = final
+  const outputs: ResultOutput[] = task.outputs || task.output?.assets || []
   const artifact = (path: string) => `/admin/tasks/${detail.task_id}/files/${path.split('/').map(encodeURIComponent).join('/')}`
-  const inputText = detail.input?.other?.composer_prompt || detail.input?.prompt
+  const inputText = detail.input?.other?.composer_prompt || detail.input?.prompt || detail.input?.content?.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('\n')
   const saveReport = () => {
     const url = URL.createObjectURL(new Blob([json(detail)], {type:'application/json'}))
     const a = document.createElement('a'); a.href = url; a.download = `${detail.id}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -62,15 +75,15 @@ function RequestDetail({ detail }: { detail: any }) {
         {detail.mode === 'context-ir' && <><Fields value={{'LLM 提供商':ir?.provider_id || detail.ir_trace?.provider_id, 'LLM 模型':ir?.provider_model || detail.ir_trace?.provider_model, '编排说明':ir?.notes, '引用安排':ir?.references, '模型指南':detail.ir_trace?.guide_id || detail.ir_trace?.skills?.[0]?.guide_id}} /><JsonBlock title="素材与意图：实际交给 IR 的输入" value={ir?.input} /><JsonBlock title="LLM 系统提示词与请求消息" value={detail.ir_trace?.messages || '旧任务未保存调用消息快照'} /><JsonBlock title="LLM 调用统计" value={detail.ir_trace?.llm} /><JsonBlock title="LLM 原始返回" value={detail.ir_trace?.response || '旧任务未保存原始响应'} /><JsonBlock title="Context IR 结构化输出" value={ir} /></>}
       </TabsContent>
       <TabsContent value="comfy" className="space-y-5">
-        <Fields value={{'ComfyUI 地址':detail.comfyui?.address, '工作流':detail.comfyui?.workflow_id, 'ComfyUI Prompt ID':detail.comfyui?.prompt_id, '输出节点':detail.comfyui?.output_node_id}} />
+        <Fields value={{'ComfyUI 实例':detail.comfyui?.instance_name, '实例 ID':detail.comfyui?.instance_id, 'ComfyUI 地址':detail.comfyui?.address, '工作流':detail.comfyui?.workflow_id, 'ComfyUI Prompt ID':detail.comfyui?.prompt_id, '输出节点':detail.comfyui?.output_node_id}} />
         <Section title="实际写入工作流的字段"><div className="overflow-x-auto rounded-lg border"><table className="w-full text-left text-xs"><thead className="bg-muted/30"><tr><th className="p-3">统一字段</th><th className="p-3">节点输入</th><th className="p-3">最终值</th></tr></thead><tbody>{(detail.comfyui?.bindings || []).map((b: any) => <tr key={b.key} className="border-t align-top"><td className="p-3">{b.key}</td><td className="p-3">{b.node_id}.{b.field}</td><td className="max-w-lg whitespace-pre-wrap break-words p-3">{typeof b.value === 'string' ? b.value : json(b.value)}</td></tr>)}</tbody></table></div></Section>
         <JsonBlock title="ComfyUI 提交记录" value={detail.comfyui?.submission || '旧任务未保存提交时间；Prompt ID 和实际工作流见上方'} /><JsonBlock title="工作流参数与校验信息" value={detail.comfyui?.metadata} /><JsonBlock title="完整 ComfyUI API JSON" value={detail.comfyui?.workflow} />
         <div className="flex flex-wrap gap-2">{(detail.downloads || []).map((x: any) => <Button key={x.name} asChild size="sm" variant="outline"><a href={x.url} download><Download className="size-3" />{x.name}</a></Button>)}</div>
       </TabsContent>
       <TabsContent value="output" className="space-y-5">
-        {task.video_url ? <Card><CardContent className="space-y-3"><video controls preload="metadata" src={task.video_url} className="max-h-[560px] w-full rounded-lg bg-black" /><Button asChild><a href={task.video_url} download><Download className="size-4" />下载生成视频</a></Button></CardContent></Card> : <p className="text-sm text-muted-foreground">{terminal(task.status) ? '此任务未产生可播放输出。' : '结果生成后会自动显示在这里。'}</p>}
+        {outputs.length ? <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>{outputs.map((output, index) => <GeneratedOutput key={output.id} output={output} index={index} count={outputs.length} />)}</div> : <p className="text-sm text-muted-foreground">{terminal(task.status) ? '此任务未产生输出。' : '结果生成后会自动显示在这里。'}</p>}
         <Section title="任务阶段时间线"><div className="space-y-3">{detail.events?.length ? detail.events.map((event: any, i: number) => <div key={i} className="flex items-start gap-3 rounded-lg border p-3"><CircleCheck className="mt-0.5 size-4 text-muted-foreground" /><div><p className="text-sm font-medium">{stateLabel(event.stage)} · {stateLabel(event.status)}</p><p className="mt-1 text-xs text-muted-foreground">{new Date(event.at).toLocaleString()}</p>{event.detail && <p className="mt-1 text-sm text-destructive">{event.detail}</p>}</div></div>) : <p className="text-sm text-muted-foreground">此旧任务未记录逐阶段时间，以下为已保存的开始和完成时间。</p>}</div></Section>
-        <Fields value={{'开始时间':task.started_at, '完成时间':task.completed_at, '最后更新':task.updated_at, '输出文件':task.video_path}} /><JsonBlock title="任务输出与错误" value={{output:task.output || detail.output, error:task.error, cancellation:task.cancellation}} />
+        <Fields value={{'开始时间':task.started_at, '完成时间':task.completed_at, '最后更新':task.updated_at, '输出文件':outputs.map(output => output.filename || output.id).join('\n') || task.video_path}} /><JsonBlock title="任务输出与错误" value={{output:task.output || detail.output, error:task.error, cancellation:task.cancellation}} />
       </TabsContent>
     </Tabs>
   </div>

@@ -64,12 +64,14 @@ def _workflow_items(profile: dict[str, Any], settings: Settings) -> list[dict[st
             'enabled': True,
         }]
     profile_url = str(profile.get('comfyui_url') or settings.comfyui_base_url).rstrip('/')
-    profile_token = str(profile.get('comfyui_token') or settings.comfyui_bearer_token)
+    profile_token = str(profile.get('comfyui_token', settings.comfyui_bearer_token))
     profile_output_node_id = str(profile.get('output_node_id') or settings.output_node_id)
     result: list[dict[str, Any]] = []
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
+        if item.get('enabled', True) and item.get('comfyui_instance_enabled') is False:
+            raise ValueError('ComfyUI 实例已停用：' + str(item.get('comfyui_instance_name') or item.get('comfyui_instance_id')))
         path = str(item.get('path') or item.get('workflow_path') or '').strip()
         api_json = item.get('api_json') or ''
         if isinstance(api_json, dict):
@@ -94,7 +96,9 @@ def _workflow_items(profile: dict[str, Any], settings: Settings) -> list[dict[st
             'api_json': api_json,
             'input_bindings': bindings,
             'comfyui_url': str(item.get('comfyui_url') or (profile_url if index == 0 else settings.comfyui_base_url)).rstrip('/'),
-            'comfyui_token': str(item.get('comfyui_token') or (profile_token if index == 0 else '')),
+            'comfyui_token': str(item.get('comfyui_token', profile_token if index == 0 else '')),
+            'comfyui_instance_id': item.get('comfyui_instance_id'),
+            'comfyui_instance_name': item.get('comfyui_instance_name'),
             'output_node_id': str(item.get('output_node_id') or (profile_output_node_id if index == 0 else settings.output_node_id)),
             'enabled': bool(item.get('enabled', True)),
         })
@@ -253,6 +257,8 @@ def normalize_video_request(
         "workflow_template_path": selected_workflow["path"],
         "workflow_api_json": selected_workflow.get("api_json", ""),
         "workflow_input_bindings": selected_workflow.get("input_bindings", []),
+        "comfyui_instance_id": selected_workflow.get("comfyui_instance_id"),
+        "comfyui_instance_name": selected_workflow.get("comfyui_instance_name"),
         "comfyui_url": selected_workflow["comfyui_url"],
         "comfyui_token": selected_workflow["comfyui_token"],
         "output_node_id": selected_workflow["output_node_id"],

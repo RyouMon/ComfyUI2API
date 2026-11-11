@@ -1,3 +1,5 @@
+import { ComfyUIInstances, type ComfyUIInstance } from '@/components/ComfyUIInstances'
+import { ThemeToggle } from '@/components/ThemeToggle'
 import { useEffect, useState } from 'react'
 import { AssistantGenerationChat } from '@/components/AssistantGenerationChat'
 import { ModelEditor } from '@/components/ModelEditor'
@@ -56,7 +58,7 @@ type Workflow = {
   path?: string
   api_json?: string
   input_bindings?: InputBinding[]
-  comfyui_url: string
+  comfyui_instance_id?: string | null
   output_node_id: string
   enabled: boolean
   comfyui_token_configured?: boolean
@@ -69,6 +71,7 @@ type VideoModel = {
   description: string
   context_ir_enabled: boolean
   ir_provider_id?: string | null
+  ir_provider_ids?: string[]
   system_prompt_id?: string | null
   enabled: boolean
   workflows: Workflow[]
@@ -80,6 +83,7 @@ type Bootstrap = {
   service: string
   version: string
   counts: Record<string, number>
+  comfyuiInstances: ComfyUIInstance[]
   llmProviders: any[]
   videoModels: VideoModel[]
   skills: any[]
@@ -97,7 +101,7 @@ function emptyWorkflow(): Workflow {
     name: '新工作流',
     api_json: '',
     input_bindings: [],
-    comfyui_url: 'http://host.docker.internal:18888',
+    comfyui_instance_id: null,
     output_node_id: '',
     enabled: true,
   }
@@ -191,7 +195,7 @@ function SecretField({ label, value, onChange, visible, setVisible, placeholder 
   return <div className="min-w-0 space-y-2"><Label>{label}</Label><div className="relative min-w-0"><Input className="pr-10" type={visible ? 'text' : 'password'} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密钥' : '显示密钥'} title={visible ? '隐藏密钥' : '显示密钥'}>{visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</button></div></div>
 }
 
-const managementPageIds = ['overview', 'models', 'providers', 'guides', 'logs', 'developer'] as const
+const managementPageIds = ['overview', 'models', 'instances', 'providers', 'guides', 'logs', 'developer'] as const
 
 type RouteState = { page: 'chat' | typeof managementPageIds[number]; taskId: string }
 
@@ -241,6 +245,7 @@ function App() {
   const nav: Array<{ id: RouteState['page']; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: '设置概览', icon: LayoutDashboard },
     { id: 'models', label: '生成模型', icon: FileJson },
+    { id: 'instances', label: 'ComfyUI 实例', icon: Server },
     { id: 'providers', label: 'LLM 提供商', icon: Bot },
     { id: 'guides', label: '模型指南', icon: Wrench },
     { id: 'logs', label: '请求与日志', icon: Activity },
@@ -253,7 +258,7 @@ function App() {
       <header className="z-40 shrink-0 border-b bg-background/90 backdrop-blur">
         <div className="mx-auto flex min-h-16 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-10">
           <div className="flex min-w-0 items-center gap-3"><div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground"><Server className="size-5" /></div><div className="min-w-0"><p className="truncate text-sm font-semibold">ComfyUI2API</p><p className="truncate text-xs text-muted-foreground">对话式媒体创作</p></div></div>
-          <div className="flex shrink-0 items-center gap-2"><Button variant="outline" size="sm" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button><Button variant="default" size="sm" onClick={() => navigate('overview')}><Wrench className="size-4" />设置</Button></div>
+          <div className="flex shrink-0 items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button><Button variant="default" size="sm" onClick={() => navigate('overview')}><Wrench className="size-4" />设置</Button></div>
         </div>
       </header>
       <main className="mx-auto flex h-full min-h-0 w-full max-w-[1440px] flex-1 overflow-hidden px-3 py-0 sm:px-6 lg:px-10"><AssistantGenerationChat models={data.videoModels} maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024} onOpenTask={openTask} onOpenSettings={() => navigate('overview')} /></main>
@@ -292,15 +297,16 @@ function App() {
           <div className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur lg:hidden">
             <div className="flex min-h-14 items-center justify-between gap-3 px-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2"><Button variant="ghost" size="icon" aria-label="打开导航" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)}><Menu className="size-5" /></Button><div className="min-w-0"><p className="truncate text-sm font-semibold">ComfyUI2API</p><p className="text-muted-foreground truncate text-[11px]">{activeLabel}</p></div></div>
-              <div className="flex shrink-0 items-center gap-2"><Button variant="outline" size="sm" onClick={() => navigate('chat')}><MessageCircle className="size-4" /><span className="hidden sm:inline">返回对话</span></Button><Button variant="outline" size="sm" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button></div>
+              <div className="flex shrink-0 items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="返回对话" onClick={() => navigate('chat')}><MessageCircle className="size-4" /><span className="hidden sm:inline">返回对话</span></Button><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button></div>
             </div>
           </div>
           <div className="min-w-0 overflow-x-hidden p-3 sm:p-6 lg:p-10">
-            <header className="mb-5 hidden items-start justify-between gap-4 lg:mb-7 lg:flex"><div className="min-w-0"><p className="text-muted-foreground truncate text-sm">设置 / {activeLabel}</p><h1 className="mt-1 truncate text-2xl font-semibold tracking-tight">{activeLabel}</h1></div><div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={() => navigate('chat')}><MessageCircle className="size-4" />返回对话</Button><Button variant="outline" size="sm" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} />刷新</Button></div></header>
+            <header className="mb-5 hidden items-start justify-between gap-4 lg:mb-7 lg:flex"><div className="min-w-0"><p className="text-muted-foreground truncate text-sm">设置 / {activeLabel}</p><h1 className="mt-1 truncate text-2xl font-semibold tracking-tight">{activeLabel}</h1></div><div className="flex items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="返回对话" onClick={() => navigate('chat')}><MessageCircle className="size-4" />返回对话</Button><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} />刷新</Button></div></header>
             <div className="mb-5 flex min-w-0 items-end justify-between gap-3 lg:hidden"><div className="min-w-0"><p className="text-muted-foreground truncate text-xs">控制台 / {activeLabel}</p><h1 className="mt-1 truncate text-xl font-semibold tracking-tight">{activeLabel}</h1></div><Badge variant="outline" className="shrink-0 text-[10px]">在线</Badge></div>
             {notice && <div className={cn('mb-5 flex min-w-0 items-start gap-2 rounded-lg border px-3 py-3 text-sm sm:px-4', notice.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200' : 'border-destructive/30 bg-destructive/10 text-destructive')}><CircleAlert className="mt-0.5 size-4 shrink-0" /><span className="break-words">{notice.text}</span></div>}
             <div className={active === 'overview' ? 'min-w-0' : 'hidden'}><Overview data={data} onNavigate={navigate} /></div>
             {active === 'models' && <ModelEditor data={data} value={selectedModel} setValue={setSelectedModel} save={save} remove={remove} />}
+            {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} onRefresh={refresh} />}
             {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
             {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
             {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}

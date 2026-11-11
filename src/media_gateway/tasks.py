@@ -212,7 +212,9 @@ class TaskManager:
             if not self._set(task_id, request_json=json.dumps(request, ensure_ascii=False)):
                 return
         if request.get("context_ir_enabled") and not request.get("context_ir_completed") and not row.get("comfy_prompt_id"):
-            profile = self.admin.get_with_secrets("video_models", request["model"]) if self.admin else None
+            profile = request.get("ir_model_snapshot") or (self.admin.get_with_secrets("video_models", request.get("base_model_id", request["model"])) if self.admin else None)
+            if profile and request.get("ir_provider_id"):
+                profile = {**profile, "ir_provider_id": request["ir_provider_id"]}
             if not profile:
                 raise LLMError("模型配置不存在", "IR_CONFIG_MISSING")
             self._set(task_id, stage="understanding_media")

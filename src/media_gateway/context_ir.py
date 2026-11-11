@@ -120,6 +120,8 @@ async def run_context_ir(
     normalized["workflow_template_path"] = selected_workflow["path"]
     normalized["workflow_api_json"] = selected_workflow.get("api_json", "")
     normalized["workflow_input_bindings"] = selected_workflow.get("input_bindings", [])
+    normalized["comfyui_instance_id"] = selected_workflow.get("comfyui_instance_id")
+    normalized["comfyui_instance_name"] = selected_workflow.get("comfyui_instance_name")
     normalized["comfyui_url"] = str(selected_workflow.get("comfyui_url") or settings.comfyui_base_url).rstrip("/")
     normalized["comfyui_token"] = str(selected_workflow.get("comfyui_token") or "")
     normalized["output_node_id"] = str(selected_workflow.get("output_node_id") or settings.output_node_id)
