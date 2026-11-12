@@ -1,6 +1,7 @@
 import type { CompleteAttachment } from '@assistant-ui/react'
 import type { ChatConfig, ChatMessage } from './chat-store'
 import { api, type GenerationModel } from './api'
+import { validateGenerationMedia } from './generation-input'
 
 export function apiModelId(config: ChatConfig, model: GenerationModel): string {
   if (config.apiModelId) return config.apiModelId
@@ -38,20 +39,12 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
   const model = models.find(item => item.id === current.modelId && item.enabled)
   const caps = model?.capabilities
   const mode = caps?.modes.find(item => item.id === current.modeId)
-  if (!model || !caps || !mode) throw new Error('请先选择可用的视频模型和生成模式')
+  if (!model || !caps || !mode) throw new Error('请先选择可用的生成模型和生成模式')
   const prompt = promptText(user)
   const assets = extractAssets(user)
-  if (assets.reduce((size, asset) => size + Math.ceil(asset.payload.data.length * 3 / 4), 0) > maxBytes) throw new Error(`素材总大小超过限制（${Math.round(maxBytes / 1024 / 1024)} MB）`)
+  const issue = validateGenerationMedia(model, current.modeId, assets.map(asset => ({ kind: asset.kind, name: asset.name, size: Math.ceil(asset.payload.data.length * 3 / 4) })), maxBytes)
+  if (issue) throw new Error(issue)
   if (!prompt && !assets.length) throw new Error('请输入生成描述，或先添加参考素材')
-  for (const kind of ['image', 'video', 'audio'] as const) {
-    const count = assets.filter(asset => asset.kind === kind).length
-    const allowed = mode[`${kind}s` as 'images' | 'videos' | 'audios']
-    if (count > allowed) throw new Error(`当前模式最多支持 ${allowed} 个${{ image: '图片', video: '视频', audio: '音频' }[kind]}，当前已添加 ${count} 个`)
-  }
-  const images = assets.filter(asset => asset.kind === 'image').map(asset => asset.payload)
-  const required = Number(Boolean(mode.first_frame)) + Number(Boolean(mode.last_frame))
-  if (images.length < required) throw new Error(`当前模式需要 ${required} 张图片`)
-  if (mode.requires_visual && !assets.some(asset => asset.kind !== 'audio')) throw new Error('全能参考模式至少需要一张图片或一个视频')
   const counters = { image: 0, video: 0, audio: 0 }
   const referenceOrder = assets.map(asset => ({ type: asset.kind, index: ++counters[asset.kind] }))
   let resolved = prompt
@@ -61,7 +54,7 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
   })
   const source = (asset: typeof assets[number]) => ({url: 'data:' + asset.payload.mimeType + ';base64,' + asset.payload.data, name: asset.name})
   const common = {model: apiModelId(current, model), ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
-  if(model.config_json?.media_type === 'image') return {...common,prompt:resolved || '根据参考素材生成图片。',images:assets.map(source),n:current.n||1,output_format:current.outputFormat||'png',...(caps.negative_prompt && current.negativePrompt ? {negative_prompt:current.negativePrompt}: {})}
+  if(model.config_json?.media_type === 'image') return {...common,prompt:resolved || '根据参考素材生成图片。',images:assets.filter(asset => asset.kind === 'image').map(source),n:current.n||1,output_format:current.outputFormat||'png',...(caps.negative_prompt && current.negativePrompt ? {negative_prompt:current.negativePrompt}: {})}
   const content:any[]=[{type:'text',text:resolved || '根据参考素材生成视频，保持主体、动作与镜头连贯。'}]
   let imageIndex=0
   for(const asset of assets){

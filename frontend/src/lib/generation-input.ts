@@ -1,0 +1,65 @@
+import type { GenerationModel, Mode } from './api'
+import type { ChatConfig } from './chat-store'
+
+export type MediaKind = 'image' | 'video' | 'audio'
+export type MediaReference = { kind: MediaKind; name: string; size?: number }
+const kinds: MediaKind[] = ['image', 'video', 'audio']
+const labels = { image: '图片', video: '视频', audio: '音频' }
+export const mediaLimit = (mode: Mode, kind: MediaKind) => mode[`${kind}s` as 'images' | 'videos' | 'audios'] ?? 0
+
+export function modelMediaAccept(model?: GenerationModel) {
+  return kinds.filter(kind => model?.capabilities?.modes.some(mode => mediaLimit(mode, kind) > 0)).map(kind => `${kind}/*`).join(',')
+}
+
+// Keep compatible choices, but commit the model and its dependent fields together.
+export function reconcileGenerationConfig(config: ChatConfig, model?: GenerationModel, previousModel?: GenerationModel): ChatConfig {
+  const caps = model?.capabilities
+  if (!model || !caps) return config
+  const previousMode = previousModel?.capabilities?.modes.find(mode => mode.id === config.modeId)
+  const mode = caps.modes.find(mode => mode.id === config.modeId)
+    || (previousMode && (previousMode.first_frame || previousMode.last_frame || previousMode.requires_visual) ? caps.modes.find(mode => mode.id === 'reference') : undefined)
+    || caps.modes.find(mode => mode.id === caps.defaults.mode) || caps.modes[0]
+  const providerId = model.ir_llms?.find(provider => provider.id === config.irProviderId)?.id || model.ir_llms?.[0]?.id
+  const dimension = (value: number) => {
+    const limits = caps.custom_dimensions
+    if (!limits) return value
+    return Math.min(Math.floor(limits.max / limits.step) * limits.step, Math.max(Math.ceil(limits.min / limits.step) * limits.step, Math.round(value / limits.step) * limits.step))
+  }
+  return {
+    ...config,
+    modelId: model.id,
+    irProviderId: providerId,
+    apiModelId: config.modelId !== model.id || (previousModel && previousModel.id !== model.id) || providerId !== config.irProviderId ? undefined : config.apiModelId,
+    modeId: mode?.id || '',
+    ratio: caps.ratios.includes(config.ratio) ? config.ratio : caps.defaults.ratio || caps.ratios[0],
+    resolution: caps.resolutions.includes(config.resolution) ? config.resolution : caps.defaults.resolution || caps.resolutions[0],
+    duration: config.duration >= caps.duration.min && config.duration <= caps.duration.max && (config.duration - caps.duration.min) % caps.duration.step === 0 ? config.duration : caps.defaults.duration || caps.duration.min,
+    audio: caps.audio.toggle ? config.audio : caps.audio.default,
+    width: dimension(config.width), height: dimension(config.height),
+    n: config.n && Number.isInteger(config.n) && config.n >= (caps.n?.min || 1) && config.n <= (caps.n?.max || 1) ? config.n : caps.n?.default || 1,
+    outputFormat: caps.output_formats?.includes(config.outputFormat || '') ? config.outputFormat : caps.output_formats?.[0] || 'png',
+  }
+}
+
+export function validateGenerationMedia(model: GenerationModel | undefined, modeId: string, media: MediaReference[], maxBytes = Infinity): string | undefined {
+  const mode = model?.capabilities?.modes.find(mode => mode.id === modeId)
+  if (!model?.enabled || !mode) return '请先选择可用的生成模型和生成模式。'
+  if (media.reduce((total, item) => total + (item.size || 0), 0) > maxBytes) return `素材总大小超过限制（${Math.round(maxBytes / 1024 / 1024)} MB）。`
+  for (const kind of kinds) {
+    const items = media.filter(item => item.kind === kind)
+    const allowed = mediaLimit(mode, kind)
+    if (!allowed && items.length) {
+      const names = items.slice(0, 2).map(item => `“${item.name}”`).join('、') + (items.length > 2 ? '等' : '')
+      return `${model.name} 的“${mode.label}”不支持${labels[kind]}素材。请移除${names}，或切换支持${labels[kind]}参考的模式 / 模型。`
+    }
+    if (items.length > allowed) return `“${mode.label}”最多支持 ${allowed} 个${labels[kind]}，当前已添加 ${items.length} 个，请移除多余素材。`
+  }
+  const imageCount = media.filter(item => item.kind === 'image').length
+  const required = Number(Boolean(mode.first_frame)) + Number(Boolean(mode.last_frame))
+  if (imageCount < required) return `“${mode.label}”需要 ${required} 张图片，当前已添加 ${imageCount} 张。`
+  if (mode.requires_visual && !media.some(item => item.kind === 'image' || item.kind === 'video')) return mode.videos > 0 ? '请添加至少一张参考图片或一个参考视频。' : '请添加至少一张参考图片，或切换到文本生成。'
+}
+
+export function compatibleMediaMode(model: GenerationModel | undefined, modeId: string, media: MediaReference[]) {
+  return model?.capabilities?.modes.find(mode => mode.id !== modeId && !validateGenerationMedia(model, mode.id, media))
+}

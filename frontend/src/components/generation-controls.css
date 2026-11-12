@@ -1,0 +1,48 @@
+.composer-toolbar-shell { container: composer-toolbar / inline-size; }
+.composer-controls {
+  --control-size: 32px;
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  overflow-x: auto;
+}
+.composer-control {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-width: var(--control-size);
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding-inline: calc((var(--control-size) - 20px) / 2);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  transition: background-color .15s, color .15s;
+}
+.composer-control:hover, .composer-control[data-state='open'] { background: var(--muted); color: var(--foreground); }
+.composer-control:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.composer-control[aria-disabled='true'] { cursor: default; }
+.composer-control-icon { width: 18px; height: 18px; flex: none; }
+.composer-control-copy { display: inline-flex; width: max-content; align-items: center; gap: 4px; }
+.composer-control-label { max-width: 104px; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
+.composer-control[data-composer-control='model'] .composer-control-label { max-width: 152px; }
+.composer-control[data-composer-control='provider'] .composer-control-label { max-width: 128px; }
+.composer-control[data-compact='true'] { width: var(--control-size); padding-inline: 0; gap: 0; }
+.composer-control[data-compact='true'] .composer-control-copy { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+@container composer-toolbar (max-width: 640px) {
+  .composer-send { width: 36px; padding-inline: 0; }
+  .composer-send-label { display: none; }
+}
+@container composer-toolbar (max-width: 400px) {
+  .composer-controls { --control-size: 28px; gap: 0; }
+  .composer-send { width: 32px; }
+}

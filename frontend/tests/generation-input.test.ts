@@ -1,0 +1,92 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import type { GenerationModel, Mode } from '../src/lib/api.ts'
+import type { ChatConfig } from '../src/lib/chat-store.ts'
+import { compatibleMediaMode, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
+
+const text: Mode = { id: 'text', label: '文本生成', request_mode: 'text', images: 0, videos: 0, audios: 0 }
+const reference: Mode = { id: 'reference', label: '全能参考', request_mode: 'reference', images: 9, videos: 3, audios: 3, requires_visual: true }
+const video: GenerationModel = {
+  id: 'video', name: '视频模型', enabled: true, context_ir_enabled: true,
+  ir_llms: [{ id: 'local', name: '本地', model: 'llm', api_model_id: 'video:ir:local' }],
+  capabilities: { modes: [text, { ...text, id: 'first', label: '首帧生成', images: 1, first_frame: true }, reference], ratios: ['16:9', '3:4'], resolutions: ['360P', 'custom'], duration: { min: 1, max: 15, step: 1 }, audio: { toggle: false, default: true, description: '' }, defaults: { mode: 'text', ratio: '16:9', resolution: '360P', duration: 1 }, custom_dimensions: { min: 32, max: 4096, step: 32 } },
+}
+const image: GenerationModel = {
+  ...video, id: 'image', name: '图像模型', config_json: { media_type: 'image' },
+  ir_llms: [{ id: 'local', name: '本地', model: 'llm', api_model_id: 'image:ir:local' }],
+  capabilities: { ...video.capabilities!, modes: [text, { ...reference, label: '参考图生成', images: 16, videos: 0, audios: 0 }], resolutions: ['4MP', 'custom'], duration: { min: 1, max: 1, step: 1 }, audio: { toggle: false, default: false, description: '' }, defaults: { mode: 'text', ratio: '3:4', resolution: '4MP', duration: 1 }, n: { min: 1, max: 4, default: 1 }, output_formats: ['png', 'webp'], custom_dimensions: { min: 512, max: 8192, step: 32 } },
+}
+const config: ChatConfig = { modelId: 'video', apiModelId: 'video:ir:local', irProviderId: 'local', modeId: 'reference', ratio: '3:4', resolution: '360P', duration: 15, width: 320, height: 240, audio: true }
+const clip = { kind: 'video' as const, name: 'reference.mp4', size: 3000 }
+const picture = { kind: 'image' as const, name: 'reference.png', size: 1000 }
+
+test('switching from video to image detects the retained video before submission and preserves the source', () => {
+  const media = [clip]
+  assert.equal(validateGenerationMedia(video, 'reference', media), undefined)
+  const selected = reconcileGenerationConfig({ ...config, modelId: image.id }, image, video)
+  assert.match(validateGenerationMedia(image, selected.modeId, media)!, /图像模型.*不支持视频素材.*reference.mp4/)
+  assert.equal(selected.apiModelId, undefined)
+  assert.deepEqual(media, [clip])
+  assert.equal(validateGenerationMedia(video, 'reference', media), undefined)
+})
+
+test('model switch synchronously preserves compatible choices and replaces unsupported video parameters', () => {
+  const selected = reconcileGenerationConfig({ ...config, n: 9, outputFormat: 'tiff' }, image, video)
+  assert.equal(selected.modelId, 'image')
+  assert.equal(selected.modeId, 'reference')
+  assert.equal(selected.ratio, '3:4')
+  assert.equal(selected.resolution, '4MP')
+  assert.equal(selected.duration, 1)
+  assert.equal(selected.audio, false)
+  assert.equal(selected.irProviderId, 'local')
+  assert.equal(selected.n, 1)
+  assert.equal(selected.outputFormat, 'png')
+  assert.equal(selected.width, 512)
+  assert.equal(selected.height, 512)
+  assert.equal(validateGenerationMedia(image, selected.modeId, [picture]), undefined)
+})
+
+test('first frame mode maps to image reference mode rather than silently becoming text-only', () => {
+  const selected = reconcileGenerationConfig({ ...config, modeId: 'first' }, image, video)
+  assert.equal(selected.modeId, 'reference')
+  assert.equal(validateGenerationMedia(image, selected.modeId, [picture]), undefined)
+})
+
+test('compatible image settings survive subsequent model reconciliation', () => {
+  const selected = reconcileGenerationConfig({ ...config, modelId: 'image', apiModelId: 'image:ir:local', resolution: 'custom', width: 1024, height: 768, n: 3, outputFormat: 'webp' }, image, image)
+  assert.equal(selected.apiModelId, 'image:ir:local')
+  assert.equal(selected.resolution, 'custom')
+  assert.equal(selected.width, 1024)
+  assert.equal(selected.height, 768)
+  assert.equal(selected.n, 3)
+  assert.equal(selected.outputFormat, 'webp')
+  assert.deepEqual(reconcileGenerationConfig(selected, image), selected)
+})
+
+test('file chooser types follow model capabilities instead of the previous video model', () => {
+  assert.equal(modelMediaAccept(video), 'image/*,video/*,audio/*')
+  assert.equal(modelMediaAccept(image), 'image/*')
+  assert.equal(modelMediaAccept({ ...image, capabilities: { ...image.capabilities!, modes: [text] } }), '')
+})
+
+test('preflight suggests only a mode compatible with all current references', () => {
+  assert.equal(compatibleMediaMode(image, 'text', [picture])?.id, 'reference')
+  assert.equal(compatibleMediaMode(image, 'text', [clip]), undefined)
+  assert.equal(compatibleMediaMode(video, 'first', [clip])?.id, 'reference')
+  assert.equal(compatibleMediaMode(image, 'reference', [])?.id, 'text')
+})
+
+test('reference requirements, count limits and size limits stay enforced', () => {
+  assert.match(validateGenerationMedia(image, 'reference', [])!, /至少一张参考图片/)
+  assert.match(validateGenerationMedia(image, 'reference', Array(17).fill(picture))!, /最多支持 16 个图片/)
+  assert.match(validateGenerationMedia(image, 'reference', [picture], 10)!, /素材总大小超过限制/)
+  assert.equal(validateGenerationMedia(image, 'text', []), undefined)
+})
+
+test('unavailable mode/model and provider selections cannot silently inherit old API identities', () => {
+  assert.match(validateGenerationMedia(image, 'first', [picture])!, /选择可用/)
+  assert.match(validateGenerationMedia({ ...image, enabled: false }, 'reference', [picture])!, /选择可用/)
+  const selected = reconcileGenerationConfig({ ...config, irProviderId: 'removed-provider' }, image, video)
+  assert.equal(selected.irProviderId, 'local')
+  assert.equal(selected.apiModelId, undefined)
+})
