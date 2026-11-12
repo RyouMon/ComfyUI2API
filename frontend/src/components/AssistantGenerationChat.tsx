@@ -19,7 +19,8 @@ import {
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { GenerationControls } from '@/components/GenerationControls'
-import { AlertCircle, ArrowDownToLine, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, Menu, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
+import { ChatMedia } from '@/components/ChatMedia'
+import { AlertCircle, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, Menu, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
 import { stateLabel, terminal, type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
@@ -129,7 +130,7 @@ function useAttachmentPreviewUrl(attachment: Attachment, kind: MediaKind | null)
   const [url, setUrl] = useState<string>()
 
   useEffect(() => {
-    if (kind !== 'image' && kind !== 'video') {
+    if (!kind) {
       setUrl(undefined)
       return
     }
@@ -164,13 +165,9 @@ function AttachmentPreview({ attachment, removable = false, variant = 'composer'
 
   if (variant === 'message') {
     return (
-      <AttachmentPrimitive.Root className="group relative aspect-[4/3] w-44 shrink-0 overflow-hidden rounded-xl bg-primary-foreground/10 ring-1 ring-primary-foreground/20" title={detail} aria-label={detail}>
-        {url && kind === 'image' ? <img src={url} alt="" className="size-full object-cover" /> : url && kind === 'video' ? <video src={url} muted preload="metadata" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-primary-foreground/80"><Icon className="size-8" /></div>}
+      <AttachmentPrimitive.Root className="relative w-44 shrink-0" aria-label={detail}>
+        {url && kind ? <ChatMedia source={{ kind, name: attachment.name, url }} variant="attachment" /> : <div className="flex aspect-[4/3] items-center justify-center rounded-xl bg-muted/20"><Icon className="size-8" /></div>}
         {attachment.status.type === 'running' && <div className="absolute inset-0 flex items-center justify-center bg-primary/40"><Loader2 className="size-5 animate-spin" /></div>}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 translate-y-1 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-2 pb-2 pt-6 text-[11px] text-white opacity-0 transition-all group-hover:translate-y-0 group-hover:opacity-100">
-          <p className="truncate font-medium">{attachment.name}</p>
-          <p className="mt-0.5 text-white/70">{kind ? labelForKind(kind) : '素材'}</p>
-        </div>
       </AttachmentPrimitive.Root>
     )
   }
@@ -241,16 +238,15 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
         <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
       </div>
       {!done && !failed && !cancelled && meta.status !== 'unknown' && <div className="space-y-2"><div className="flex justify-between text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{meta.progress ?? 0}%</span></div><progress className="h-1.5 w-full accent-primary" max={100} value={meta.progress ?? 0} /></div>}
-      {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o=>o.type==='image').map(o=><a key={o.id} href={o.url} target="_blank" rel="noreferrer" className="group relative block overflow-hidden rounded-xl bg-muted/20"><img src={o.url} alt="生成图片" className="max-h-[600px] w-full object-contain" loading="lazy"/><span className="absolute bottom-2 right-2 rounded-lg bg-background/90 px-3 py-1 text-xs opacity-0 transition group-hover:opacity-100">查看原图</span></a>)}</div>}
-      {meta.videoUrl && <video controls preload="metadata" src={meta.videoUrl} className="max-h-[520px] w-full rounded-xl bg-black shadow-sm" />}
+      {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o => o.type === 'image').map(output => <ChatMedia key={output.id} source={{ kind: 'image', name: output.filename, url: output.url }} />)}</div>}
+      {meta.videoUrl && <ChatMedia source={{ kind: 'video', name: meta.outputs?.find(output => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`, url: meta.videoUrl }} />}
+      {meta.outputs?.filter(output => output.type === 'audio').map(output => <ChatMedia key={output.id} source={{ kind: 'audio', name: output.filename, url: output.url }} />)}
       {meta.syncError && <p className="break-words text-sm text-amber-700 dark:text-amber-300">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
         {!terminal(meta.status) && Boolean(meta.taskId || meta.requestConfig) && <Button variant="ghost" size="sm" disabled={meta.cancelRequested} onClick={() => void chatJobs.stop(threadId, messageId)}><CircleStop className="size-3.5" />停止</Button>}
         <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:regenerate', { detail: { threadId, messageId } }))}><RotateCcw className="size-3.5" />重新生成</Button>
-        {meta.outputs?.filter(o=>o.type==='image').map((o,i)=><Button key={o.id} asChild variant="ghost" size="sm"><a href={o.url+'?download=true'} download><ArrowDownToLine className="size-3.5"/>下载图片{(meta.outputs?.length||0)>1?' '+(i+1):''}</a></Button>)}
-        {meta.videoUrl && <Button asChild variant="ghost" size="sm"><a href={meta.videoUrl} download><ArrowDownToLine className="size-3.5" />下载视频</a></Button>}
       </div>
     </div>
   )
@@ -384,6 +380,10 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   const [config, setConfigState] = useState<ChatConfig>(() => configDefaults(models.find((model) => model.id === 'minimaxh3-context-ir') || models[0]))
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const focusComposer = useCallback(() => composerInputRef.current?.focus({ preventScroll: true }), [])
+  useEffect(() => {
+    window.addEventListener('media-gateway:focus-composer', focusComposer)
+    return () => window.removeEventListener('media-gateway:focus-composer', focusComposer)
+  }, [focusComposer])
   const configRef = useRef(config)
   const openTaskRef = useRef(onOpenTask)
   configRef.current = config
@@ -496,5 +496,3 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
     </AssistantRuntimeProvider>
   )
 }
-
-
