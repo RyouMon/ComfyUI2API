@@ -30,6 +30,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
 type MediaKind = 'image' | 'video' | 'audio'
@@ -155,9 +156,10 @@ type AttachmentPreviewProps = {
   removable?: boolean
   variant?: 'composer' | 'message'
   incompatible?: boolean
+  incompatibleReason?: string
 }
 
-function AttachmentPreview({ attachment, removable = false, variant = 'composer', incompatible = false }: AttachmentPreviewProps) {
+function AttachmentPreview({ attachment, removable = false, variant = 'composer', incompatible = false, incompatibleReason }: AttachmentPreviewProps) {
   const kind = mediaKindOf(attachment.contentType || '') || (attachment.type === 'image' ? 'image' : null)
   const url = useAttachmentPreviewUrl(attachment, kind)
   const Icon = kind === 'image' ? ImageIcon : kind === 'video' ? Film : kind === 'audio' ? AudioLines : Paperclip
@@ -172,19 +174,22 @@ function AttachmentPreview({ attachment, removable = false, variant = 'composer'
     )
   }
 
-  return (
-    <AttachmentPrimitive.Root className={cn("group relative flex min-w-0 items-center gap-2 rounded-2xl border border-border/80 bg-muted/30 p-1.5 pr-2.5 transition-colors hover:bg-muted/60", incompatible && "border-destructive/50 bg-destructive/5")} aria-label={incompatible ? `${attachment.name} · 当前模式不支持` : undefined}>
+  const card = (
+    <AttachmentPrimitive.Root className={cn("group relative flex min-w-0 items-center gap-2 rounded-2xl border border-border/80 bg-muted/30 p-1.5 pr-2.5 transition-colors hover:bg-muted/60", incompatible && "border-destructive/70 bg-destructive/[0.04] ring-1 ring-destructive/15")} aria-label={incompatible ? `${attachment.name} · 当前模式不支持` : detail}>
       <div className="relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted text-muted-foreground">
         {url && kind === 'image' ? <img src={url} alt="" className="size-full object-cover" /> : url && kind === 'video' ? <video src={url} muted preload="metadata" className="size-full object-cover" /> : <Icon className="size-5" />}
         {attachment.status.type === 'running' && <div className="absolute inset-0 flex items-center justify-center bg-background/70"><Loader2 className="size-4 animate-spin text-primary" /></div>}
       </div>
       <div className="min-w-0 max-w-40 leading-tight">
         <p className="truncate text-xs font-medium">{attachment.name}</p>
-        <p className={cn('mt-1 text-[11px]', incompatible ? 'text-destructive' : 'text-muted-foreground')}>{kind ? labelForKind(kind) : '素材'}{incompatible && ' · 当前模式不支持'}</p>
+        <p className="mt-1 text-[11px] text-muted-foreground">{kind ? labelForKind(kind) : '素材'}</p>
       </div>
       {removable && <AttachmentPrimitive.Remove asChild><button type="button" aria-label={`移除 ${attachment.name}`} title={`移除 ${attachment.name}`} className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:text-foreground"><X className="size-3" /></button></AttachmentPrimitive.Remove>}
     </AttachmentPrimitive.Root>
   )
+
+  if (!incompatible || !incompatibleReason) return card
+  return <TooltipProvider delayDuration={250}><Tooltip><TooltipTrigger asChild>{card}</TooltipTrigger><TooltipContent side="top" align="start" className="max-w-72 leading-5">{incompatibleReason}</TooltipContent></Tooltip></TooltipProvider>
 }
 
 function AssistantMessage() {
@@ -300,24 +305,26 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
     return kind ? [{ kind, name: attachment.name, size: attachment.file?.size }] : []
   })
   const issue = validateGenerationMedia(model, config.modeId, media, maxMediaBytes)
-  const unsupported = attachments.filter(attachment => {
+  const attachmentIssue = (attachment: Attachment) => {
     const kind = mediaKindOf(attachment.contentType || (attachment.file ? mimeOf(attachment.file) : ''))
-    return kind && mode && mediaLimit(mode, kind) === 0
-  })
+    if (!kind || !mode || mediaLimit(mode, kind) !== 0) return undefined
+    return `${model?.name || '当前模型'} 的“${mode.label}”不支持${labelForKind(kind)}素材`
+  }
+  const unsupported = attachments.filter(attachment => Boolean(attachmentIssue(attachment)))
   const alternative = issue ? compatibleMediaMode(model, config.modeId, media) : undefined
   const removeUnsupported = () => { for (const attachment of unsupported) aui.composer.attachment({ id: attachment.id }).remove() }
   return (
     <ComposerPrimitive.Root onSubmit={event => { if (issue) event.preventDefault() }} className="mx-auto flex w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-border/80 bg-background shadow-[0_24px_70px_-38px_rgb(15_23_42_/_0.35)] transition-shadow focus-within:shadow-[0_26px_80px_-38px_rgb(15_23_42_/_0.48)]">
       <div className="flex min-h-16 items-center gap-2 px-3 pt-3 sm:px-4">
         <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1"><ComposerPrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} removable incompatible={unsupported.some(item => item.id === attachment.id)} />}</ComposerPrimitive.Attachments></div>
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1"><ComposerPrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} removable incompatible={unsupported.some(item => item.id === attachment.id)} incompatibleReason={attachmentIssue(attachment)} />}</ComposerPrimitive.Attachments></div>
       </div>
       <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder="输入想法、剧本或上传参考素材…" className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-[15px] leading-7 outline-none placeholder:text-muted-foreground/70 sm:px-6" />
-      {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-2 rounded-xl bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive">
-        <AlertCircle className="mt-0.5 size-4 shrink-0" />
-        <div className="min-w-0"><p className="break-words">{issue}</p><div className="flex flex-wrap gap-x-4">
-          {alternative && <button type="button" className="font-medium underline underline-offset-4" onClick={() => setConfig({ modeId: alternative.id })}>切换到{alternative.label}</button>}
-          {unsupported.length > 0 && <button type="button" className="font-medium underline underline-offset-4" onClick={removeUnsupported}>移除不支持的素材</button>}
+      {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-destructive/20 bg-destructive/[0.04] px-3 py-2.5 text-xs">
+        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"><AlertCircle className="size-3.5" /></span>
+        <div className="min-w-0 flex-1"><p className="break-words leading-5 text-foreground/90">{issue}</p><div className="mt-2 flex flex-wrap gap-1.5">
+          {alternative && <button type="button" className="inline-flex h-7 items-center rounded-lg border border-border/80 bg-background px-2.5 font-medium text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30" onClick={() => setConfig({ modeId: alternative.id })}>切换到{alternative.label}</button>}
+          {unsupported.length > 0 && <button type="button" className="inline-flex h-7 items-center rounded-lg border border-destructive/25 bg-background px-2.5 font-medium text-destructive shadow-sm transition-colors hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/30" onClick={removeUnsupported}>移除不支持的素材</button>}
         </div></div>
       </div>}
       <div className="composer-toolbar-shell px-3 pb-3 sm:px-4">
