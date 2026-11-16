@@ -167,7 +167,17 @@ class MediaUnderstanding:
         self.client = client or OpenAICompatibleClient(settings)
         config = model.get("config_json") or {}
         self.options = config.get("media_understanding") or {}
-        self.vision_id = str(self.options.get("vision_provider_id") or settings.media_vision_provider_id)
+        # Context IR must use the provider selected for this request by
+        # default. The old environment default pointed at a local Docker-host
+        # address, which is wrong when the actual LocalAI instance lives on a
+        # different LAN machine. An explicit media_understanding override still
+        # wins for deployments that intentionally use a separate vision model.
+        selected_provider_id = str(model.get("ir_provider_id") or "").strip()
+        self.vision_id = str(
+            self.options.get("vision_provider_id")
+            or selected_provider_id
+            or settings.media_vision_provider_id
+        )
         self.asr_id = str(self.options.get("asr_provider_id") or settings.media_asr_provider_id)
         self.asr_model = str(self.options.get("asr_model") or settings.media_asr_model)
 
@@ -202,7 +212,7 @@ class MediaUnderstanding:
         url = str(provider["base_url"]).rstrip("/") + "/audio/transcriptions"
         headers = {"Authorization": "Bearer " + str(provider.get("api_key") or "")} if provider.get("api_key") else {}
         try:
-            async with httpx.AsyncClient(timeout=self.settings.comfyui_timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=self.settings.comfyui_timeout_seconds, trust_env=False) as client:
                 with path.open("rb") as audio:
                     response = await client.post(url, headers=headers,
                         data={"model": self.asr_model, "response_format": "json"},

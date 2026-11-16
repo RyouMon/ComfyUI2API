@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type RefObject } from 'react'
 import {
   AuiIf,
   AssistantRuntimeProvider,
@@ -30,6 +30,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
+import { createId } from '@/lib/ids'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
@@ -41,10 +42,10 @@ type AssistantGenerationChatProps = {
   onOpenSettings: () => void
 }
 const ACTIVE_THREAD_STORAGE_KEY = 'media-gateway:chat-active-thread-v2'
-function newThreadId() { return `chat_${crypto.randomUUID()}` }
+function newThreadId() { return `chat_${createId()}` }
 function readActiveThreadId() {
-  try { return window.sessionStorage.getItem(ACTIVE_THREAD_STORAGE_KEY) || newThreadId() }
-  catch { return newThreadId() }
+  try { return window.sessionStorage.getItem(ACTIVE_THREAD_STORAGE_KEY) || '' }
+  catch { return '' }
 }
 
 const knownMime: Record<string, string> = {
@@ -66,7 +67,7 @@ class MediaAttachmentAdapter implements AttachmentAdapter {
     const kind = mediaKindOf(mimeOf(file))
     if (!kind) throw new Error(`${file.name} 不是支持的图片、视频或音频文件`)
     return {
-      id: crypto.randomUUID(),
+      id: createId(),
       type: kind === 'image' ? 'image' : 'file',
       name: file.name,
       contentType: mimeOf(file),
@@ -115,6 +116,7 @@ function configDefaults(model?: GenerationModel): ChatConfig {
   return {
     modelId: model?.id || '',
     irProviderId: model?.ir_llms?.[0]?.id,
+    contextIR: true,
     modeId: caps?.defaults.mode || caps?.modes[0]?.id || '',
     ratio: caps?.defaults.ratio || caps?.ratios[0] || '',
     resolution: caps?.defaults.resolution || caps?.resolutions[0] || '',
@@ -296,6 +298,9 @@ function ConversationSidebar() {
 
 function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { models: GenerationModel[]; config: ChatConfig; setConfig: (patch: Partial<ChatConfig>) => void; inputRef: RefObject<HTMLTextAreaElement | null>; maxMediaBytes: number }) {
   const aui = useAui()
+  const [isDragging, setIsDragging] = useState(false)
+  const [dropError, setDropError] = useState('')
+  const dragDepth = useRef(0)
   const attachments = useAuiState(state => state.composer.attachments)
   const hasDraft = useAuiState(state => !state.composer.isEmpty)
   const model = models.find(model => model.id === config.modelId)
@@ -313,13 +318,73 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
   const unsupported = attachments.filter(attachment => Boolean(attachmentIssue(attachment)))
   const alternative = issue ? compatibleMediaMode(model, config.modeId, media) : undefined
   const removeUnsupported = () => { for (const attachment of unsupported) aui.composer.attachment({ id: attachment.id }).remove() }
+
+  const isFileDrag = (event: ReactDragEvent<HTMLFormElement>) => Array.from(event.dataTransfer.types).includes('Files')
+  const resetDrag = () => {
+    dragDepth.current = 0
+    setIsDragging(false)
+  }
+  const addDroppedFiles = async (files: File[]) => {
+    if (!files.length) return
+    if (!modelMediaAccept(model)) {
+      setDropError('当前模型不支持参考素材。')
+      return
+    }
+    setDropError('')
+    const errors: string[] = []
+    for (const file of files) {
+      try {
+        await aui.composer.addAttachment(file)
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : `${file.name} 无法添加`)
+      }
+    }
+    if (errors.length) setDropError(errors.join('；'))
+  }
+  const handleDragEnter = (event: ReactDragEvent<HTMLFormElement>) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    dragDepth.current += 1
+    setIsDragging(true)
+  }
+  const handleDragOver = (event: ReactDragEvent<HTMLFormElement>) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+  const handleDragLeave = (event: ReactDragEvent<HTMLFormElement>) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setIsDragging(false)
+  }
+  const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const files = Array.from(event.dataTransfer.files)
+    resetDrag()
+    void addDroppedFiles(files)
+  }
   return (
-    <ComposerPrimitive.Root onSubmit={event => { if (issue) event.preventDefault() }} className="mx-auto flex w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-border/80 bg-background shadow-[0_24px_70px_-38px_rgb(15_23_42_/_0.35)] transition-shadow focus-within:shadow-[0_26px_80px_-38px_rgb(15_23_42_/_0.48)]">
+    <ComposerPrimitive.Root
+      onSubmit={event => { if (issue) event.preventDefault() }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={cn("relative mx-auto flex w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-border/80 bg-background shadow-[0_24px_70px_-38px_rgb(15_23_42_/_0.35)] transition-shadow focus-within:shadow-[0_26px_80px_-38px_rgb(15_23_42_/_0.48)]", isDragging && "border-primary/70 ring-2 ring-primary/20")}
+    >
+      {isDragging && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[28px] border-2 border-dashed border-primary/70 bg-primary/[0.06] text-sm font-medium text-primary"><span className="rounded-full bg-background/90 px-4 py-2 shadow-sm">释放以上传素材</span></div>}
       <div className="flex min-h-16 items-center gap-2 px-3 pt-3 sm:px-4">
         <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1"><ComposerPrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} removable incompatible={unsupported.some(item => item.id === attachment.id)} incompatibleReason={attachmentIssue(attachment)} />}</ComposerPrimitive.Attachments></div>
       </div>
       <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder="输入想法、剧本或上传参考素材…" className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-[15px] leading-7 outline-none placeholder:text-muted-foreground/70 sm:px-6" />
+      {dropError && <div role="alert" className="mx-4 mb-3 rounded-2xl border border-destructive/20 bg-destructive/[0.04] px-3 py-2 text-xs leading-5 text-destructive">{dropError}</div>}
       {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-destructive/20 bg-destructive/[0.04] px-3 py-2.5 text-xs">
         <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"><AlertCircle className="size-3.5" /></span>
         <div className="min-w-0 flex-1"><p className="break-words leading-5 text-foreground/90">{issue}</p><div className="mt-2 flex flex-wrap gap-1.5">
@@ -410,16 +475,46 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   const attachmentAdapter = useMemo<AttachmentAdapter>(() => new MediaAttachmentAdapter(() => selectedModelRef.current), [])
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot)
   const [threadId, setThreadId] = useState(readActiveThreadId)
+  const initializedThread = useRef(false)
+  // A new assistant-ui thread is a local draft until its first message is
+  // saved remotely. Keep its ID stable while the shared thread list still has
+  // no row for it; otherwise the reconciliation effect below would immediately
+  // select the most recent persisted conversation again.
+  const draftThreadIds = useRef(new Set<string>())
   const [regenerateNotice, setRegenerateNotice] = useState('')
   const switchThread = useCallback((id: string) => {
     setThreadId(id)
     setRegenerateNotice('')
     try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, id) } catch { /* Selection still lives in memory. */ }
   }, [])
+  const makeDraftThread = useCallback(() => {
+    const id = newThreadId()
+    draftThreadIds.current.add(id)
+    return id
+  }, [])
   useEffect(() => {
     chatJobs.configure(models, maxMediaBytes)
-    void chatStore.open(window.localStorage).then(() => chatJobs.start()).catch(error => setRegenerateNotice(String(error)))
+    void chatStore.open().then(() => { chatStore.startSync(); chatJobs.start() }).catch(error => setRegenerateNotice(String(error)))
   }, [models, maxMediaBytes])
+  useEffect(() => {
+    if (!state.loaded || initializedThread.current) return
+    const saved = readActiveThreadId()
+    const chosen = saved && state.threads.some(thread => thread.id === saved)
+      ? saved
+      : state.threads[0]?.id || makeDraftThread()
+    initializedThread.current = true
+    setThreadId(chosen)
+    try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, chosen) } catch { /* Selection is still in memory. */ }
+  }, [makeDraftThread, state.loaded, state.threads])
+  useEffect(() => {
+    if (!state.loaded || !initializedThread.current || !threadId) return
+    if (state.threads.some(thread => thread.id === threadId)) {
+      draftThreadIds.current.delete(threadId)
+      return
+    }
+    if (draftThreadIds.current.has(threadId)) return
+    switchThread(makeDraftThread())
+  }, [makeDraftThread, state.loaded, state.threads, switchThread, threadId])
   const messages = useMemo<ThreadMessageLike[]>(() => (state.messages[threadId] || []).map(message => ({ ...message, createdAt: new Date(message.createdAt) })), [state.messages, threadId])
   const runtime = useExternalStoreRuntime({
     messages, convertMessage: message => message, isRunning: false, isLoading: !state.loaded, isDisabled: !state.loaded,
@@ -429,10 +524,10 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
       threadList: {
         threadId, isLoading: !state.loaded,
         threads: state.threads.filter(thread => thread.status === 'regular').map(thread => ({ id: thread.id, remoteId: thread.id, title: thread.title, status: 'regular' as const })),
-        onSwitchToNewThread: () => switchThread(newThreadId()),
+        onSwitchToNewThread: () => switchThread(makeDraftThread()),
         onSwitchToThread: switchThread,
         onRename: (id, title) => chatStore.updateThread(id, { title }),
-        onDelete: async id => { await chatStore.updateThread(id, { deleted: true }); if (threadId === id) switchThread(newThreadId()) },
+        onDelete: async id => { await chatStore.updateThread(id, { deleted: true }); if (threadId === id) switchThread(makeDraftThread()) },
       },
     },
     onNew: async message => {
@@ -440,7 +535,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
       const currentModel = models.find(model=>model.id===currentConfig.modelId)
       if (currentModel) currentConfig.apiModelId = apiModelId(currentConfig, currentModel)
       const now = new Date().toISOString()
-      const userId = crypto.randomUUID(), responseId = crypto.randomUUID()
+      const userId = createId(), responseId = createId()
       const user: ChatMessage = { id: userId, threadId, role: 'user', createdAt: now, content: [...message.content], attachments: message.role === 'user' ? (message.attachments || []).map(({ file: _file, ...attachment }) => attachment) : [], metadata: { custom: {} } }
       try {
         // Validate before saving a user/reply pair or scheduling any network request.

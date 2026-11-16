@@ -1,0 +1,14 @@
+# Use this override when the gateway must call services on the physical LAN
+# from Docker Desktop or a Linux Docker host. On Docker Desktop, enable
+# Settings > Network > Enable host networking before starting the stack.
+services:
+  comfyui2api:
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    ports: !reset []
+    extra_hosts: !reset []
+    environment:
+      DOCKER_LAN_ROUTES: ${DOCKER_LAN_ROUTES:-192.168.1.0/24}
+      DOCKER_LAN_GATEWAY: ${DOCKER_LAN_GATEWAY:-host.docker.internal}
+    command: ["/usr/local/bin/docker-network-entrypoint", "uvicorn", "media_gateway.main:app", "--host", "0.0.0.0", "--port", "18888"]

@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
 
-export type ChatConfig = { modelId: string; irProviderId?: string; apiModelId?: string; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string }
+export type ChatConfig = { modelId: string; irProviderId?: string; apiModelId?: string; contextIR?: boolean; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string }
 export type TaskMeta = {
   version?: number; outputs?: {id:string;type:string;url:string;filename:string}[]; taskId?: string; status?: string; stage?: string; progress?: number; videoUrl?: string; error?: string;
   modelName?: string; userMessageId?: string; requestConfig?: ChatConfig; cancelRequested?: boolean;
@@ -26,7 +26,13 @@ export class ChatStore {
   private opening?: Promise<void>
   private listeners = new Set<() => void>()
   private state: ChatState = { loaded: false, threads: [], messages: {} }
-  constructor(private readonly databaseName = 'media-gateway-chat-v2') {}
+  private readonly remoteMode: boolean
+  private remoteQueue: Promise<void> = Promise.resolve()
+  private remoteWrites = 0
+  private syncTimer?: ReturnType<typeof setInterval>
+  constructor(private readonly databaseName = 'media-gateway-chat-v2', options: { remote?: boolean } = {}) {
+    this.remoteMode = Boolean(options.remote)
+  }
   getSnapshot = () => this.state
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   private publish(threads: ChatThread[], messages: Record<string, ChatMessage[]>) {
@@ -34,6 +40,15 @@ export class ChatStore {
     this.listeners.forEach(listener => listener())
   }
   async open(legacy?: Pick<Storage, 'length' | 'key' | 'getItem'>) {
+    if (this.remoteMode) {
+      if (!this.opening) this.opening = this.initializeRemote().catch(error => {
+        this.state = { ...this.state, error: `共享会话无法加载：${error instanceof Error ? error.message : String(error)}` }
+        this.listeners.forEach(listener => listener())
+        this.opening = undefined
+        throw error
+      })
+      return this.opening
+    }
     if (!this.opening) this.opening = this.initialize(legacy).catch(error => {
       this.state = { ...this.state, error: `会话数据库无法打开：${error instanceof Error ? error.message : String(error)}` }
       this.listeners.forEach(listener => listener())
@@ -42,6 +57,7 @@ export class ChatStore {
     })
     return this.opening
   }
+  private async initializeRemote() { await this.reload(true) }
   private async initialize(legacy?: Pick<Storage, 'length' | 'key' | 'getItem'>) {
     const opening = indexedDB.open(this.databaseName, 1)
     opening.onupgradeneeded = () => {
@@ -93,7 +109,61 @@ export class ChatStore {
     tx.objectStore('meta').put(true, 'legacy-status-v2')
     await done
   }
-  async reload() {
+  private applyRemoteState(payload: any) {
+    const threads = Array.isArray(payload?.threads) ? payload.threads as ChatThread[] : []
+    const allMessages = Array.isArray(payload?.messages) ? payload.messages as ChatMessage[] : []
+    const grouped: Record<string, ChatMessage[]> = {}
+    for (const thread of threads) grouped[thread.id] = []
+    const byKey = new Map(allMessages.map(message => [messageKey(message.threadId, message.id), message]))
+    for (const thread of threads) grouped[thread.id] = thread.messageIds.map(id => byKey.get(messageKey(thread.id, id))).filter((message): message is ChatMessage => !!message)
+    this.publish(threads, grouped)
+  }
+  private async remoteRequest<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...init.headers },
+    })
+    const text = await response.text()
+    let payload: any = {}
+    if (text) { try { payload = JSON.parse(text) } catch { payload = { detail: text } } }
+    if (!response.ok) {
+      const detail = payload?.detail || payload?.error
+      throw new Error(typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail || `HTTP ${response.status}`)
+    }
+    return payload as T
+  }
+  private queueRemote<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.remoteQueue.then(async () => {
+      this.remoteWrites += 1
+      try { return await operation() } finally { this.remoteWrites -= 1 }
+    })
+    this.remoteQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+  startSync(intervalMs = 3000) {
+    if (!this.remoteMode || this.syncTimer) return
+    this.syncTimer = setInterval(() => {
+      if (this.remoteWrites === 0) void this.reload().catch(() => undefined)
+    }, intervalMs)
+  }
+  async reload(force = false) {
+    if (this.remoteMode) {
+      if (this.remoteWrites > 0 && !force) return
+      try {
+        const payload = await this.remoteRequest('/admin/chat/state')
+        this.applyRemoteState(payload)
+        if (this.state.error) {
+          this.state = { ...this.state, error: undefined }
+          this.listeners.forEach(listener => listener())
+        }
+      } catch (error) {
+        this.state = { ...this.state, loaded: true, error: `共享会话同步失败：${error instanceof Error ? error.message : String(error)}` }
+        this.listeners.forEach(listener => listener())
+        throw error
+      }
+      return
+    }
     const tx = this.db!.transaction(['threads', 'messages'], 'readonly')
     const [threads, rows] = await Promise.all([
       request(tx.objectStore('threads').getAll()) as Promise<ChatThread[]>,
@@ -118,6 +188,13 @@ export class ChatStore {
   }
   getMessage(threadId: string, id: string) { return this.state.messages[threadId]?.find(message => message.id === id) }
   async appendPair(threadId: string, user: ChatMessage, assistant: ChatMessage) {
+    if (this.remoteMode) {
+      await this.queueRemote(async () => {
+        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/pair`, { method: 'POST', body: JSON.stringify({ user, assistant }) })
+        await this.reload(true)
+      })
+      return
+    }
     const pair = structuredClone([user, assistant])
     const tx = this.db!.transaction(['threads', 'messages'], 'readwrite')
     const done = committed(tx)
@@ -142,6 +219,18 @@ export class ChatStore {
     await this.readThread(threadId)
   }
   async patchMessage(threadId: string, id: string, patch: (message: ChatMessage) => ChatMessage | undefined) {
+    if (this.remoteMode) {
+      await this.queueRemote(async () => {
+        await this.reload(true)
+        const current = this.getMessage(threadId, id)
+        if (!current) return
+        const next = patch(structuredClone(current))
+        if (!next || next.id !== id || next.threadId !== threadId) return
+        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ message: next }) })
+        await this.reload(true)
+      })
+      return
+    }
     const tx = this.db!.transaction('messages', 'readwrite')
     const done = committed(tx)
     const row = await request(tx.objectStore('messages').get(messageKey(threadId, id))) as StoredMessage | undefined
@@ -168,6 +257,13 @@ export class ChatStore {
     })
   }
   async updateThread(id: string, patch: Partial<Pick<ChatThread, 'title' | 'status' | 'deleted'>>) {
+    if (this.remoteMode) {
+      await this.queueRemote(async () => {
+        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+        await this.reload(true)
+      })
+      return
+    }
     const tx = this.db!.transaction('threads', 'readwrite')
     const done = committed(tx)
     const thread = await request(tx.objectStore('threads').get(id)) as ChatThread | undefined
@@ -175,7 +271,10 @@ export class ChatStore {
     await done
     await this.readThread(id)
   }
-  close() { this.db?.close(); this.db = undefined; this.opening = undefined }
+  close() {
+    if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = undefined }
+    this.db?.close(); this.db = undefined; this.opening = undefined
+  }
 }
 
 export function importLegacy(raw: Record<string, string>) {
@@ -227,4 +326,7 @@ export function importLegacy(raw: Record<string, string>) {
   return { threads, messages }
 }
 
-export const chatStore = new ChatStore()
+// The application uses the gateway-backed store. The local IndexedDB mode is
+// retained only for isolated tests and old code paths; no browser history is
+// migrated into the shared store.
+export const chatStore = new ChatStore('media-gateway-shared-chat', { remote: true })

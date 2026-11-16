@@ -13,6 +13,8 @@ async def run_image_ir(*, settings, admin, model, normalized, task_dir, progress
     provider = admin.get_with_secrets("llm_providers", str(provider_id)) if provider_id else None
     if not provider or not provider.get("enabled"):
         raise LLMError("模型指南的执行 LLM 未配置或已停用", "IR_PROVIDER_MISSING")
+    if model.get("ir_model"):
+        provider["model"] = str(model["ir_model"])
     understanding = await MediaUnderstanding(settings, admin, model).analyze(normalized, task_dir, progress)
     inputs = {"intent": normalized["prompt"], "mode": normalized["mode"], "width": normalized["width"], "height": normalized["height"],
               "ratio": normalized.get("ratio"), "negative_prompt": normalized.get("negative_prompt"), "media_understanding": understanding,

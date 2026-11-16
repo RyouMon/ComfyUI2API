@@ -32,6 +32,42 @@ class OpenAICompatibleClient:
         self.settings = settings
         self.last_response_metadata: dict[str, Any] = {}
 
+    @staticmethod
+    def _client_options(provider: dict[str, Any]) -> dict[str, Any]:
+        """Build per-provider transport options from the control-plane config.
+
+        LLM providers may live on another LAN host that the Docker bridge cannot
+        route to directly.  Keep that routing decision with the provider record
+        instead of falling back to process-wide proxy environment variables.
+        """
+        config = provider.get("config_json")
+        if isinstance(config, str):
+            try:
+                config = json.loads(config)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                config = {}
+        if not isinstance(config, dict):
+            config = {}
+
+        options: dict[str, Any] = {}
+        raw_proxy = config.get("proxy_url") or config.get("proxy")
+        if raw_proxy:
+            from .instances import canonical_proxy_url
+
+            try:
+                proxy_url = canonical_proxy_url(str(raw_proxy))
+            except ValueError as exc:
+                raise LLMError("LLM 代理地址无效", "LLM_CONFIG_INVALID") from exc
+            if proxy_url:
+                options["proxy"] = proxy_url
+
+        if "tls_verify" in config:
+            tls_verify = config["tls_verify"]
+            if not isinstance(tls_verify, bool):
+                raise LLMError("LLM TLS 校验开关无效", "LLM_CONFIG_INVALID")
+            options["verify"] = tls_verify
+        return options
+
     async def complete(
         self,
         provider: dict[str, Any],
@@ -81,12 +117,22 @@ class OpenAICompatibleClient:
             }
         timeout = httpx.Timeout(self.settings.comfyui_timeout_seconds, connect=20.0)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                trust_env=False,
+                **self._client_options(provider),
+            ) as client:
                 response = await client.post(url, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
-            raise LLMError("LLM 请求超时", "LLM_TIMEOUT") from exc
+            raise LLMError(
+                f"LLM 请求超时：{provider.get('id') or model}（{base_url}）",
+                "LLM_TIMEOUT",
+            ) from exc
         except httpx.RequestError as exc:
-            raise LLMError("无法连接 LLM 供应商", "LLM_UNAVAILABLE") from exc
+            raise LLMError(
+                f"无法连接 LLM 供应商：{provider.get('id') or model}（{base_url}）：{exc}",
+                "LLM_UNAVAILABLE",
+            ) from exc
         if response.status_code >= 400:
             detail = response.text[:1000]
             raise LLMError(f"LLM 返回 HTTP {response.status_code}: {detail}", "LLM_HTTP")

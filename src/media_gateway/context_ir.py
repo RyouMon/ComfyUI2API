@@ -28,6 +28,8 @@ async def run_context_ir(
     provider = admin.get_with_secrets("llm_providers", str(provider_id))
     if not provider or not int(provider.get("enabled", 0)):
         raise LLMError("Context IR 配置的 LLM 供应商不存在或已停用", "IR_PROVIDER_DISABLED")
+    if model.get("ir_model"):
+        provider["model"] = str(model["ir_model"])
     understanding = await MediaUnderstanding(settings, admin, model).analyze(normalized, task_dir, progress)
     from .guides import bundle
     system_prompt, skill_text, skills_used = bundle(admin, model, normalized)
@@ -124,6 +126,10 @@ async def run_context_ir(
     normalized["comfyui_instance_name"] = selected_workflow.get("comfyui_instance_name")
     normalized["comfyui_url"] = str(selected_workflow.get("comfyui_url") or settings.comfyui_base_url).rstrip("/")
     normalized["comfyui_token"] = str(selected_workflow.get("comfyui_token") or "")
+    normalized["comfyui_auth_mode"] = str(selected_workflow.get("comfyui_auth_mode") or "bearer")
+    normalized["comfyui_auth_username"] = str(selected_workflow.get("comfyui_auth_username") or "comfyui")
+    normalized["comfyui_proxy_url"] = str(selected_workflow.get("comfyui_proxy_url") or "")
+    normalized["comfyui_tls_verify"] = bool(selected_workflow.get("comfyui_tls_verify", True))
     normalized["output_node_id"] = str(selected_workflow.get("output_node_id") or settings.output_node_id)
     parsed["provider_id"] = provider_id
     parsed["provider_model"] = provider.get("model")

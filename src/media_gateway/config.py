@@ -35,6 +35,18 @@ def _float_env(name: str, default: float, minimum: float, maximum: float) -> flo
     return value
 
 
+def _bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"环境变量 {name} 必须是 true/false")
+
+
 @dataclass(frozen=True)
 class Settings:
     service_name: str
@@ -67,6 +79,20 @@ class Settings:
     media_asr_model: str = "Qwen/Qwen3-ASR-0.6B"
     media_video_interval_seconds: float = 2.0
     media_max_duration_seconds: float = 300.0
+
+    # Browser authentication is deliberately single-user: the password is
+    # supplied through deployment secrets, while API clients use a stable
+    # API key from AUTH_API_KEY (or the legacy GATEWAY_TOKEN).
+    auth_password: str = ""
+    auth_password_hash: str = ""
+    auth_secret: str = ""
+    auth_api_key: str = ""
+    # Compatibility alias for deployments that used the earlier name.
+    auth_api_token: str = ""
+    auth_session_ttl_seconds: int = 86400
+    auth_cookie_name: str = "comfyui2api_session"
+    auth_cookie_secure: bool = False
+    request_log_max_entries: int = 1000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -113,6 +139,15 @@ class Settings:
                 0.0,
                 60.0,
             ),
+            auth_password=os.getenv("AUTH_PASSWORD", "").strip(),
+            auth_password_hash=os.getenv("AUTH_PASSWORD_HASH", "").strip(),
+            auth_secret=os.getenv("AUTH_SECRET", "").strip(),
+            auth_api_key=os.getenv("AUTH_API_KEY", "").strip(),
+            auth_api_token=os.getenv("AUTH_API_TOKEN", "").strip(),
+            auth_session_ttl_seconds=_int_env("AUTH_SESSION_TTL_SECONDS", 86400, 300, 2592000),
+            auth_cookie_name=_env("AUTH_COOKIE_NAME", "comfyui2api_session"),
+            auth_cookie_secure=_bool_env("AUTH_COOKIE_SECURE", False),
+            request_log_max_entries=_int_env("REQUEST_LOG_MAX_ENTRIES", 1000, 1, 100000),
         )
 
     def ensure_directories(self) -> None:
@@ -132,7 +167,11 @@ class Settings:
 
     @property
     def gateway_auth_enabled(self) -> bool:
-        return bool(self.gateway_token)
+        return bool(self.gateway_token or self.auth_api_key or self.auth_api_token or self.auth_password or self.auth_password_hash)
+
+    @property
+    def single_password_auth_enabled(self) -> bool:
+        return bool(self.auth_password or self.auth_password_hash)
 
     @property
     def comfyui_auth_enabled(self) -> bool:

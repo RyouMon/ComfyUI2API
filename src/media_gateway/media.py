@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import copy
+import hashlib
 import io
 from PIL import Image
 import binascii
@@ -8,7 +10,7 @@ import mimetypes
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -91,7 +93,7 @@ async def _download(url: str, settings: Settings) -> tuple[bytes, str, str]:
         raise MediaInputError("媒体 URL 必须是 HTTP(S) 地址")
     timeout = httpx.Timeout(settings.comfyui_timeout_seconds)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, trust_env=False) as client:
             response = await client.get(url)
             response.raise_for_status()
             content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
@@ -107,6 +109,137 @@ def _stored_ref(path: Path, task_dir: Path, mime_type: str, name: str) -> dict[s
         "mime_type": mime_type,
         "name": name,
     }
+
+
+def _inline_data(value: Any) -> tuple[str, str] | None:
+    """Return an inline media string and its declared MIME type, if present."""
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate.startswith("data:") or ";base64," not in candidate[:256].lower():
+        return None
+    header = candidate[5:].split(",", 1)[0]
+    mime_type = header.split(";", 1)[0].strip().lower()
+    return candidate, mime_type
+
+
+def _inline_ref_key(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _write_inline_media(
+    value: str,
+    *,
+    task_dir: Path,
+    relative_name: str,
+    declared_mime: str = "",
+    name: str = "",
+) -> dict[str, str]:
+    payload, embedded_mime = _decode_base64(value, declared_mime)
+    mime_type = embedded_mime or declared_mime or "application/octet-stream"
+    safe = _safe_name(name, Path(relative_name).stem)
+    extension = _extension(mime_type, safe, Path(relative_name).suffix or ".bin")
+    relative = Path(relative_name).with_suffix(extension)
+    destination = task_dir / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp = destination.with_suffix(destination.suffix + ".tmp")
+    temp.write_bytes(payload)
+    temp.replace(destination)
+    return _stored_ref(destination, task_dir, mime_type, safe)
+
+
+def externalize_inline_media(request: dict[str, Any], settings: Settings, task_id: str) -> dict[str, Any]:
+    """Move inline data URLs out of a request before it is persisted in SQLite.
+
+    URL inputs remain URLs and are downloaded by ``materialize_request`` in the
+    worker. Inline payloads are decoded once into ``tasks/<id>/inputs`` and every
+    occurrence in the normalized request and original API request is replaced by
+    the same relative file reference. Invalid inline data is replaced with a
+    marker so the task can still be durably accepted and fail through the normal
+    preparation stage without putting the payload in the database.
+    """
+    task_dir = settings.task_dir(task_id)
+    input_dir = task_dir / "inputs"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    result = copy.deepcopy(request)
+    refs: dict[str, dict[str, str]] = {}
+    errors: list[str] = []
+    counters = {field: 0 for field in _MEDIA_FIELDS}
+
+    def ref_for(value: str, *, field: str, index: int, declared_mime: str = "", name: str = "") -> dict[str, str]:
+        key = _inline_ref_key(value)
+        if key in refs:
+            return dict(refs[key])
+        counters[field] += 1
+        try:
+            ref = _write_inline_media(
+                value,
+                task_dir=task_dir,
+                relative_name=f"inputs/{field[:-1]}-{counters[field]:02d}",
+                declared_mime=declared_mime,
+                name=name or f"{field[:-1]}-{index}",
+            )
+        except MediaInputError as exc:
+            errors.append(str(exc))
+            return {"type": "invalid", "error": str(exc)}
+        refs[key] = ref
+        return dict(ref)
+
+    def transform(value: Any, *, field: str = "images", index: int = 1) -> Any:
+        if isinstance(value, list):
+            return [transform(item, field=field, index=position) for position, item in enumerate(value, 1)]
+        if isinstance(value, dict):
+            kind = str(value.get("type") or "").strip().lower()
+            if kind == "base64" and isinstance(value.get("data"), str):
+                return ref_for(
+                    value["data"],
+                    field=field,
+                    index=index,
+                    declared_mime=str(value.get("mimeType") or value.get("mime_type") or ""),
+                    name=str(value.get("name") or ""),
+                )
+            # Public API requests use {url: data:...}; normalized image requests
+            # have already become {type: base64}, but old rows may contain both.
+            if isinstance(value.get("url"), str) and _inline_data(value["url"]):
+                inline = value["url"]
+                ref = ref_for(inline, field=field, index=index, name=str(value.get("name") or ""))
+                return ref
+            transformed: dict[str, Any] = {}
+            for key, item in value.items():
+                child_field = field
+                if key in _MEDIA_FIELDS:
+                    child_field = key
+                elif key in {"image_url", "image", "mask", "first_frame", "last_frame", "firstFrame", "lastFrame"}:
+                    child_field = "images"
+                elif key in {"video_url", "video"}:
+                    child_field = "videos"
+                elif key in {"audio_url", "audio"}:
+                    child_field = "audios"
+                transformed[key] = transform(item, field=child_field, index=index)
+            return transformed
+        inline = _inline_data(value)
+        if inline:
+            return ref_for(inline[0], field=field, index=index, declared_mime=inline[1], name=f"{field[:-1]}-{index}")
+        return value
+
+    for field in _MEDIA_FIELDS:
+        entries = result.get(field)
+        if isinstance(entries, list):
+            result[field] = [transform(item, field=field, index=index) for index, item in enumerate(entries, 1)]
+    # Frames are aliases of image entries in normalized requests. Transforming
+    # them independently still reuses the content-hash reference.
+    for field in ("first_frame", "last_frame", "firstFrame", "lastFrame", "mask"):
+        if field in result and result[field] is not None:
+            result[field] = transform(result[field], field="images", index=1)
+    if "original_request" in result:
+        result["original_request"] = transform(result["original_request"], field="images", index=1)
+    # Legacy request-log rows store the public API body at the root rather than
+    # under ``original_request``. Walk the remaining structure so those rows
+    # are migrated as well.
+    result = transform(result, field="images", index=1)
+    if errors:
+        result["inline_media_error"] = errors[0]
+    return result
 
 
 def local_output(url: str, origin: str, settings: Settings, store):
@@ -130,14 +263,45 @@ def local_output(url: str, origin: str, settings: Settings, store):
     return path.read_bytes(), asset["mime_type"]
 
 
-async def materialize_request(request: dict[str, Any], settings: Settings, task_id: str, *, store=None) -> dict[str, Any]:
+def local_chat_media(url: str, origin: str, settings: Settings, admin):
+    """Read a persisted chat attachment without an authenticated HTTP hop."""
+    if not admin:
+        return None
+    parsed, gateway = urlparse(url), urlparse(origin)
+    if (parsed.scheme, parsed.netloc) != (gateway.scheme, gateway.netloc):
+        return None
+    match = re.fullmatch(
+        r"/admin/chat/sessions/([^/]+)/messages/([^/]+)/media/(.+)",
+        parsed.path,
+    )
+    if not match:
+        return None
+    session_id, message_id, artifact = (unquote(value) for value in match.groups())
+    path = admin.chat_media_path(session_id, message_id, artifact, settings)
+    if path is None:
+        raise MediaInputError("引用的会话素材不存在")
+    return path.read_bytes(), _mime_from_name(path.name, "application/octet-stream")
+
+
+async def materialize_request(
+    request: dict[str, Any],
+    settings: Settings,
+    task_id: str,
+    *,
+    store=None,
+    chat_admin=None,
+) -> dict[str, Any]:
     """Download/decode request media into the task directory for restart-safe execution."""
     task_dir = settings.task_dir(task_id)
     input_dir = task_dir / "inputs"
     input_dir.mkdir(parents=True, exist_ok=True)
     normalized = {key: value for key, value in request.items() if key not in _MEDIA_FIELDS}
     total_bytes = 0
-    async with httpx.AsyncClient(timeout=httpx.Timeout(settings.comfyui_timeout_seconds), follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.comfyui_timeout_seconds),
+        follow_redirects=True,
+        trust_env=False,
+    ) as client:
         for field in _MEDIA_FIELDS:
             entries = request.get(field) or []
             if not isinstance(entries, list):
@@ -158,12 +322,16 @@ async def materialize_request(request: dict[str, Any], settings: Settings, task_
                         raise MediaInputError(f"{field}[{index}] 的本地任务文件不存在")
                     payload = source.read_bytes()
                     mime_type = declared_mime or _mime_from_name(name, _DEFAULT_MIME[field])
+                elif kind == "invalid":
+                    raise MediaInputError(str(raw.get("error") or f"{field}[{index}] 媒体输入无效"))
                 elif kind == "url":
                     url = str(raw.get("url") or "").strip()
                     parsed = urlparse(url)
                     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                         raise MediaInputError(f"{field}[{index}] 的 URL 必须是 HTTP(S) 地址")
                     local = local_output(url, request.get("gateway_origin", ""), settings, store)
+                    if local is None:
+                        local = local_chat_media(url, request.get("gateway_origin", ""), settings, chat_admin)
                     if local is not None:
                         payload, response_mime = local
                     else:

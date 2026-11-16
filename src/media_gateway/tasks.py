@@ -10,7 +10,8 @@ from PIL import Image
 from .comfy import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .admin_store import AdminStore
-from .media import MediaInputError, materialize_request, task_input_path
+from .audit import safe_json
+from .media import MediaInputError, externalize_inline_media, materialize_request, task_input_path
 from .storage import TaskStore, utc_now
 from .workflow import WorkflowError, build_graph
 from .images import build_image_graph
@@ -50,7 +51,7 @@ def task_payload(row: dict[str, Any]) -> dict[str, Any]:
 class TaskManager:
     def __init__(self, settings: Settings, store: TaskStore, comfy: ComfyUIClient, admin: AdminStore | None = None):
         self.settings, self.store, self.comfy, self.admin = settings, store, comfy, admin
-        self._comfy_clients = {(comfy.base_url, comfy.bearer_token): comfy}
+        self._comfy_clients = {(comfy.base_url, comfy.bearer_token, comfy.auth_mode, comfy.auth_username, comfy.proxy_url, comfy.tls_verify): comfy}
         self.queue = asyncio.Queue()
         self.creation_lock = asyncio.Lock()
         self._locks = defaultdict(asyncio.Lock)
@@ -81,19 +82,39 @@ class TaskManager:
     async def _client_for_request(self, request):
         base = str(request.get("comfyui_url") or self.settings.comfyui_base_url).rstrip("/")
         token = str(request.get("comfyui_token") or "")
-        key = (base, token)
+        auth_mode = str(request.get("comfyui_auth_mode") or "bearer").strip().lower()
+        auth_username = str(request.get("comfyui_auth_username") or "comfyui").strip()
+        proxy_url = str(request.get("comfyui_proxy_url") or "").strip() or None
+        tls_verify = bool(request.get("comfyui_tls_verify", True))
+        key = (base, token, auth_mode, auth_username, proxy_url, tls_verify)
         if key not in self._comfy_clients:
-            self._comfy_clients[key] = ComfyUIClient(self.settings, transport=self.comfy._transport, base_url=base, bearer_token=token)
+            self._comfy_clients[key] = ComfyUIClient(
+                self.settings,
+                transport=self.comfy._transport,
+                base_url=base,
+                bearer_token=token,
+                auth_mode=auth_mode,
+                auth_username=auth_username,
+                proxy_url=proxy_url,
+                tls_verify=tls_verify,
+            )
         client = self._comfy_clients[key]
         await client.start()
         return client
 
     async def create(self, request, *, task_id=None):
         task_id = task_id or "tsk_" + uuid.uuid4().hex
+        # Inline data URLs are decoded before the first SQLite write. This keeps
+        # task rows restart-safe without duplicating multi-megabyte media in the
+        # database; URL inputs are still downloaded by the worker.
+        request = externalize_inline_media(request, self.settings, task_id)
         # Acceptance is durable before downloads, IR, or any upstream submission.
         row = self.store.create(task_id, request)
         if self.admin and request.get("request_log_id"):
-            self.admin.update_request_log(request["request_log_id"], task_id=task_id, status="queued")
+            log_fields = {"task_id": task_id, "status": "queued", "normalized_json": safe_json(request)}
+            if request.get("original_request") is not None:
+                log_fields["input_json"] = safe_json(request["original_request"])
+            self.admin.update_request_log(request["request_log_id"], **log_fields)
         await self.queue.put(task_id)
         return row
 
@@ -207,7 +228,13 @@ class TaskManager:
         if not request.get("inputs_prepared") and not row.get("comfy_prompt_id"):
             if not self._set(task_id, status="running", stage="preparing_inputs", started_at=row.get("started_at") or utc_now()):
                 return
-            request = await materialize_request(request, self.settings, task_id, store=self.store)
+            request = await materialize_request(
+                request,
+                self.settings,
+                task_id,
+                store=self.store,
+                chat_admin=self.admin,
+            )
             request["inputs_prepared"] = True
             if not self._set(task_id, request_json=json.dumps(request, ensure_ascii=False)):
                 return
@@ -287,8 +314,30 @@ class TaskManager:
                         self._set(task_id, comfy_prompt_id=pid, stage="generating")
                         submission.update(status="accepted", prompt_id=pid)
                     path.write_text(json.dumps(submission, ensure_ascii=False, indent=2), encoding="utf-8")
-            outputs = await client.wait_for_video(pid, output_node_id=str(request["output_node_id"]), media_type=kind,
-                                                  should_stop=lambda: (self.get(task_id) or {}).get("status") == "cancelled")
+            progress_base = len(assets)
+
+            async def comfy_progress(value: int):
+                current = self.get(task_id)
+                if not current or current["status"] in TERMINAL_STATUSES:
+                    return
+                # ComfyUI reports progress for one execution. Map that slice
+                # onto the whole task when an image request asks for n items.
+                upstream = max(0, min(99, int(value)))
+                overall = int(((progress_base + upstream / 100) / max(1, count)) * 100)
+                previous = int(current.get("progress") or 0)
+                self._set(
+                    task_id,
+                    progress=min(99, max(previous, overall)),
+                    stage="generating",
+                )
+
+            outputs = await client.wait_for_video(
+                pid,
+                progress_callback=comfy_progress,
+                output_node_id=str(request["output_node_id"]),
+                media_type=kind,
+                should_stop=lambda: (self.get(task_id) or {}).get("status") == "cancelled",
+            )
             async with self._locks[task_id]:
                 row = self.get(task_id)
                 if not row or row["status"] == "cancelled":
@@ -327,7 +376,8 @@ class TaskManager:
                     assets.append(info)
                 fields = {"output_json": json.dumps({"assets": assets}, ensure_ascii=False), "comfy_prompt_id": pid if len(assets) == count else None}
                 if kind == "video":
-                    fields["video_path"] = str(folder / assets[0]["path"])
+                    # Store only a data-directory-relative path in SQLite.
+                    fields["video_path"] = (Path("tasks") / task_id / assets[0]["path"]).as_posix()
                 if len(assets) == count:
                     fields.update(status="completed", stage="finished", progress=100, completed_at=utc_now())
                 else:

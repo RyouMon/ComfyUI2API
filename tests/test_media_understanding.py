@@ -121,6 +121,16 @@ def test_frame_times_cover_start_and_tail() -> None:
     assert len(values) >= 3
 
 
+def test_selected_ir_provider_is_the_default_vision_provider() -> None:
+    settings = make_settings(Path("/tmp/media-understanding-provider-test"))
+    analyzer = MediaUnderstanding(
+        settings,
+        StubAdmin(),
+        {"ir_provider_id": "asr", "config_json": {}},
+    )
+    assert analyzer.vision_id == "asr"
+
+
 @pytest.mark.anyio
 async def test_understanding_reads_images_and_video_but_skips_audio(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)

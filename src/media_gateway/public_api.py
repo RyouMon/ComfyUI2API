@@ -1,6 +1,7 @@
 """The production v1 contract shared by image and video clients."""
 from __future__ import annotations
 import base64
+import copy
 import hashlib
 import json
 import math
@@ -8,6 +9,7 @@ import mimetypes
 import uuid
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 import jsonschema
 from fastapi import APIRouter, Request, Response, Header, HTTPException, Query, Depends
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,6 +22,8 @@ from .capabilities import model_capabilities
 from .tasks import TERMINAL_STATUSES
 from .audit import safe_json, read_json
 from .model_variants import variants, resolve_model, ir_snapshot
+from .auth import require_auth
+from .media import externalize_inline_media
 
 security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer")
 router = APIRouter(dependencies=[Depends(security)], responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}})
@@ -30,9 +34,7 @@ def fail(status: int, code: str, message: str):
 
 
 def authenticate(request: Request):
-    settings = request.app.state.settings
-    if settings.gateway_auth_enabled and request.headers.get("authorization") != "Bearer " + settings.gateway_token and request.headers.get("x-gateway-token") != settings.gateway_token:
-        fail(401, "UNAUTHORIZED", "Gateway token 无效")
+    require_auth(request, request.app.state.settings)
 
 
 def get_row(request, task_id):
@@ -62,9 +64,10 @@ def public_model(profile, settings, option=None):
                     sampling_profiles=["h3-larry6", "h3-native25"], ref_image_sizes=["match", "1k", "1.5k", "2k", "original"])
         caps["audio"].pop("description", None)
         caps["defaults"].update(generate_audio=caps["audio"]["default"], sampling_profile=settings.default_acceleration, ref_image_size="match")
-    enabled = bool(profile.get("context_ir_enabled"))
+    enabled = bool(option or profile.get("context_ir_enabled"))
+    provider_id = (option or {}).get("provider_id") or (option or {}).get("id") or profile.get("ir_provider_id")
     return {"id": option["api_model_id"] if option else profile["id"], "base_model_id": profile["id"], "name": profile["name"] + (" · " + option["name"] if option else ""), "description": profile.get("description", ""), "type": kind,
-            "context_ir": {"enabled": enabled, "execution": "local" if str(option["id"] if option else profile.get("ir_provider_id", "")).startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False, "provider_id": option["id"] if option else profile.get("ir_provider_id") if enabled else None, "provider_name": option["name"] if option else None, "llm_model": option["model"] if option else None},
+            "context_ir": {"enabled": enabled, "execution": "local" if str(provider_id or "").startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False, "provider_id": provider_id if enabled else None, "provider_name": option["name"] if option else None, "llm_model": option["model"] if option else None},
             "workflows": [{"id": w["id"], "name": w["name"], "description": w.get("description", "")} for w in workflow_summaries(profile, settings) if w.get("enabled", True)],
             "parameters_schema": config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}, "capabilities": caps}
 
@@ -151,9 +154,31 @@ async def accept(request, response, body, kind, key):
             normalized = normalize_image_request(body, request.app.state.settings, profile) if kind == "image" else normalize_video(body, request.app.state.settings, profile)
         except (ValueError, jsonschema.ValidationError) as exc:
             fail(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
-        normalized.update(base_model_id=profile["id"], ir_provider_id=profile.get("ir_provider_id"), ir_model_snapshot=ir_snapshot(profile) if profile.get("context_ir_enabled") else None)
-        log_id = admin.create_request_log(model_id=body.model, mode="context-ir" if profile.get("context_ir_enabled") else "direct", input_data=raw, normalized=safe_json(normalized))
-        normalized.update(gateway_origin=str(request.base_url).rstrip("/"), request_log_id=log_id, client_request_fingerprint=fingerprint, original_request=raw)
+        # Legacy direct models without a configured provider remain direct;
+        # every model saved by the current control plane has a provider-capable
+        # Context IR path and therefore defaults to IR when the flag is omitted.
+        use_context_ir = body.context_ir is not False and bool(profile.get("context_ir_enabled") or profile.get("ir_provider_id"))
+        if not use_context_ir:
+            normalized.update(context_ir_enabled=False, ir_provider_id=None, ir_model=None, ir_model_snapshot=None)
+        else:
+            normalized.update(context_ir_enabled=True, ir_provider_id=profile.get("ir_provider_id"), ir_model=profile.get("ir_model"), ir_model_snapshot=ir_snapshot(profile))
+        normalized.update(
+            gateway_origin=str(request.base_url).rstrip("/"),
+            client_request_fingerprint=fingerprint,
+            original_request=raw,
+            base_model_id=profile["id"],
+        )
+        # Externalize media before the first audit INSERT. This keeps the
+        # SQLite row free of multi-megabyte data URLs even if the process is
+        # interrupted between log creation and task acceptance.
+        normalized = externalize_inline_media(normalized, request.app.state.settings, task_id)
+        log_id = admin.create_request_log(
+            model_id=body.model,
+            mode="context-ir" if use_context_ir else "direct",
+            input_data=safe_json(normalized.get("original_request") or {}),
+            normalized=safe_json(normalized),
+        )
+        normalized["request_log_id"] = log_id
         row = await manager.create(normalized, task_id=task_id)
     response.headers["Location"] = f"/v1/tasks/{task_id}"
     response.headers["Retry-After"] = "2"
@@ -258,13 +283,49 @@ def observation_view(report: dict) -> list[dict]:
     return observations
 
 
+def _detail_original_request(request: Request, row: dict) -> dict:
+    """Expose persisted file references as valid, authenticated API URLs.
+
+    Task rows deliberately store only relative paths. ``TaskDetails`` keeps the
+    original request schema for clients, whose source models require absolute
+    HTTP(S) URLs, so translate the internal references at the response boundary.
+    """
+    original = copy.deepcopy(row["request"].get("original_request") or {})
+    if not isinstance(original, dict):
+        return {}
+    base = str(request.base_url).rstrip("/")
+    path_urls: dict[str, str] = {}
+    for asset in input_assets(row):
+        field = asset["type"] + "s"
+        entries = row["request"].get(field) or []
+        index = asset["reference_index"] - 1
+        if index < len(entries) and isinstance(entries[index], dict) and entries[index].get("path"):
+            path_urls[str(entries[index]["path"])] = base + asset["url"]
+
+    def replace(value):
+        if isinstance(value, list):
+            return [replace(item) for item in value]
+        if isinstance(value, dict):
+            if value.get("type") == "file" and value.get("path"):
+                path = str(value["path"])
+                url = path_urls.get(path) or f"{base}/admin/tasks/{row['id']}/files/{quote(path, safe='/')}"
+                result = {"url": url}
+                if value.get("name"):
+                    result["name"] = value["name"]
+                return result
+            return {key: replace(item) for key, item in value.items()}
+        return value
+
+    return replace(original)
+
+
 @router.get("/v1/tasks/{task_id}/details", tags=["任务管理"], response_model=TaskDetails, summary="查看原始输入、IR 与工作流执行过程")
 async def get_details(request: Request, task_id: str):
     row = get_row(request, task_id)
     req = row["request"]
     folder = request.app.state.settings.task_dir(task_id)
     ir = read_json(folder / "context_ir.json") or {}
-    original = req.get("original_request")
+    original = _detail_original_request(request, row)
     if not original:
         original = {"model": row["model"], "content": [{"type": "text", "text": row["prompt"]}], "duration": int(row["seconds"])}
     norm = {k: req.get(k) for k in ("model", "prompt", "negative_prompt", "workflow_id", "seed", "width", "height", "ratio", "resolution", "sampling_profile", "ref_image_size", "generate_audio", "n", "output_format")}
@@ -300,6 +361,8 @@ async def get_output(request: Request, task_id: str, output_id: str, download: b
         path = request.app.state.settings.task_dir(task_id) / asset["path"]
     elif row.get("video_path") and output_id == "output-1":
         path = Path(row["video_path"])
+        if not path.is_absolute():
+            path = request.app.state.settings.data_dir / path
         asset = {"mime_type": "video/mp4", "filename": task_id + ".mp4"}
     else:
         fail(404, "OUTPUT_NOT_FOUND", "产物不存在或尚未完成")

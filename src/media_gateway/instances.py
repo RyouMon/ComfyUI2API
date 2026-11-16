@@ -23,6 +23,23 @@ def canonical_url(value: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc.lower(), parts.path.rstrip("/"), "", ""))
 
 
+def canonical_proxy_url(value: str) -> str:
+    """Validate an optional HTTP(S) proxy without accepting embedded credentials."""
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("代理地址或端口无效") from exc
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("代理地址必须是 HTTP 或 HTTPS 地址")
+    if parts.username or parts.password or parts.query or parts.fragment or parts.path not in {"", "/"}:
+        raise ValueError("代理地址不能包含账号、密码、路径、查询参数或片段")
+    return urlunsplit((parts.scheme, parts.netloc.lower(), "", "", ""))
+
+
 def ensure_legacy_instance(admin, url, token):
     """Deduplicate old inline connections without exposing credential hashes."""
     from .admin_store import utc_now
@@ -103,7 +120,14 @@ def hydrate_profile(admin, profile):
     default = admin.get_with_secrets("comfyui_instances", profile["comfyui_instance_id"])
     if not default:
         raise ValueError("模型引用的 ComfyUI 实例已不存在")
-    result.update(comfyui_url=default["base_url"], comfyui_token=default["comfyui_token"])
+    result.update(
+        comfyui_url=default["base_url"],
+        comfyui_token=default["comfyui_token"],
+        comfyui_auth_mode=default.get("auth_mode", "bearer"),
+        comfyui_auth_username=default.get("auth_username", "comfyui"),
+        comfyui_proxy_url=default.get("proxy_url", ""),
+        comfyui_tls_verify=bool(default.get("tls_verify", True)),
+    )
     for workflow in result["workflows_json"]:
         iid = workflow.get("comfyui_instance_id") or profile["comfyui_instance_id"]
         instance = admin.get_with_secrets("comfyui_instances", iid)
@@ -111,7 +135,11 @@ def hydrate_profile(admin, profile):
             raise ValueError("工作流引用的 ComfyUI 实例已不存在")
         workflow.update(comfyui_instance_id=iid, comfyui_instance_name=instance["name"],
                         comfyui_instance_enabled=bool(instance["enabled"]),
-                        comfyui_url=instance["base_url"], comfyui_token=instance["comfyui_token"])
+                        comfyui_url=instance["base_url"], comfyui_token=instance["comfyui_token"],
+                        comfyui_auth_mode=instance.get("auth_mode", "bearer"),
+                        comfyui_auth_username=instance.get("auth_username", "comfyui"),
+                        comfyui_proxy_url=instance.get("proxy_url", ""),
+                        comfyui_tls_verify=bool(instance.get("tls_verify", True)))
     return result
 
 
@@ -123,8 +151,16 @@ async def check_health(settings, transport, instance):
     from .comfy import ComfyUIClient, ComfyUIError
     start = time.monotonic()
     result = {"instance_id": instance["id"], "checked_at": utc_now(), "ok": False}
-    client = ComfyUIClient(replace(settings, comfyui_timeout_seconds=8), transport=transport,
-                           base_url=instance["base_url"], bearer_token=instance["comfyui_token"])
+    client = ComfyUIClient(
+        replace(settings, comfyui_timeout_seconds=8),
+        transport=transport,
+        base_url=instance["base_url"],
+        bearer_token=instance["comfyui_token"],
+        auth_mode=instance.get("auth_mode", "bearer"),
+        auth_username=instance.get("auth_username", "comfyui"),
+        proxy_url=instance.get("proxy_url", ""),
+        tls_verify=bool(instance.get("tls_verify", True)),
+    )
     try:
         await client.start()
         stats, queue = await asyncio.wait_for(asyncio.gather(client.system_stats(), client.queue_status()), timeout=10)

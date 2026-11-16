@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import hashlib
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, status
@@ -12,6 +14,7 @@ from fastapi.responses import Response, FileResponse, StreamingResponse, JSONRes
 from fastapi.staticfiles import StaticFiles
 
 from .admin_store import AdminStore
+from .auth import AuthService, require_auth
 from .official_skills import SKILL_ID, read_official
 from .audit import enrich_detail, safe_json
 from .comfy import ComfyUIClient, ComfyUIError
@@ -20,6 +23,7 @@ from .context_ir import LLMError
 from .models import VideoRequest, normalize_video_request, workflow_summaries
 from .storage import TaskStore
 from .tasks import TaskManager, task_payload
+from .media import externalize_inline_media
 
 
 _CONFIG_TABLES: dict[str, str] = {
@@ -31,12 +35,7 @@ _CONFIG_TABLES: dict[str, str] = {
 
 
 def _check_auth(request: Request, settings: Settings) -> None:
-    if not settings.gateway_auth_enabled:
-        return
-    header = request.headers.get("authorization", "")
-    expected = f"Bearer {settings.gateway_token}"
-    if header != expected and request.headers.get("x-gateway-token") != settings.gateway_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Gateway token 无效")
+    require_auth(request, settings)
 
 
 def _model_id(body: VideoRequest, settings: Settings) -> str:
@@ -75,6 +74,22 @@ def _safe_normalized_for_log(normalized: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def _auth_password(request: Request) -> str:
+    """Read JSON and OAuth-style form credentials without requiring multipart."""
+    content_type = request.headers.get("content-type", "").lower()
+    if content_type.startswith("application/x-www-form-urlencoded"):
+        try:
+            raw = (await request.body()).decode("utf-8")
+            return str(parse_qs(raw).get("password", [""])[0] or "")
+        except (UnicodeDecodeError, ValueError):
+            return ""
+    try:
+        payload = await request.json()
+    except (TypeError, ValueError):
+        payload = {}
+    return str(payload.get("password") or "") if isinstance(payload, dict) else ""
+
+
 def _frontend_routes(app: FastAPI, settings: Settings) -> None:
     frontend = settings.frontend_dir
     index = frontend / "index.html"
@@ -106,15 +121,37 @@ def create_app(
     async def lifespan(app: FastAPI):
         resolved_settings.ensure_directories()
         store = TaskStore(resolved_settings.db_path)
-        admin = AdminStore(resolved_settings.db_path)
+        admin = AdminStore(resolved_settings.db_path, resolved_settings.request_log_max_entries)
         admin.open()
         admin.seed_defaults(resolved_settings)
         admin.migrate_instances()
         admin.migrate_guides()
-        comfy = ComfyUIClient(resolved_settings, transport=comfy_transport)
+        # The control plane is the source of truth for ComfyUI connections.
+        # Keep the environment-based client only as a compatibility fallback
+        # for an empty/new database; managed deployments must not require a
+        # duplicate COMFYUI_BASE_URL in .env just for readiness checks.
+        managed_instance = next(
+            (item for item in admin.list_comfyui_instances() if item.get("enabled")),
+            None,
+        )
+        if managed_instance:
+            instance = admin.get_with_secrets("comfyui_instances", managed_instance["id"])
+            comfy = ComfyUIClient(
+                resolved_settings,
+                transport=comfy_transport,
+                base_url=instance["base_url"],
+                bearer_token=instance.get("comfyui_token", ""),
+                auth_mode=instance.get("auth_mode", "bearer"),
+                auth_username=instance.get("auth_username", "comfyui"),
+                proxy_url=instance.get("proxy_url", ""),
+                tls_verify=bool(instance.get("tls_verify", True)),
+            )
+        else:
+            comfy = ComfyUIClient(resolved_settings, transport=comfy_transport)
         manager = TaskManager(resolved_settings, store, comfy, admin=admin)
         await manager.start()
         app.state.settings = resolved_settings
+        app.state.auth = AuthService(resolved_settings)
         app.state.manager = manager
         app.state.admin = admin
         try:
@@ -130,6 +167,71 @@ def create_app(
         lifespan=lifespan,
     )
     _frontend_routes(app, resolved_settings)
+
+    @app.post("/auth/login", include_in_schema=False)
+    async def auth_login(request: Request) -> JSONResponse:
+        """Start the browser session with the single configured password."""
+        auth: AuthService = request.app.state.auth
+        if not auth.required:
+            return JSONResponse({"authenticated": True, "required": False})
+        password = await _auth_password(request)
+        if not auth.verify_login_password(password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "INVALID_PASSWORD", "message": "密码错误"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        response = JSONResponse({"authenticated": True, "required": True})
+        auth.set_session_cookie(response)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/auth/api-key", include_in_schema=False)
+    @app.post("/auth/token", include_in_schema=False)
+    async def auth_api_key(request: Request) -> JSONResponse:
+        """Return the configured long-lived API key after password verification."""
+        auth: AuthService = request.app.state.auth
+        password = await _auth_password(request)
+        if not auth.verify_login_password(password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "INVALID_PASSWORD", "message": "密码错误"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not auth.api_key:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"code": "API_KEY_NOT_CONFIGURED", "message": "尚未配置 AUTH_API_KEY 或 GATEWAY_TOKEN"},
+            )
+        return JSONResponse(
+            {
+                "api_key": auth.api_key,
+                "key_type": "long_lived",
+                "token_type": "bearer",
+                "header": "Authorization: Bearer <api_key>",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/auth/session", include_in_schema=False)
+    async def auth_session(request: Request) -> JSONResponse:
+        auth: AuthService = request.app.state.auth
+        if not auth.required:
+            return JSONResponse({"authenticated": True, "required": False})
+        if not auth.request_authenticated(request):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "UNAUTHORIZED", "message": "请先登录"},
+            )
+        return JSONResponse({"authenticated": True, "required": True})
+
+    @app.post("/auth/logout", include_in_schema=False)
+    async def auth_logout(request: Request) -> JSONResponse:
+        auth: AuthService = request.app.state.auth
+        response = JSONResponse({"authenticated": False})
+        auth.clear_session_cookie(response)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -201,26 +303,37 @@ def create_app(
         _check_auth(request, settings)
         model_id = _model_id(body, settings)
         raw = _raw_body(body)
-        log_id = admin.create_request_log(model_id=model_id, mode="direct", input_data=raw, normalized={})
+        task_id = task_id or "vid_" + hashlib.sha256((fingerprint or uuid.uuid4().hex).encode()).hexdigest()[:32]
         try:
             profile = admin.get_with_secrets("video_models", model_id)
             if not profile or not profile.get("enabled"):
                 raise ValueError(f"视频模型不存在或已停用：{model_id}")
             normalized = normalize_video_request(body, settings, profile)
-            if profile.get("context_ir_enabled"):
-                admin.update_request_log(log_id, mode="context-ir")
-            normalized["request_log_id"] = log_id
-            admin.update_request_log(log_id, normalized_json=_safe_normalized_for_log(normalized), status="submitting")
+            normalized["original_request"] = raw
             if fingerprint:
                 normalized["client_request_fingerprint"] = fingerprint
+            # Move inline media to the task directory before writing the audit
+            # row. The legacy endpoint otherwise duplicated the full Base64
+            # request in SQLite before TaskManager could externalize it.
+            normalized = externalize_inline_media(normalized, settings, task_id)
+            log_id = admin.create_request_log(
+                model_id=model_id,
+                mode="context-ir" if profile.get("context_ir_enabled") else "direct",
+                input_data=safe_json(normalized.get("original_request") or {}),
+                normalized=safe_json(_safe_normalized_for_log(normalized)),
+            )
+            normalized["request_log_id"] = log_id
+            admin.update_request_log(log_id, status="submitting")
             row = await manager.create(normalized, task_id=task_id)
             # The worker owns status after the queue handoff.
         except (ValueError, LLMError) as exc:
-            admin.update_request_log(log_id, status="failed", error_message=str(exc))
+            if "log_id" in locals():
+                admin.update_request_log(log_id, status="failed", error_message=str(exc))
             code = getattr(exc, "code", "VIDEO_REQUEST_INVALID")
             raise HTTPException(status_code=422, detail={"code": code, "message": str(exc)}) from exc
         except Exception as exc:
-            admin.update_request_log(log_id, status="failed", error_message=str(exc))
+            if "log_id" in locals():
+                admin.update_request_log(log_id, status="failed", error_message=str(exc))
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         # Once the task has been accepted, the worker owns it. A browser route change
         # or client disconnect must not cancel the task; cancellation is explicit via
@@ -249,7 +362,10 @@ def create_app(
             raise HTTPException(status_code=404, detail="视频任务不存在")
         if row["status"] != "completed" or not row.get("video_path"):
             raise HTTPException(status_code=409, detail="视频尚未完成")
-        path = Path(row["video_path"]).resolve()
+        path = Path(row["video_path"])
+        if not path.is_absolute():
+            path = settings.data_dir / path
+        path = path.resolve()
         roots = [(settings.data_dir / "videos").resolve(), settings.task_dir(task_id).resolve()]
         if not any(path.is_relative_to(root) for root in roots):
             raise HTTPException(status_code=500, detail="视频输出路径无效")
@@ -324,6 +440,71 @@ def create_app(
         if detail.get("task_id"):
             detail["events"] = request.app.state.manager.store.events(detail["task_id"])
         return detail
+
+    @app.get("/admin/chat/state")
+    async def chat_state(request: Request) -> dict[str, Any]:
+        _check_auth(request, request.app.state.settings)
+        return request.app.state.admin.chat_state(request.app.state.settings)
+
+    @app.post("/admin/chat/sessions/{session_id}/messages/pair")
+    async def append_chat_pair(request: Request, session_id: str) -> dict[str, Any]:
+        _check_auth(request, request.app.state.settings)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="会话消息请求必须是对象")
+        try:
+            message = request.app.state.admin.append_chat_pair(
+                session_id,
+                payload.get("user") or {},
+                payload.get("assistant") or {},
+                request.app.state.settings,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"message": message}
+
+    @app.patch("/admin/chat/sessions/{session_id}/messages/{message_id}")
+    async def update_chat_message(request: Request, session_id: str, message_id: str) -> dict[str, Any]:
+        _check_auth(request, request.app.state.settings)
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("message"), dict):
+            raise HTTPException(status_code=422, detail="会话消息请求必须包含 message 对象")
+        try:
+            message = request.app.state.admin.update_chat_message(
+                session_id,
+                message_id,
+                payload["message"],
+                request.app.state.settings,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if message is None:
+            raise HTTPException(status_code=404, detail="会话消息不存在")
+        return {"message": message}
+
+    @app.patch("/admin/chat/sessions/{session_id}")
+    async def update_chat_session(request: Request, session_id: str) -> dict[str, Any]:
+        _check_auth(request, request.app.state.settings)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="会话更新请求必须是对象")
+        try:
+            session = request.app.state.admin.update_chat_thread(session_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if session is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"thread": session}
+
+    @app.get("/admin/chat/sessions/{session_id}/messages/{message_id}/media/{artifact:path}")
+    async def chat_message_media(request: Request, session_id: str, message_id: str, artifact: str) -> FileResponse:
+        _check_auth(request, request.app.state.settings)
+        path = request.app.state.admin.chat_media_path(
+            session_id, message_id, artifact, request.app.state.settings
+        )
+        if path is None:
+            raise HTTPException(status_code=404, detail="会话素材不存在")
+        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
     @app.get("/admin/tasks/{task_id}/detail")
     async def task_detail(request: Request, task_id: str) -> dict[str, Any]:

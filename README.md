@@ -13,7 +13,7 @@ OtherAPI ->  Toonflow
 
 - Context IR：把自然语言、图片和视频参考整理为工作流需要的结构化输入；
 - 视频生成和图像生成：工作流以 ComfyUI API JSON 形式注册，模型层只暴露稳定的业务参数；
-- 本地或远程 ComfyUI：每个工作流可配置 ComfyUI 地址、Token、输入绑定和输出节点；
+- 本地或远程 ComfyUI：管理台可配置每个实例的地址、Token、Bearer/HTTP Basic 认证、代理和 HTTPS 证书校验，工作流只引用实例并配置输入绑定和输出节点；
 - 持久化任务：任务状态、输入、Context IR 中间结果、最终提示词、实际写入的节点字段、ComfyUI prompt ID 和输出文件都可追踪；
 - 统一 API：图片和视频分别创建，统一通过 `/v1/tasks` 查询、取消、下载和删除；接受任务即持久化，支持幂等重试；
 - 对话 UI：默认进入生成对话，设置页管理 LLM、生成模型、工作流、模型指南和请求日志；
@@ -51,16 +51,64 @@ OtherAPI ->  Toonflow
 
 源码维护目录是 `D:\Projects\ComfyUI2API`。部署文件和运行配置位于 `D:\Services\infrastructure\ComfyUI2API`，其中 `.env` 不进入 Git，服务数据继续使用现有 Docker 外部卷 `media-gateway-data`。
 
-首次部署时，在部署目录复制 `.env.example` 为 `.env`，按实际环境填写 ComfyUI、LLM 和 Token，然后执行：
+首次部署时，在部署目录复制 `.env.example` 为 `.env`，填写认证和服务运行参数；ComfyUI 实例、LLM 供应商、生成模型、工作流和模型指南在管理台配置，然后执行：
 
 ```powershell
 Set-Location D:\Services\infrastructure\ComfyUI2API
 docker compose up -d --build
 ```
 
-Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务运行后管理台仍为 `http://127.0.0.1:19140/`。
+Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务监听 `0.0.0.0:18888`；客户端请使用 `http://127.0.0.1:18888/` 或本机局域网 IP 访问。
 
-管理台：`http://127.0.0.1:19140/`
+管理台：`http://127.0.0.1:18888/`
+
+ComfyUI 实例连接全部保存于管理台数据库，不需要把 ComfyUI 地址或 Token 写入 `.env`。如果网关运行在 Docker Desktop、远程 ComfyUI 位于局域网且容器无法直连，可在实例编辑页填写容器可访问的 HTTP/HTTPS 代理；使用局域网自签名证书时，可按实例关闭 HTTPS 证书校验。健康检查和生成任务使用同一组实例连接参数。
+
+#### Docker 直接访问局域网
+
+Docker Desktop 的普通 bridge 网络不会把 macOS 的物理局域网路由带进 Linux VM。需要网关直接访问局域网服务时，使用仓库中的 host-network 覆盖配置；它只使用 Docker Desktop 自带的 host networking 和一条启动时路由，不启动额外代理服务：
+
+```bash
+# Docker Desktop：先在 Settings > Network 开启 Enable host networking
+cp compose.host-network.yaml /path/to/deployment/ComfyUI2API/
+cd /path/to/deployment/ComfyUI2API
+DOCKER_LAN_ROUTES=192.168.1.0/24 docker compose -f compose.yaml -f compose.host-network.yaml up -d --build
+```
+
+覆盖配置会让网关继续监听 `0.0.0.0:18888`，并在容器启动时经 `host.docker.internal` 安装到局域网的直连路由。局域网不是 `192.168.1.0/24` 时，设置 `DOCKER_LAN_ROUTES`；多个网段用逗号分隔。Linux Docker 主机可复用该覆盖配置，或直接使用 host networking。启用后，实例和 LLM 供应商地址可以直接填写局域网地址，不需要填写代理字段。
+
+### 认证
+
+管理台支持单密码登录，统一 API 支持长期 API Key。认证由开源的
+[pwdlib](https://github.com/frankie567/pwdlib)（Argon2 密码哈希）和
+[itsdangerous](https://github.com/pallets/itsdangerous)（签名浏览器会话）提供，
+不需要创建用户表。生产环境建议只设置 `AUTH_PASSWORD_HASH` 和随机的
+`AUTH_SECRET`：
+
+```bash
+uv run python -c "from pwdlib import PasswordHash; print(PasswordHash.recommended().hash('替换为你的密码'))"
+```
+
+将输出填入部署目录 `.env` 的 `AUTH_PASSWORD_HASH`。`AUTH_PASSWORD` 仍可用于本地快速启动，
+但会以明文出现在进程环境中。设置 `AUTH_PASSWORD` 或 `AUTH_PASSWORD_HASH` 后，浏览器打开管理台
+会先显示登录页，登录状态保存为 `HttpOnly` 会话 Cookie；`/healthz`、`/readyz` 保持可用于探针。
+通过 HTTPS 访问时将 `AUTH_COOKIE_SECURE=true`，让浏览器只在加密连接中发送会话 Cookie。
+
+API 客户端应在 `.env` 中设置长期随机 `AUTH_API_KEY`。已有部署也可以继续使用
+`GATEWAY_TOKEN`，它会作为同一个长期 API Key。需要在管理台登录后查看当前 API Key 时，
+可以用密码调用 `/auth/api-key`（`/auth/token` 仍是兼容别名）：
+
+```bash
+curl -s http://127.0.0.1:18888/auth/api-key \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"你的密码"}'
+curl http://127.0.0.1:18888/v1/models \
+  -H 'Authorization: Bearer 你的长期 API Key'
+# 也支持：-H 'X-API-Key: 你的长期 API Key'
+```
+
+`AUTH_API_TOKEN` 是旧配置名称，仍可读取。API Key 不会过期或由服务自动轮换，轮换时直接替换
+部署环境变量并重启服务。认证未配置时保持现有的开放行为。
 
 - 健康检查：`/healthz`
 - 就绪检查：`/readyz`
@@ -83,6 +131,8 @@ Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务运行后管理台
 - `GET /v1/tasks/{id}/details` 查看输入、素材观察、IR 结果与工作流字段。
 - `GET /v1/tasks/{id}/outputs/{output_id}` 下载结果。
 - `DELETE /v1/tasks/{id}` 隐藏已结束任务，运行中任务需先取消；底层媒体保留以保护已有引用。
+
+任务输入和输出媒体保存在 `DATA_DIR/tasks/<task_id>/`，SQLite 只保存任务目录内的相对路径和媒体元数据，不再把 Base64 内容写入数据库。请求审计日志默认只保留最新 1000 条，可通过 `REQUEST_LOG_MAX_ENTRIES` 调整；删除超限日志不会删除任务或磁盘媒体。
 
 视频工作流支持 1–15 秒整数请求。实际输出帧数由模型工作流对齐，输出的 duration 返回实测时长。旧版视频查询/内容路由仅为历史记录保留，不再使用旧创建或 SSE 接口。
 
@@ -121,7 +171,7 @@ Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务运行后管理台
 
 ## 会话与任务兼容性
 
-聊天历史和素材保存在当前浏览器的 IndexedDB（`media-gateway-chat-v2`）中；旧版 localStorage 历史会迁移并保留备份。这个内部数据库名和 `media-gateway:*` 会话键属于兼容数据，不随品牌改名改变。
+聊天会话和消息保存在网关 SQLite 中，所有设备登录后看到相同的会话；会话里的图片、视频和音频附件写入 `DATA_DIR/tasks/chat_<session>_<message>/`，数据库只保存相对文件引用。浏览器只保存当前打开的会话 ID，旧版 IndexedDB/localStorage 会话按部署要求直接忽略，不做迁移。
 
 每次发送会先保存用户输入、附件、参数和 assistant 回复，再提交生成接口。进入设置、查看详情、切换会话或刷新页面不会自动取消任务；取消只在用户点击对应任务的停止按钮或明确调用取消 API 时发生。重新生成会恢复原始输入、素材和参数，但不会自动提交。
 

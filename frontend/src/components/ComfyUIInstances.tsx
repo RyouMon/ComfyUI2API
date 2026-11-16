@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 export type ComfyUIInstance = {
   id: string; name: string; base_url: string; description: string; enabled: boolean
+  auth_mode?: 'bearer' | 'basic' | 'none'; auth_username?: string; proxy_url?: string; tls_verify?: boolean
   comfyui_token_configured?: boolean; comfyui_token?: string; clear_token?: boolean
   models?: { id: string; name: string }[]
 }
@@ -46,6 +47,8 @@ export function ComfyUIInstances({ items, onRefresh }: { items: ComfyUIInstance[
         method: saved ? 'PATCH' : 'POST', body: JSON.stringify({
           ...(draft.id ? { id: draft.id } : {}), name: draft.name, base_url: draft.base_url,
           description: draft.description, enabled: draft.enabled,
+          auth_mode: draft.auth_mode || 'bearer', auth_username: draft.auth_username || 'comfyui',
+          proxy_url: draft.proxy_url || '', tls_verify: draft.tls_verify !== false,
           comfyui_token: draft.comfyui_token || '', clear_token: !!draft.clear_token,
         }),
       })
@@ -82,7 +85,13 @@ export function ComfyUIInstances({ items, onRefresh }: { items: ComfyUIInstance[
       <CardContent className="min-w-0">{draft && <form className="min-w-0 space-y-5" onSubmit={event => { event.preventDefault(); void save() }}>
         <div className="space-y-2"><Label htmlFor="instance-name">实例名称</Label><Input id="instance-name" required value={draft.name} placeholder="例如：本机 ComfyUI、工作站 4090" onChange={event => update({ name: event.target.value })} /></div>
         <div className="space-y-2"><Label htmlFor="instance-url">服务地址</Label><Input id="instance-url" type="url" required value={draft.base_url} placeholder="http://host.docker.internal:18888" onChange={event => update({ base_url: event.target.value })} /><p className="text-xs leading-relaxed text-muted-foreground">Docker 中访问宿主机时使用 host.docker.internal；远程实例填写可访问的 HTTP / HTTPS 地址。</p></div>
+        <div className="grid min-w-0 gap-4 md:grid-cols-2">
+          <div className="space-y-2"><Label htmlFor="instance-auth-mode">认证方式</Label><select id="instance-auth-mode" className="border-input bg-background ring-offset-background focus:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-offset-2" value={draft.auth_mode || 'bearer'} onChange={event => update({ auth_mode: event.target.value as ComfyUIInstance['auth_mode'] })}><option value="bearer">Bearer Token</option><option value="basic">HTTP Basic（Token 作为密码）</option><option value="none">无认证</option></select></div>
+          {draft.auth_mode === 'basic' && <div className="space-y-2"><Label htmlFor="instance-auth-username">Basic 用户名</Label><Input id="instance-auth-username" value={draft.auth_username || 'comfyui'} placeholder="comfyui" onChange={event => update({ auth_username: event.target.value })} /></div>}
+        </div>
         <div className="space-y-2"><Label htmlFor="instance-token">Token</Label><div className="relative"><Input id="instance-token" className="pr-10" type={showToken ? 'text' : 'password'} autoComplete="new-password" value={draft.comfyui_token || ''} placeholder={draft.comfyui_token_configured ? '已配置，留空保持' : '可选，未启用鉴权时留空'} disabled={draft.clear_token} onChange={event => update({ comfyui_token: event.target.value })} /><Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0" aria-label={showToken ? '隐藏 Token' : '显示 Token'} onClick={() => setShowToken(!showToken)}>{showToken ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</Button></div>{draft.comfyui_token_configured && <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"><Label htmlFor="instance-clear-token" className="text-xs">清除已保存的 Token</Label><Switch id="instance-clear-token" checked={!!draft.clear_token} onCheckedChange={value => update({ clear_token: value })} /></div>}</div>
+        <div className="space-y-2"><Label htmlFor="instance-proxy">网关代理（可选）</Label><Input id="instance-proxy" type="url" value={draft.proxy_url || ''} placeholder="http://host.docker.internal:7890" onChange={event => update({ proxy_url: event.target.value })} /><p className="text-xs leading-relaxed text-muted-foreground">Docker 无法直接访问局域网时，填写网关容器可访问的 HTTP/HTTPS 代理地址。</p></div>
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"><div><Label htmlFor="instance-tls-verify">验证 HTTPS 证书</Label><p className="mt-1 text-xs text-muted-foreground">自签名或局域网 CA 未安装时可关闭。</p></div><Switch id="instance-tls-verify" checked={draft.tls_verify !== false} onCheckedChange={value => update({ tls_verify: value })} /></div>
         <div className="space-y-2"><Label htmlFor="instance-description">说明</Label><Textarea id="instance-description" rows={2} value={draft.description || ''} placeholder="用途或部署位置（可选）" onChange={event => update({ description: event.target.value })} /></div>
         <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"><div><Label htmlFor="instance-enabled">启用实例</Label><p className="mt-1 text-xs text-muted-foreground">停用后不接受新任务，已提交的任务继续执行。</p></div><Switch id="instance-enabled" checked={draft.enabled} onCheckedChange={value => update({ enabled: value })} /></div>
         {saved && <section className="min-w-0 space-y-3 rounded-xl border p-4"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-medium">连接状态</h3><Button type="button" variant="outline" size="sm" disabled={checking !== null || busy} onClick={() => void check(saved.id)}>{checking === saved.id ? <Loader2 className="size-4 animate-spin" /> : <Activity className="size-4" />}健康检查</Button></div>

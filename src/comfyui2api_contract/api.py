@@ -38,7 +38,7 @@ DESCRIPTION = """**设计草案，等待接口对齐；不是已经上线的生�
 文档示例中的 `example-image` 是待配置模型；所有任务与媒体地址都是示意数据。
 """
 
-security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer", description="正式接口使用 ComfyUI2API Token。设计预览不校验 Token，也不会创建或停止任务。")
+security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer", description="正式接口使用 ComfyUI2API 长期 API Key（Authorization: Bearer 或 X-API-Key）。设计预览不校验 API Key，也不会创建或停止任务。")
 
 async def documented_auth(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)]):
     # Metadata for OpenAPI only. No production credentials or services are read.
@@ -49,7 +49,7 @@ def error_response(code, message):
     return {"model": ErrorResponse, "description": message, "content": {"application/json": {"example": {"error": {"code": code, "message": message, "param": None, "retryable": code in {"RATE_LIMITED", "SERVICE_UNAVAILABLE"}, "details": []}, "request_id": "req_example"}}}}
 
 COMMON = {
-    401: error_response("UNAUTHORIZED", "Token 缺失或无效。"),
+    401: error_response("UNAUTHORIZED", "API Key 缺失或无效。"),
     403: error_response("FORBIDDEN", "无权访问该资源。metadata 不提供授权。"),
     422: error_response("VALIDATION_ERROR", "请求结构、字段组合或模型能力不匹配；不静默忽略未知参数。"),
     429: error_response("RATE_LIMITED", "请求频率或任务队列容量超出限制。"),
@@ -124,7 +124,7 @@ async def cancel_task(request: Request, task_id: str, body: CancelRequest | None
 async def get_details(request: Request, task_id: str):
     return preview(request)
 
-BINARY_RESPONSES = {**COMMON, **NOT_FOUND, 200: {"description": "二进制文件；使用同一 Bearer Token。", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}, "headers": {"Content-Type": {"schema": {"type": "string"}}, "Content-Disposition": {"schema": {"type": "string"}}, "Accept-Ranges": {"schema": {"type": "string", "enum": ["bytes"]}}}}, 206: {"description": "Range 分段读取成功。", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}, "headers": {"Content-Range": {"schema": {"type": "string"}}}}, 416: error_response("RANGE_NOT_SATISFIABLE", "Range 超出文件范围。")}
+BINARY_RESPONSES = {**COMMON, **NOT_FOUND, 200: {"description": "二进制文件；使用同一长期 API Key。", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}, "headers": {"Content-Type": {"schema": {"type": "string"}}, "Content-Disposition": {"schema": {"type": "string"}}, "Accept-Ranges": {"schema": {"type": "string", "enum": ["bytes"]}}}}, 206: {"description": "Range 分段读取成功。", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}, "headers": {"Content-Range": {"schema": {"type": "string"}}}}, 416: error_response("RANGE_NOT_SATISFIABLE", "Range 超出文件范围。")}
 
 @app.get("/v1/tasks/{task_id}/inputs/{input_id}", tags=["任务管理"], operation_id="getTaskInput", summary="读取已持久化的原始素材", response_class=Response, dependencies=[Depends(documented_auth)], responses=BINARY_RESPONSES, description="按登记的 input_id 取文件，不接收任意文件路径。用于预览与重新生成复用，必须保留素材和 role 的对应关系。")
 async def get_input(request: Request, task_id: str, input_id: str, range: Annotated[str | None, Header(alias="Range")] = None):

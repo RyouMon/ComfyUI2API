@@ -266,6 +266,13 @@ class TaskStore:
 
     def _row(self, row: sqlite3.Row) -> _JSON:
         result = dict(row)
+        # Keep the legacy in-process field usable by callers while the stored
+        # value remains relative to the data directory. New API responses use
+        # output asset paths and never expose this compatibility column.
+        if result.get("video_path"):
+            video_path = Path(str(result["video_path"]))
+            if not video_path.is_absolute():
+                result["video_path"] = str((self.path.parent / video_path).resolve())
         result["request"] = json.loads(result.pop("request_json"))
         raw_output = result.pop("output_json")
         result["output"] = json.loads(raw_output) if raw_output else None

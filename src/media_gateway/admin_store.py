@@ -32,6 +32,31 @@ def _decode_json(value: Any, default: Any) -> Any:
         return default
 
 
+def _provider_models(value: Any, fallback: Any = "") -> list[dict[str, str]]:
+    """Normalize the provider model directory while retaining old rows."""
+    items = _decode_json(value, value if isinstance(value, list) else [])
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, str):
+                model = item.strip()
+                name = model
+            elif isinstance(item, dict):
+                model = str(item.get("model") or item.get("id") or "").strip()
+                name = str(item.get("name") or model).strip() or model
+            else:
+                continue
+            if model and model not in seen:
+                result.append({"model": model, "name": name})
+                seen.add(model)
+    if not result:
+        model = str(fallback or "").strip()
+        if model:
+            result.append({"model": model, "name": model})
+    return result
+
+
 def _read_api_graph(path: Any) -> dict[str, Any] | None:
     raw_path = str(path or '').strip()
     if not raw_path:
@@ -274,16 +299,37 @@ def _default_workflow(settings: Settings) -> dict[str, Any]:
 class AdminStore:
     """Small SQLite-backed control plane for providers, profiles, prompts and audit logs."""
 
-    def __init__(self, path: Path):
+    # Request details are useful for troubleshooting, but retaining an
+    # unbounded audit table turns every generation into permanent database
+    # growth. Keep the newest entries; task/output files remain available from
+    # their task directories independently of this index.
+    DEFAULT_REQUEST_LOG_MAX_ENTRIES = 1000
+
+    def __init__(self, path: Path, request_log_max_entries: int = DEFAULT_REQUEST_LOG_MAX_ENTRIES):
         self.path = path
         self._connection: sqlite3.Connection | None = None
         self._lock = threading.RLock()
+        self.request_log_max_entries = max(1, int(request_log_max_entries))
 
     @property
     def connection(self) -> sqlite3.Connection:
         if self._connection is None:
             raise RuntimeError("AdminStore 尚未打开")
         return self._connection
+
+    @staticmethod
+    def _prune_request_logs(connection: sqlite3.Connection, maximum: int) -> None:
+        connection.execute(
+            """
+            DELETE FROM request_logs
+            WHERE rowid IN (
+                SELECT rowid FROM request_logs
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT -1 OFFSET ?
+            )
+            """,
+            (max(1, int(maximum)),),
+        )
 
     def open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -296,7 +342,10 @@ class AdminStore:
             CREATE TABLE IF NOT EXISTS comfyui_instances (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
                 comfyui_token TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
-                description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                description TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'bearer',
+                auth_username TEXT NOT NULL DEFAULT 'comfyui', proxy_url TEXT NOT NULL DEFAULT '',
+                tls_verify INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS model_guides (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -366,6 +415,27 @@ class AdminStore:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at DESC);
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '新会话',
+                status TEXT NOT NULL DEFAULT 'regular',
+                message_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated_at ON chat_sessions(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                session_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                message_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, id),
+                FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at, id);
             """
         )
         columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(video_models)").fetchall()}
@@ -396,6 +466,16 @@ class AdminStore:
                     "UPDATE video_models SET workflows_json = ? WHERE id = ?",
                     (_json(_normalise_workflows(None, legacy=legacy)), legacy["id"]),
                 )
+        instance_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(comfyui_instances)").fetchall()}
+        for name, definition in (
+            ("auth_mode", "TEXT NOT NULL DEFAULT 'bearer'"),
+            ("auth_username", "TEXT NOT NULL DEFAULT 'comfyui'"),
+            ("proxy_url", "TEXT NOT NULL DEFAULT ''"),
+            ("tls_verify", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if name not in instance_columns:
+                connection.execute(f"ALTER TABLE comfyui_instances ADD COLUMN {name} {definition}")
+        self._prune_request_logs(connection, self.request_log_max_entries)
         connection.commit()
         self._connection = connection
 
@@ -632,6 +712,8 @@ class AdminStore:
             return None
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
+        if table == "llm_providers":
+            result["models"] = _provider_models((result["config_json"] or {}).get("models"), result.get("model"))
         if table == "video_models":
             from .model_variants import provider_ids
             result["ir_provider_ids"] = provider_ids(result)
@@ -685,15 +767,18 @@ class AdminStore:
                 "INSERT INTO request_logs (id,model_id,mode,input_json,normalized_json,ir_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
                 (log_id, model_id, mode, _json(input_data), _json(normalized), _json(ir) if ir is not None else None, now, now),
             )
+            self._prune_request_logs(self.connection, self.request_log_max_entries)
             self.connection.commit()
         return log_id
 
     def update_request_log(self, log_id: str, **fields: Any) -> None:
-        allowed = {"task_id", "mode", "normalized_json", "ir_json", "output_json", "status", "error_message"}
+        allowed = {"task_id", "mode", "input_json", "normalized_json", "ir_json", "output_json", "status", "error_message"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"不允许更新日志字段：{sorted(unknown)}")
         fields = dict(fields)
+        if "input_json" in fields and not isinstance(fields["input_json"], str):
+            fields["input_json"] = _json(fields["input_json"])
         if "normalized_json" in fields and not isinstance(fields["normalized_json"], str):
             fields["normalized_json"] = _json(fields["normalized_json"])
         if "ir_json" in fields and fields["ir_json"] is not None and not isinstance(fields["ir_json"], str):
@@ -807,6 +892,215 @@ class AdminStore:
             }
         return result
 
+    @staticmethod
+    def _chat_thread(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+            "messageIds": _decode_json(row["message_ids_json"], []),
+            "deleted": bool(row["deleted"]),
+        }
+
+    @staticmethod
+    def _chat_message(row: sqlite3.Row) -> dict[str, Any]:
+        value = _decode_json(row["message_json"], {})
+        if not isinstance(value, dict):
+            value = {}
+        value.setdefault("id", row["id"])
+        value.setdefault("threadId", row["session_id"])
+        value.setdefault("role", row["role"])
+        value.setdefault("createdAt", row["created_at"])
+        return value
+
+    def chat_state(self, settings: Settings) -> dict[str, list[dict[str, Any]]]:
+        """Return all active sessions and their messages for the single operator."""
+        from .chat import public_chat_message
+
+        with self._lock:
+            session_rows = self.connection.execute(
+                "SELECT * FROM chat_sessions WHERE deleted = 0 ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            message_rows = self.connection.execute(
+                "SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+        threads = [self._chat_thread(row) for row in session_rows]
+        active = {thread["id"] for thread in threads}
+        grouped: dict[str, list[dict[str, Any]]] = {thread_id: [] for thread_id in active}
+        for row in message_rows:
+            if row["session_id"] in grouped:
+                grouped[row["session_id"]].append(
+                    public_chat_message(self._chat_message(row), str(row["session_id"]))
+                )
+        messages = [message for thread in threads for message in grouped[thread["id"]]]
+        return {"threads": threads, "messages": messages}
+
+    def _chat_public_message(self, session_id: str, message_id: str, settings: Settings) -> dict[str, Any] | None:
+        from .chat import public_chat_message
+
+        row = self.connection.execute(
+            "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?",
+            (session_id, message_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return public_chat_message(self._chat_message(row), session_id)
+
+    def append_chat_pair(
+        self,
+        session_id: str,
+        user: dict[str, Any],
+        assistant: dict[str, Any],
+        settings: Settings,
+    ) -> dict[str, Any]:
+        """Atomically append a user/assistant pair, safe for concurrent devices."""
+        from .chat import externalize_chat_message, public_chat_message
+
+        session_id = str(session_id).strip()
+        if not session_id:
+            raise ValueError("会话 ID 不能为空")
+        if not isinstance(user, dict) or not isinstance(assistant, dict):
+            raise ValueError("会话消息必须是对象")
+        user = externalize_chat_message(user, settings, session_id)
+        assistant = externalize_chat_message(assistant, settings, session_id)
+        if str(user.get("threadId") or session_id) != session_id or str(assistant.get("threadId") or session_id) != session_id:
+            raise ValueError("消息所属会话不一致")
+        user["threadId"] = assistant["threadId"] = session_id
+        user_id, assistant_id = str(user.get("id") or ""), str(assistant.get("id") or "")
+        if not user_id or not assistant_id or user_id == assistant_id:
+            raise ValueError("会话消息 ID 无效")
+        now = utc_now()
+        title = " ".join(
+            str(part.get("text") or "").strip()
+            for part in user.get("content", [])
+            if isinstance(part, dict) and part.get("type") == "text"
+        ).strip()[:60] or "素材生成"
+        with self._lock, self.connection:
+            session = self.connection.execute(
+                "SELECT * FROM chat_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if session is not None and session["deleted"]:
+                raise ValueError("会话已删除")
+            if session is None:
+                message_ids = []
+                self.connection.execute(
+                    "INSERT INTO chat_sessions (id,title,status,message_ids_json,created_at,updated_at,deleted) VALUES (?,?,?,?,?,?,0)",
+                    (session_id, title, "regular", "[]", now, now),
+                )
+            else:
+                message_ids = _decode_json(session["message_ids_json"], [])
+                if not isinstance(message_ids, list):
+                    message_ids = []
+            existing_ids = set(str(value) for value in message_ids)
+            if user_id in existing_ids or assistant_id in existing_ids:
+                current = self._chat_public_message(session_id, assistant_id, settings)
+                if current is None:
+                    current = self._chat_public_message(session_id, user_id, settings)
+                return current or assistant
+            for message in (user, assistant):
+                message_id = str(message["id"])
+                self.connection.execute(
+                    "INSERT INTO chat_messages (session_id,id,role,created_at,updated_at,message_json) VALUES (?,?,?,?,?,?)",
+                    (
+                        session_id,
+                        message_id,
+                        str(message.get("role") or "assistant"),
+                        str(message.get("createdAt") or now),
+                        now,
+                        _json(message),
+                    ),
+                )
+                message_ids.append(message_id)
+            self.connection.execute(
+                "UPDATE chat_sessions SET title = CASE WHEN title = '新会话' THEN ? ELSE title END, message_ids_json = ?, updated_at = ? WHERE id = ?",
+                (title, _json(message_ids), now, session_id),
+            )
+        return public_chat_message(assistant, session_id)
+
+    def update_chat_message(
+        self,
+        session_id: str,
+        message_id: str,
+        message: dict[str, Any],
+        settings: Settings,
+    ) -> dict[str, Any] | None:
+        from .chat import externalize_chat_message, public_chat_message, restore_chat_media_references
+
+        if not isinstance(message, dict):
+            raise ValueError("会话消息必须是对象")
+        with self._lock:
+            current_row = self.connection.execute(
+                "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?",
+                (session_id, message_id),
+            ).fetchone()
+        if current_row is None:
+            return None
+        current = self._chat_message(current_row)
+        message = restore_chat_media_references(message, current, session_id)
+        message = externalize_chat_message(message, settings, session_id)
+        message["threadId"] = session_id
+        message["id"] = message_id
+        now = utc_now()
+        with self._lock, self.connection:
+            session = self.connection.execute(
+                "SELECT deleted FROM chat_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if session is None or session["deleted"]:
+                return None
+            cursor = self.connection.execute(
+                "UPDATE chat_messages SET role = ?, updated_at = ?, message_json = ? WHERE session_id = ? AND id = ?",
+                (str(message.get("role") or "assistant"), now, _json(message), session_id, message_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+            self.connection.execute(
+                "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id)
+            )
+        return public_chat_message(message, session_id)
+
+    def update_chat_thread(self, session_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"title", "status", "deleted"}
+        unknown = set(patch) - allowed
+        if unknown:
+            raise ValueError(f"不允许更新会话字段：{sorted(unknown)}")
+        values = {key: patch[key] for key in allowed if key in patch}
+        if "title" in values:
+            values["title"] = str(values["title"]).strip()[:120] or "新会话"
+        if "status" in values and values["status"] not in {"regular", "archived"}:
+            raise ValueError("会话状态无效")
+        if "deleted" in values:
+            values["deleted"] = int(bool(values["deleted"]))
+        if not values:
+            values["updated_at"] = utc_now()
+        else:
+            values["updated_at"] = utc_now()
+        assignments = ", ".join(f"{key} = ?" for key in values)
+        with self._lock, self.connection:
+            cursor = self.connection.execute(
+                f"UPDATE chat_sessions SET {assignments} WHERE id = ?",
+                [*values.values(), session_id],
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = self.connection.execute(
+                "SELECT * FROM chat_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return self._chat_thread(row) if row else None
+
+    def chat_media_path(self, session_id: str, message_id: str, artifact: str, settings: Settings) -> Path | None:
+        from .chat import chat_media_path
+
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?",
+                (session_id, message_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return chat_media_path(self._chat_message(row), settings, session_id, message_id, artifact)
+
     def counts(self) -> dict[str, int]:
         with self._lock:
             return {
@@ -820,10 +1114,10 @@ class AdminStore:
 
     def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
         allowed_tables = {
-            "comfyui_instances": {"name", "base_url", "comfyui_token", "description", "enabled"},
+            "comfyui_instances": {"name", "base_url", "comfyui_token", "description", "enabled", "auth_mode", "auth_username", "proxy_url", "tls_verify"},
             "model_guides": {"name", "description", "system_prompt", "skills_json", "enabled"},
-            "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "enabled", "config_json"},
-            "video_models": {"comfyui_instance_id", "name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "ir_provider_ids_json", "system_prompt_id", "enabled", "config_json"},
+            "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "models", "enabled", "config_json"},
+            "video_models": {"comfyui_instance_id", "name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "ir_provider_ids_json", "ir_use_all", "system_prompt_id", "enabled", "config_json"},
             "prompt_skills": {"slug", "name", "description", "content", "enabled"},
             "system_prompts": {"name", "content", "enabled"},
         }
@@ -836,7 +1130,7 @@ class AdminStore:
             existing_raw = dict(existing_row) if existing_row else {}
             data = {key_name: value for key_name, value in payload.items() if key_name in allowed_tables[table]}
             if table == "comfyui_instances":
-                from .instances import canonical_url
+                from .instances import canonical_proxy_url, canonical_url
                 data["name"] = str(payload.get("name", existing_raw.get("name", ""))).strip()
                 if not data["name"]:
                     raise ValueError("请填写实例名称")
@@ -846,18 +1140,56 @@ class AdminStore:
                 if any(c in data["comfyui_token"] for c in ("\n", "\r")):
                     raise ValueError("Token 不能包含换行")
                 data["enabled"] = int(bool(payload.get("enabled", existing_raw.get("enabled", True))))
+                auth_mode = str(payload.get("auth_mode", existing_raw.get("auth_mode", "bearer")) or "bearer").strip().lower()
+                if auth_mode not in {"bearer", "basic", "none"}:
+                    raise ValueError("认证方式必须是 Bearer、HTTP Basic 或无认证")
+                data["auth_mode"] = auth_mode
+                username = str(payload.get("auth_username", existing_raw.get("auth_username", "comfyui")) or "comfyui").strip()
+                if any(c in username for c in ("\n", "\r")):
+                    raise ValueError("Basic 用户名不能包含换行")
+                if auth_mode == "basic" and not username:
+                    raise ValueError("HTTP Basic 认证必须填写用户名")
+                data["auth_username"] = username or "comfyui"
+                data["proxy_url"] = canonical_proxy_url(payload.get("proxy_url", existing_raw.get("proxy_url", "")))
+                data["tls_verify"] = int(bool(payload.get("tls_verify", existing_raw.get("tls_verify", True))))
+            if table == "llm_providers":
+                from .instances import canonical_proxy_url
+
+                provider_config = _decode_json(
+                    data.get("config_json", existing_raw.get("config_json", "{}")), {}
+                )
+                if not isinstance(provider_config, dict):
+                    raise ValueError("LLM 提供商高级配置必须是 JSON 对象")
+                if "proxy_url" in provider_config:
+                    provider_config["proxy_url"] = canonical_proxy_url(provider_config.get("proxy_url", ""))
+                if "tls_verify" in provider_config and not isinstance(provider_config["tls_verify"], bool):
+                    raise ValueError("LLM TLS 校验开关必须是 true 或 false")
+                model_value = payload.get("models", provider_config.get("models"))
+                models = _provider_models(model_value, payload.get("model", existing_raw.get("model", "")))
+                if not models:
+                    raise ValueError("LLM 提供商至少需要配置一个模型")
+                provider_config["models"] = models
+                data["model"] = models[0]["model"]
+                data["config_json"] = provider_config
+                data.pop("models", None)
             if table == "video_models":
                 from .model_variants import provider_ids
                 if ":ir:" in key:
                     raise ValueError("模型 ID 不能包含保留的 :ir: 标识")
                 ids = payload.get("ir_provider_ids")
-                if ids is None:
+                use_all_llms = bool(payload.get("ir_use_all"))
+                if use_all_llms:
+                    ids = []
+                elif ids is None:
                     ids = ([payload["ir_provider_id"]] if payload.get("ir_provider_id") else []) if "ir_provider_id" in payload else provider_ids(existing_raw)
+                elif ids == [] and "context_ir_enabled" not in payload:
+                    raise ValueError("请至少选择一个 LLM，或使用全部已配置 LLM")
                 if not isinstance(ids, list) or any(not isinstance(pid, str) or not pid.strip() for pid in ids):
                     raise ValueError("用于 IR 的 LLM 必须是供应商 ID 数组")
                 ids = list(dict.fromkeys(ids))
                 data["ir_provider_ids_json"] = _json(ids)
                 data["ir_provider_id"] = ids[0] if ids else None
+                data.pop("ir_use_all", None)
                 validate_generation_config(_decode_json(payload.get("config_json", existing_raw.get("config_json")), {}))
                 existing_workflows = _decode_json(existing_raw.get("workflows_json"), None)
                 if not isinstance(existing_workflows, list) or not existing_workflows:
@@ -879,16 +1211,15 @@ class AdminStore:
                                 first[{"workflow_path": "path"}.get(field, field)] = payload[field]
                 workflows = _normalise_workflows(workflow_value, legacy=legacy, existing=existing_workflows)
                 config = _decode_json(payload.get("config_json", existing_raw.get("config_json")), {})
-                context_ir_enabled = bool(payload.get("context_ir_enabled", existing_raw.get("context_ir_enabled", False)))
+                context_ir_enabled = bool(payload.get("context_ir_enabled", existing_raw.get("context_ir_enabled", True)))
                 guide_id = config.get("guide_id")
                 guide = self.get("model_guides", str(guide_id)) if guide_id else None
                 if guide_id and not guide:
                     raise ValueError("模型指南不存在")
                 if context_ir_enabled and (not guide or not guide.get("enabled")):
                     raise ValueError("启用 Context IR 必须选择已启用的模型指南")
-                if context_ir_enabled:
-                    if not ids or any(not (self.get("llm_providers", pid) or {}).get("enabled") for pid in ids):
-                        raise ValueError("启用 Context IR 必须至少选择一个已启用的 LLM")
+                if context_ir_enabled and any(not (self.get("llm_providers", pid) or {}).get("enabled") for pid in ids):
+                    raise ValueError("用于 Context IR 的 LLM 必须全部存在且已启用")
                 schema = config.get("parameters_schema")
                 if schema:
                     from jsonschema import Draft202012Validator
@@ -955,6 +1286,8 @@ class AdminStore:
             return None
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
+        if "model" in result:
+            result["models"] = _provider_models((result["config_json"] or {}).get("models"), result.get("model"))
         if "skills_json" in result:
             from .skill_packages import materialize
             result["skills_json"] = [materialize(s) for s in _decode_json(result["skills_json"], [])]
@@ -966,7 +1299,7 @@ class AdminStore:
             result["workflows_json"] = _public_workflows(workflows)
             result["workflows"] = result["workflows_json"]
             result["capabilities"] = model_capabilities(result)
-        for key in ("enabled", "context_ir_enabled"):
+        for key in ("enabled", "context_ir_enabled", "tls_verify"):
             if key in result:
                 result[key] = bool(result[key])
         if "api_key" in result:

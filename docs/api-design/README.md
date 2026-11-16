@@ -34,7 +34,7 @@ Set-Location D:\Projects\ComfyUI2API
 | 辅助：模型目录 | GET | /v1/models |
 | 辅助：模型目录 | GET | /v1/models/{model_id} |
 
-两类创建首次返回 202 + Task；幂等重放返回 200 + 原任务当前快照。Location 指向统一查询 URL，Retry-After 提供轮询间隔。所有正式接口使用 Bearer Token，所有响应带 X-Request-ID。preview-only 的 501 是预览站保护，不代表最终生产实现。
+两类创建首次返回 202 + Task；幂等重放返回 200 + 原任务当前快照。Location 指向统一查询 URL，Retry-After 提供轮询间隔。所有正式接口使用长期 API Key（可放在 `Authorization: Bearer` 或 `X-API-Key`），所有响应带 X-Request-ID。preview-only 的 501 是预览站保护，不代表最终生产实现。
 
 ## 选用与不采用
 
@@ -54,7 +54,7 @@ Set-Location D:\Projects\ComfyUI2API
 - 视频：content（恰好一个非空 text）、可选 mode、duration、generate_audio、sampling_profile、ref_image_size。mode 可从 role 推导；显式值冲突则 422。
 - 图片：prompt、negative_prompt、images、mask、n、output_format。mask/negative_prompt/n/format 等都必须由模型明确支持；草案列出字段不表示现有后端已实现。
 - 视频首帧和尾帧各最多一张，不与 reference_* 混用；全能参考至少有一张图片或一个视频；数量、尺寸、格式、时长按模型能力校验。
-- 素材支持 HTTP(S) 和带 MIME 的 data URI；裸 Base64 先由客户端适配。允许服务器可达的本地 HTTP 地址，不接受客户端 file:// 和磁盘路径。引用本网关的 inputs/outputs URL 时走内部授权读取，不把网关 Token 发到外部 URL；下载外部媒体也不继承客户端鉴权头。
+- 素材支持 HTTP(S) 和带 MIME 的 data URI；裸 Base64 先由客户端适配。允许服务器可达的本地 HTTP 地址，不接受客户端 file:// 和磁盘路径。引用本网关的 inputs/outputs URL 时走内部授权读取，不把网关 API Key 发到外部 URL；下载外部媒体也不继承客户端鉴权头。
 - 数量/大小/类型/采样方案等约束按模型与服务配置，不把一家供应商限制硬编码为整个网关上限。
 - 标准 JSON 字段禁止额外 key；`parameters` 仅按该模型公开 JSON Schema 2020-12 放行，不能作为绕过标准字段校验的通道。声明为 disabled 的特性也不能放入 parameters 偷渡。
 - `workflow_id` 明确给定后不得由 IR 改选；IR 关闭只允许一个工作流，IR 开启可配置多个。公开 API 不返回工作流节点 JSON 和 ComfyUI/LLM 凭据。

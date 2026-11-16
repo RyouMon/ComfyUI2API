@@ -104,6 +104,25 @@ def test_health_reports_queue_auth_and_protocol_without_leaking(service):
     assert client.get('/admin/comfyui-instances/missing/health').status_code == 404
 
 
+def test_health_supports_basic_auth_proxy_and_untrusted_tls(service):
+    client, _, app = service
+    item = create(client, auth_mode='basic', auth_username='comfyui', proxy_url='http://host.docker.internal:7890', tls_verify=False)
+    raw = app.state.admin.get_with_secrets('comfyui_instances', item['id'])
+    seen = []
+
+    def backend(request):
+        seen.append(request)
+        if request.url.path == '/system_stats':
+            return httpx.Response(200, json={'system': {'comfyui_version': 'basic-v1'}, 'devices': []})
+        return httpx.Response(200, json={'queue_running': [], 'queue_pending': []})
+
+    result = asyncio.run(check_health(app.state.settings, httpx.MockTransport(backend), raw))
+    assert result['ok'] and result['version'] == 'basic-v1'
+    assert seen and all(request.headers.get('authorization', '').startswith('Basic ') for request in seen)
+    assert raw['auth_mode'] == 'basic' and raw['auth_username'] == 'comfyui'
+    assert raw['proxy_url'] == 'http://host.docker.internal:7890' and not raw['tls_verify']
+
+
 def test_accepted_jobs_pin_connection_and_disabled_instance_blocks_new_jobs(service, monkeypatch):
     client, backend, app = service
     create(client)

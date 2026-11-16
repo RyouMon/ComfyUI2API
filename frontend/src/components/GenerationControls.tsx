@@ -5,6 +5,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import type { GenerationModel, Mode } from '@/lib/api'
 import type { ChatConfig } from '@/lib/chat-store'
 import { cn } from '@/lib/utils'
+import { Switch } from '@/components/ui/switch'
 import './generation-controls.css'
 
 type Props = { models: GenerationModel[]; config: ChatConfig; setConfig: (patch: Partial<ChatConfig>) => void }
@@ -171,6 +172,7 @@ export function GenerationControls({ models, config, setConfig }: Props) {
         <PopoverPrimitive.Portal><PopoverPrimitive.Content align="end" side="top" sideOffset={8} collisionPadding={12} className={cn(panelClass, 'space-y-4 p-4')} aria-label="更多参数">
           <p className="text-sm font-medium">更多参数</p>
           {isImage && caps.negative_prompt && <label className="flex flex-col gap-2 text-xs text-muted-foreground">反向提示词<textarea aria-label="反向提示词" className="min-h-20 w-full resize-y rounded-xl border bg-background p-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30" placeholder="描述不希望出现的内容…" value={config.negativePrompt || ''} onChange={event => setConfig({ negativePrompt: event.target.value })} /></label>}
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3"><div><p className="text-sm font-medium">Context IR</p><p className="mt-1 text-xs leading-5 text-muted-foreground">默认使用管理台配置的 LLM；关闭后直接提交原始提示词。</p></div><Switch aria-label="启用 Context IR" checked={config.contextIR !== false} onCheckedChange={contextIR => setConfig({ contextIR, apiModelId: undefined })} /></div>
           {!isImage && <p className="text-xs leading-5 text-muted-foreground">{audioDescription}</p>}
           <PopoverPrimitive.Close asChild><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"><Settings2 className="size-4" />打开模型设置</button></PopoverPrimitive.Close>
         </PopoverPrimitive.Content></PopoverPrimitive.Portal>

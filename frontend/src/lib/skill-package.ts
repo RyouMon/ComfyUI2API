@@ -1,5 +1,6 @@
 import { parse } from 'yaml'
 import { unzipSync, zipSync } from 'fflate'
+import { createId } from './ids.ts'
 
 export type SkillFile = { path: string; content: string; encoding?: 'utf-8' | 'base64'; include_in_context?: boolean; modes?: string[] }
 export type Skill = { id: string; name: string; format: 'agent-skills/v1'; content?: string; files: SkillFile[]; enabled: boolean; modes: string[]; source?: any; provenance?: string }
@@ -24,7 +25,7 @@ export function safeSkillPath(path: string) {
   return path
 }
 export function newSkill(): Skill {
-  const id = crypto.randomUUID()
+  const id = createId()
   const content = `---\nname: custom-skill\ndescription: 说明此技能的用途，以及应该何时使用它。\n---\n\n# 提示词编写\n\n在这里编写步骤、约束与输出要求。\n\n需要详细资料时，可添加 references/ 下的文件。\n`
   return { id, name: '新技能', format: 'agent-skills/v1', content, files: [{ path: 'SKILL.md', content, include_in_context: true, modes: [] }], enabled: true, modes: [] }
 }
@@ -74,7 +75,7 @@ export async function importSkill(input: File[]): Promise<Skill> {
   if (root.encoding === 'base64') throw new Error('SKILL.md 须为 UTF-8 文本')
   const meta = skillMetadata(root.content)
   if (prefix && prefix.split('/').filter(Boolean).at(-1) !== meta.name) throw new Error(`技能文件夹名称须与 SKILL.md name 一致：${meta.name}`)
-  return { id: crypto.randomUUID(), name: settings.name || meta.name, format: 'agent-skills/v1', files, content: root.content, enabled: true, modes: settings.modes || [], source: settings.source, provenance: settings.provenance }
+  return { id: createId(), name: settings.name || meta.name, format: 'agent-skills/v1', files, content: root.content, enabled: true, modes: settings.modes || [], source: settings.source, provenance: settings.provenance }
 }
 export function exportSkill(skill: Skill) {
   const name = skillMetadata(skill.files.find(f => f.path === 'SKILL.md')?.content || '').name

@@ -63,6 +63,7 @@ VideoContentItem = Annotated[TextContent | ImageContent | VideoContent | AudioCo
 
 class GenerationRequest(ContractModel):
     model: ModelId = Field(description="ComfyUI2API 已启用的模型 ID，来自 GET /v1/models。模型决定 Context IR 开关、使用的 LLM、技能和可用工作流。")
+    context_ir: bool | None = Field(default=None, description="是否执行 Context IR；省略时默认使用管理台已配置的 LLM，传 false 可直接把提示词交给工作流。")
     ratio: Ratio | None = Field(default=None, description="比例；可选值与默认值来自模型 capabilities.ratios。与明确 width/height 互斥。")
     resolution: str | None = Field(default=None, description="模型声明的分辨率/面积档位；图片和视频分别使用各自模型的选项。custom 表示显式宽高。省略则取模型默认值，不静默降级。")
     width: Annotated[int, Field(strict=True, gt=0)] | None = Field(default=None, description="自定义像素宽。必须和 height 一起提供，并设置 resolution=custom、省略 ratio。范围和对齐步长由模型声明。")

@@ -72,7 +72,12 @@ def source_value(source: dict) -> dict:
 def apply_workflow(request: dict, selected: dict) -> None:
     request.update(comfyui_instance_id=selected.get("comfyui_instance_id"), comfyui_instance_name=selected.get("comfyui_instance_name"), workflow_id=selected["id"], workflow_template_path=selected["path"],
                    workflow_api_json=selected.get("api_json", ""), workflow_input_bindings=selected.get("input_bindings", []),
-                   comfyui_url=selected["comfyui_url"], comfyui_token=selected["comfyui_token"], output_node_id=selected["output_node_id"])
+                   comfyui_url=selected["comfyui_url"], comfyui_token=selected["comfyui_token"],
+                   comfyui_auth_mode=selected.get("comfyui_auth_mode", "bearer"),
+                   comfyui_auth_username=selected.get("comfyui_auth_username", "comfyui"),
+                   comfyui_proxy_url=selected.get("comfyui_proxy_url", ""),
+                   comfyui_tls_verify=bool(selected.get("comfyui_tls_verify", True)),
+                   output_node_id=selected["output_node_id"])
 
 
 def build_image_graph(request: dict, uploaded_media: dict, task_id: str, index: int = 0) -> tuple[dict, dict]:

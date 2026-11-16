@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import mimetypes
+import ssl
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -37,24 +41,47 @@ class ComfyUIClient:
         transport: httpx.AsyncBaseTransport | None = None,
         base_url: str | None = None,
         bearer_token: str | None = None,
+        auth_mode: str = "bearer",
+        auth_username: str = "comfyui",
+        proxy_url: str | None = None,
+        tls_verify: bool = True,
         client_id: str = "comfyui2api",
     ):
         self.settings = settings
         self.base_url = (base_url or settings.comfyui_base_url).rstrip("/")
         self.bearer_token = bearer_token if bearer_token is not None else settings.comfyui_bearer_token
+        self.auth_mode = (auth_mode or "bearer").strip().lower()
+        self.auth_username = (auth_username or "comfyui").strip()
+        self.proxy_url = (proxy_url or "").strip() or None
+        self.tls_verify = bool(tls_verify)
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._client_id = client_id
+        # ComfyUI routes websocket events by the client_id supplied to
+        # /prompt. Keep a unique id for each submitted prompt so concurrent
+        # tasks cannot replace one another's websocket session.
+        self._prompt_client_ids: dict[str, str] = {}
 
     async def start(self) -> None:
         if self._client is None:
             timeout = httpx.Timeout(self.settings.comfyui_timeout_seconds)
-            self._client = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=timeout,
-                headers=self._headers(),
-                transport=self._transport,
-            )
+            options: dict[str, Any] = {
+                "base_url": self.base_url,
+                "timeout": timeout,
+                "headers": self._headers(),
+                "auth": self._auth(),
+                "verify": self.tls_verify,
+                # LAN connections must not unexpectedly inherit a process-wide
+                # HTTP(S)_PROXY. An explicitly configured per-instance proxy is
+                # still passed below.
+                "trust_env": False,
+                "transport": self._transport,
+            }
+            # A custom transport (MockTransport in tests) owns connection routing;
+            # httpx otherwise tries to route it through the proxy separately.
+            if self._transport is None:
+                options["proxy"] = self.proxy_url
+            self._client = httpx.AsyncClient(**options)
 
     async def close(self) -> None:
         if self._client is not None:
@@ -63,9 +90,14 @@ class ComfyUIClient:
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
-        if self.bearer_token:
+        if self.auth_mode == "bearer" and self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
         return headers
+
+    def _auth(self) -> httpx.AuthTypes | None:
+        if self.auth_mode == "basic" and self.bearer_token:
+            return (self.auth_username or "comfyui", self.bearer_token)
+        return None
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -145,17 +177,36 @@ class ComfyUIClient:
         }
 
     async def submit(self, graph: dict[str, Any], prompt_id: str) -> str:
-        payload = {"prompt": graph, "prompt_id": prompt_id, "client_id": self._client_id}
-        response = await self._request("POST", "/prompt", json=payload)
+        client_id = f"{self._client_id}-{uuid.uuid4().hex}"
+        self._prompt_client_ids[prompt_id] = client_id
+        payload = {"prompt": graph, "prompt_id": prompt_id, "client_id": client_id}
+        try:
+            response = await self._request("POST", "/prompt", json=payload)
+        except ComfyUIError as exc:
+            # A timeout can mean that ComfyUI accepted the request. Keep the
+            # id for wait_for_video() so it can still attach to the matching
+            # websocket while the caller resumes by prompt_id.
+            if exc.code not in {"COMFYUI_TIMEOUT", "COMFYUI_UNAVAILABLE"}:
+                self._prompt_client_ids.pop(prompt_id, None)
+            raise
+        except Exception:
+            self._prompt_client_ids.pop(prompt_id, None)
+            raise
         try:
             result = response.json()
         except ValueError as exc:
+            self._prompt_client_ids.pop(prompt_id, None)
             raise ComfyUIError("ComfyUI 提交响应不是有效 JSON", "COMFYUI_PROTOCOL") from exc
         if not isinstance(result, dict) or not isinstance(result.get("prompt_id"), str):
+            self._prompt_client_ids.pop(prompt_id, None)
             node_errors = result.get("node_errors") if isinstance(result, dict) else None
             detail = f"：{node_errors}" if node_errors else ""
             raise ComfyUIError(f"ComfyUI 拒绝工作流{detail}"[:4000], "COMFYUI_VALIDATION")
-        return result["prompt_id"]
+        actual_prompt_id = result["prompt_id"]
+        if actual_prompt_id != prompt_id:
+            self._prompt_client_ids.pop(prompt_id, None)
+        self._prompt_client_ids[actual_prompt_id] = client_id
+        return actual_prompt_id
 
     async def cancel_job(self, prompt_id: str) -> bool:
         """Cancel one ComfyUI job without falling back to a global interrupt."""
@@ -188,43 +239,138 @@ class ComfyUIClient:
         should_stop: Callable[[], bool] | None = None,
         media_type: str = "video",
     ) -> list[ComfyOutput]:
+        progress_task = asyncio.create_task(
+            self._watch_progress(
+                prompt_id,
+                progress_callback,
+                client_id=self._prompt_client_ids.get(prompt_id, self._client_id),
+            )
+        ) if progress_callback is not None else None
         deadline = asyncio.get_running_loop().time() + self.settings.task_timeout_seconds
-        while True:
-            if should_stop is not None and should_stop():
-                return []
-            if asyncio.get_running_loop().time() >= deadline:
-                raise ComfyUIError("等待 ComfyUI 视频结果超时", "COMFYUI_TIMEOUT")
-            record = await self.history(prompt_id)
-            status = record.get("status") if isinstance(record.get("status"), dict) else {}
-            status_name = str(status.get("status_str") or "").lower()
-            if status_name in {"error", "failed", "failure"}:
-                messages = status.get("messages")
-                detail = str(messages)[-1500:] if messages else "ComfyUI 未提供失败原因"
-                raise ComfyUIError(f"ComfyUI 工作流执行失败：{detail}", "COMFYUI_JOB_FAILED")
-            outputs = record.get("outputs")
-            files = self._collect_video_files(outputs, output_node_id, media_type)
-            if files and (bool(status.get("completed")) or status_name in {"success", "completed", "done", ""}):
-                downloaded: list[ComfyOutput] = []
-                for item in files:
-                    data, mime_type = await self._download(item)
-                    downloaded.append(
-                        ComfyOutput(
-                            filename=item["filename"],
-                            subfolder=item.get("subfolder", ""),
-                            output_type=item.get("type", "output"),
-                            mime_type=mime_type,
-                            data=data,
-                        )
-                    )
-                if downloaded:
-                    if progress_callback is not None:
-                        await progress_callback(95)
-                    return downloaded
-            if status_name in {"success", "completed", "done"} and status.get("completed") and not files:
-                raise ComfyUIError("ComfyUI 已完成，但指定输出节点没有返回产物", "COMFYUI_NO_OUTPUT")
+        try:
             if progress_callback is not None:
-                await progress_callback(25)
-            await asyncio.sleep(self.settings.poll_seconds)
+                # A task has started once the upstream prompt is accepted;
+                # actual percentages arrive from websocket progress events.
+                await progress_callback(1)
+            while True:
+                if should_stop is not None and should_stop():
+                    return []
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise ComfyUIError("等待 ComfyUI 视频结果超时", "COMFYUI_TIMEOUT")
+                record = await self.history(prompt_id)
+                status = record.get("status") if isinstance(record.get("status"), dict) else {}
+                status_name = str(status.get("status_str") or "").lower()
+                if status_name in {"error", "failed", "failure"}:
+                    messages = status.get("messages")
+                    detail = str(messages)[-1500:] if messages else "ComfyUI 未提供失败原因"
+                    raise ComfyUIError(f"ComfyUI 工作流执行失败：{detail}", "COMFYUI_JOB_FAILED")
+                outputs = record.get("outputs")
+                files = self._collect_video_files(outputs, output_node_id, media_type)
+                if files and (bool(status.get("completed")) or status_name in {"success", "completed", "done", ""}):
+                    downloaded: list[ComfyOutput] = []
+                    for item in files:
+                        data, mime_type = await self._download(item)
+                        downloaded.append(
+                            ComfyOutput(
+                                filename=item["filename"],
+                                subfolder=item.get("subfolder", ""),
+                                output_type=item.get("type", "output"),
+                                mime_type=mime_type,
+                                data=data,
+                            )
+                        )
+                    if downloaded:
+                        if progress_callback is not None:
+                            await progress_callback(99)
+                        return downloaded
+                if status_name in {"success", "completed", "done"} and status.get("completed") and not files:
+                    raise ComfyUIError("ComfyUI 已完成，但指定输出节点没有返回产物", "COMFYUI_NO_OUTPUT")
+                await asyncio.sleep(self.settings.poll_seconds)
+        finally:
+            self._prompt_client_ids.pop(prompt_id, None)
+            if progress_task is not None:
+                progress_task.cancel()
+                await asyncio.gather(progress_task, return_exceptions=True)
+
+    def _websocket_url(self, client_id: str) -> str:
+        parsed = urlsplit(self.base_url)
+        scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+        path = parsed.path.rstrip("/") + "/ws"
+        query = urlencode({"clientId": client_id})
+        return urlunsplit((scheme, parsed.netloc, path or "/ws", query, ""))
+
+    def _websocket_headers(self) -> dict[str, str]:
+        if not self.bearer_token:
+            return {}
+        if self.auth_mode == "basic":
+            value = base64.b64encode(f"{self.auth_username}:{self.bearer_token}".encode()).decode("ascii")
+            return {"Authorization": f"Basic {value}"}
+        if self.auth_mode == "bearer":
+            return {"Authorization": f"Bearer {self.bearer_token}"}
+        return {}
+
+    def _websocket_ssl(self) -> ssl.SSLContext | None:
+        if not self.base_url.lower().startswith("https://"):
+            return None
+        context = ssl.create_default_context()
+        if not self.tls_verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        return context
+
+    async def _watch_progress(self, prompt_id: str, callback: Any, *, client_id: str) -> None:
+        """Forward ComfyUI websocket progress events to the task store.
+
+        The websocket is deliberately best-effort. ComfyUI versions and
+        authentication plugins differ in websocket support; history polling
+        remains the authoritative completion/error path when this connection
+        cannot be established or is interrupted.
+        """
+        if callback is None:
+            return
+        try:
+            import websockets
+
+            kwargs: dict[str, Any] = {
+                "additional_headers": self._websocket_headers() or None,
+                "open_timeout": min(10.0, max(1.0, float(self.settings.comfyui_timeout_seconds))),
+                # httpx disables ambient proxy variables for LAN instances;
+                # mirror that behavior for the websocket client.
+                "proxy": self.proxy_url,
+            }
+            ssl_context = self._websocket_ssl()
+            if ssl_context is not None:
+                kwargs["ssl"] = ssl_context
+            async with websockets.connect(self._websocket_url(client_id), **kwargs) as socket:
+                async for raw in socket:
+                    if isinstance(raw, bytes):
+                        continue
+                    try:
+                        message = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(message, dict):
+                        continue
+                    data = message.get("data")
+                    if not isinstance(data, dict) or str(data.get("prompt_id") or "") != prompt_id:
+                        continue
+                    if message.get("type") != "progress":
+                        continue
+                    try:
+                        current = float(data.get("value"))
+                        maximum = float(data.get("max"))
+                    except (TypeError, ValueError):
+                        continue
+                    if maximum <= 0:
+                        continue
+                    value = max(0, min(99, round(current / maximum * 100)))
+                    await callback(value)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Never turn a websocket-only problem into a failed generation;
+            # wait_for_video() continues its history polling loop.
+            return
 
     async def _download(self, item: dict[str, str]) -> tuple[bytes, str]:
         params = {

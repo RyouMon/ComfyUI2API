@@ -8,6 +8,19 @@ from media_gateway.llm import OpenAICompatibleClient, LLMError
 def anyio_backend():
     return 'asyncio'
 
+
+def test_provider_proxy_options_are_read_from_control_plane_config():
+    options = OpenAICompatibleClient._client_options({
+        "config_json": {"proxy_url": "http://host.docker.internal:7890", "tls_verify": False},
+    })
+    assert options == {"proxy": "http://host.docker.internal:7890", "verify": False}
+
+
+def test_provider_proxy_rejects_embedded_credentials():
+    with pytest.raises(LLMError) as error:
+        OpenAICompatibleClient._client_options({"config_json": {"proxy_url": "http://user:pass@proxy:7890"}})
+    assert error.value.code == "LLM_CONFIG_INVALID"
+
 @pytest.mark.anyio
 async def test_deepseek_caption_uses_final_output_mode_and_keeps_only_usage(monkeypatch):
     seen = []

@@ -14,17 +14,54 @@ def provider_ids(profile):
     return [profile["ir_provider_id"]] if profile.get("ir_provider_id") else []
 
 
-def variant_id(model_id, provider_id):
-    full = f"{model_id}:ir:{provider_id}"
+def provider_models(provider):
+    """Return the configured API model directory for one provider."""
+    values = provider.get("models")
+    if not values:
+        config = provider.get("config_json") if isinstance(provider.get("config_json"), dict) else {}
+        values = config.get("models") if isinstance(config, dict) else None
+    result = []
+    seen = set()
+    for item in values or []:
+        if isinstance(item, str):
+            model, name = item.strip(), item.strip()
+        elif isinstance(item, dict):
+            model = str(item.get("model") or item.get("id") or "").strip()
+            name = str(item.get("name") or model).strip() or model
+        else:
+            continue
+        if model and model not in seen:
+            result.append({"model": model, "name": name})
+            seen.add(model)
+    if not result and str(provider.get("model") or "").strip():
+        model = str(provider["model"]).strip()
+        result.append({"model": model, "name": model})
+    return result
+
+
+def variant_id(model_id, provider_id, provider_model=None):
+    full = f"{model_id}:ir:{provider_id}" + (f":{provider_model}" if provider_model else "")
     return full if len(full) <= 120 else full[:107] + "-" + hashlib.sha256(full.encode()).hexdigest()[:12]
 
 
 def llm_options(profile, providers):
-    if not profile.get("context_ir_enabled"):
-        return []
-    return [{"id": pid, "name": providers[pid]["name"], "model": providers[pid]["model"],
-             "api_model_id": variant_id(profile["id"], pid)}
-            for pid in provider_ids(profile) if pid in providers and providers[pid].get("enabled")]
+    options = []
+    selected_ids = provider_ids(profile)
+    if not selected_ids:
+        selected_ids = [pid for pid, provider in providers.items() if provider.get("enabled")]
+    for pid in selected_ids:
+        provider = providers.get(pid)
+        if not provider or not provider.get("enabled"):
+            continue
+        for index, item in enumerate(provider_models(provider)):
+            options.append({
+                "id": pid if index == 0 else f"{pid}:{item['model']}",
+                "provider_id": pid,
+                "name": provider["name"] + (f" · {item['name']}" if len(provider_models(provider)) > 1 else ""),
+                "model": item["model"],
+                "api_model_id": variant_id(profile["id"], pid, None if index == 0 else item["model"]),
+            })
+    return options
 
 
 def variants(admin):
@@ -45,18 +82,17 @@ def resolve_model(admin, requested_id):
     if profile and profile.get("enabled"):
         if not profile.get("context_ir_enabled"):
             return profile, None
-        ids = provider_ids(profile)
-        pid = ids[0] if ids else None
-        provider = admin.get("llm_providers", pid) if pid else None
-        if not provider or not provider.get("enabled"):
-            return None, None
-        return {**profile, "ir_provider_id": pid}, {"id": pid, "name": provider["name"], "model": provider["model"], "api_model_id": variant_id(profile["id"], pid)}
+        providers = {p["id"]: p for p in admin.list_llm_providers() if p.get("enabled")}
+        option = next(iter(llm_options(profile, providers)), None)
+        if not option:
+            return profile, None
+        return {**profile, "ir_provider_id": option.get("provider_id", option["id"]), "ir_model": option["model"]}, option
     for profile, option in variants(admin):
         if option and option["api_model_id"] == requested_id:
             full = admin.get_with_secrets("video_models", profile["id"])
-            return {**full, "ir_provider_id": option["id"]}, option
+            return {**full, "ir_provider_id": option.get("provider_id", option["id"]), "ir_model": option.get("model")}, option
     return None, None
 
 
 def ir_snapshot(profile):
-    return copy.deepcopy({k: profile.get(k) for k in ("id", "name", "comfyui_instance_id", "comfyui_url", "comfyui_token", "config_json", "context_ir_enabled", "ir_provider_id", "system_prompt_id", "workflows_json")})
+    return copy.deepcopy({k: profile.get(k) for k in ("id", "name", "comfyui_instance_id", "comfyui_url", "comfyui_token", "config_json", "context_ir_enabled", "ir_provider_id", "ir_model", "system_prompt_id", "workflows_json")})
