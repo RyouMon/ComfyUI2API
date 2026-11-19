@@ -8,6 +8,7 @@ import { ModelEditor } from '@/components/ModelEditor'
 import { GuideEditor } from '@/components/GuideEditor'
 import { RequestLogs } from '@/components/RequestLogs'
 import type { Capabilities } from '@/lib/api'
+import { normalizeProviderModels, providerModelsForSave } from '@/lib/provider-models'
 import {
   Activity,
   Bot,
@@ -41,6 +42,7 @@ import {
   Save,
   ScrollText,
   Server,
+  ShieldCheck,
   Trash2,
   Wrench,
 } from 'lucide-react'
@@ -199,7 +201,15 @@ function SecretField({ label, value, onChange, visible, setVisible, placeholder 
   return <div className="min-w-0 space-y-2"><Label>{label}</Label><div className="relative min-w-0"><Input className="pr-10" type={visible ? 'text' : 'password'} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密钥' : '显示密钥'} title={visible ? '隐藏密钥' : '显示密钥'}>{visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</button></div></div>
 }
 
-const managementPageIds = ['overview', 'models', 'instances', 'providers', 'guides', 'logs', 'developer'] as const
+function generateApiKey(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+const managementPageIds = ['overview', 'models', 'instances', 'providers', 'guides', 'logs', 'security', 'developer'] as const
 
 type RouteState = { page: 'chat' | typeof managementPageIds[number]; taskId: string }
 
@@ -267,6 +277,14 @@ function App() {
     try { await fetch('/auth/logout', { method: 'POST', headers: { Accept: 'application/json' } }) } finally { setData(null); setAuthState('required') }
   }
 
+  const handlePasswordChanged = () => {
+    setData(null)
+    setAuthState('required')
+    setActive('overview')
+    setMobileNavOpen(false)
+    location.hash = 'overview'
+  }
+
   const refresh = async () => {
     setBusy(true)
     try {
@@ -315,6 +333,7 @@ function App() {
     { id: 'providers', label: 'LLM 提供商', icon: Bot },
     { id: 'guides', label: '模型指南', icon: Wrench },
     { id: 'logs', label: '请求与日志', icon: Activity },
+    { id: 'security', label: '安全设置', icon: ShieldCheck },
     { id: 'developer', label: '开发者', icon: Code2 },
   ]
   if (authState === 'checking') return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw className="text-primary size-6 animate-spin" /></div>
@@ -377,6 +396,7 @@ function App() {
             {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
             {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
             {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}
+            {active === 'security' && <SecurityPanel onPasswordChanged={handlePasswordChanged} />}
             {active === 'developer' && <DeveloperPanel setNotice={setNotice} />}
           </div>
         </main>
@@ -392,22 +412,146 @@ function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Rout
     { label: '模型指南', value: data.modelGuides.filter((item) => item.enabled !== false).length, hint: '提示词与编排技能', page: 'guides' },
     { label: '请求记录', value: data.counts.requests || 0, hint: '可查看完整链路', page: 'logs' },
   ]
-  return <div className="space-y-6"><Card><CardHeader><CardTitle>设置概览</CardTitle><CardDescription>生成从对话入口开始，设置页用于管理模型、工作流、模型指南和请求记录。</CardDescription></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <button key={card.page} type="button" onClick={() => onNavigate(card.page)} className="rounded-xl border bg-muted/20 p-4 text-left transition hover:border-primary/50 hover:bg-muted/40"><p className="text-sm font-medium">{card.label}</p><p className="mt-2 text-2xl font-semibold">{card.value}</p><p className="mt-1 text-xs text-muted-foreground">{card.hint}</p></button>)}</div></CardContent></Card><div className="grid gap-4 lg:grid-cols-2"><Card><CardHeader><CardTitle>常用设置</CardTitle><CardDescription>配置完成后返回对话入口开始生成。</CardDescription></CardHeader><CardContent className="flex flex-wrap gap-2"><Button onClick={() => onNavigate('models')}><FileJson className="size-4" />生成模型</Button><Button variant="outline" onClick={() => onNavigate('providers')}><Bot className="size-4" />LLM 提供商</Button><Button variant="outline" onClick={() => onNavigate('guides')}><Wrench className="size-4" />模型指南</Button></CardContent></Card><Card><CardHeader><CardTitle>运行状态</CardTitle><CardDescription>统一 API 和 ComfyUI 任务状态由后端记录。</CardDescription></CardHeader><CardContent className="space-y-2 text-sm"><p className="flex items-center gap-2"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</p><p className="text-xs text-muted-foreground">版本 {data.version} · {data.counts.requests || 0} 条请求记录</p></CardContent></Card></div></div>
+  return <div className="space-y-6"><Card><CardHeader><CardTitle>设置概览</CardTitle><CardDescription>生成从对话入口开始，设置页用于管理模型、工作流、模型指南和请求记录。</CardDescription></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <button key={card.page} type="button" onClick={() => onNavigate(card.page)} className="rounded-xl border bg-muted/20 p-4 text-left transition hover:border-primary/50 hover:bg-muted/40"><p className="text-sm font-medium">{card.label}</p><p className="mt-2 text-2xl font-semibold">{card.value}</p><p className="mt-1 text-xs text-muted-foreground">{card.hint}</p></button>)}</div></CardContent></Card><div className="grid gap-4 lg:grid-cols-2"><Card><CardHeader><CardTitle>常用设置</CardTitle><CardDescription>配置完成后返回对话入口开始生成。</CardDescription></CardHeader><CardContent className="flex flex-wrap gap-2"><Button onClick={() => onNavigate('models')}><FileJson className="size-4" />生成模型</Button><Button variant="outline" onClick={() => onNavigate('providers')}><Bot className="size-4" />LLM 提供商</Button><Button variant="outline" onClick={() => onNavigate('guides')}><Wrench className="size-4" />模型指南</Button><Button variant="outline" onClick={() => onNavigate('security')}><ShieldCheck className="size-4" />安全设置</Button></CardContent></Card><Card><CardHeader><CardTitle>运行状态</CardTitle><CardDescription>统一 API 和 ComfyUI 任务状态由后端记录。</CardDescription></CardHeader><CardContent className="space-y-2 text-sm"><p className="flex items-center gap-2"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</p><p className="text-xs text-muted-foreground">版本 {data.version} · {data.counts.requests || 0} 条请求记录</p></CardContent></Card></div></div>
+}
+
+function SecurityPanel({ onPasswordChanged }: { onPasswordChanged: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showCurrent, setShowCurrent] = useState(false)
+  const [showNew, setShowNew] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [apiKey, setApiKey] = useState('')
+  const [apiKeyCurrentPassword, setApiKeyCurrentPassword] = useState('')
+  const [showApiKey, setShowApiKey] = useState(false)
+  const [showApiKeyCurrent, setShowApiKeyCurrent] = useState(false)
+  const [apiKeyLoading, setApiKeyLoading] = useState(true)
+  const [apiKeyBusy, setApiKeyBusy] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void api('/auth/api-key/settings').then((payload) => {
+      if (active) setApiKey(typeof payload?.api_key === 'string' ? payload.api_key : '')
+    }).catch((error) => {
+      if (active) toast.error('读取 API Key 失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    }).finally(() => {
+      if (active) setApiKeyLoading(false)
+    })
+    return () => { active = false }
+  }, [])
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!newPassword) {
+      toast.error('修改密码失败', { description: '新密码不能为空' })
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error('修改密码失败', { description: '两次输入的新密码不一致' })
+      return
+    }
+    setBusy(true)
+    try {
+      await api('/auth/password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword, confirm_password: confirmPassword }),
+      })
+      toast.success('密码已修改', { description: '请使用新密码重新登录' })
+      onPasswordChanged()
+    } catch (error) {
+      toast.error('修改密码失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveApiKey = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!apiKey) {
+      toast.error('保存 API Key 失败', { description: 'API Key 不能为空' })
+      return
+    }
+    if (/\s/.test(apiKey)) {
+      toast.error('保存 API Key 失败', { description: 'API Key 不能包含空白字符' })
+      return
+    }
+    setApiKeyBusy(true)
+    try {
+      const response = await api('/auth/api-key/settings', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: apiKeyCurrentPassword, api_key: apiKey }),
+      })
+      if (typeof response?.api_key === 'string') setApiKey(response.api_key)
+      setApiKeyCurrentPassword('')
+      toast.success('API Key 已保存', { description: '旧 Key 已立即失效' })
+    } catch (error) {
+      toast.error('保存 API Key 失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setApiKeyBusy(false)
+    }
+  }
+
+  const passwordField = (id: string, label: string, value: string, onChange: (value: string) => void, visible: boolean, setVisible: (value: boolean) => void, autoComplete: string) => (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="relative">
+        <Input id={id} className="pr-10" type={visible ? 'text' : 'password'} value={value} autoComplete={autoComplete} disabled={busy} onChange={(event) => onChange(event.target.value)} />
+        <button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密码' : '显示密码'} title={visible ? '隐藏密码' : '显示密码'}>
+          {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        </button>
+      </div>
+    </div>
+  )
+
+  return <div className="grid max-w-3xl gap-4"><Card><CardHeader><div className="flex items-center gap-3"><div className="bg-primary/10 text-primary flex size-10 items-center justify-center rounded-xl"><ShieldCheck className="size-5" /></div><div><CardTitle>登录密码</CardTitle><CardDescription className="mt-1">修改管理台登录密码，密码会加密后保存在服务数据目录。</CardDescription></div></div></CardHeader><CardContent><form className="space-y-5" onSubmit={submit}><div className="space-y-4">{passwordField('current-password', '当前密码', currentPassword, setCurrentPassword, showCurrent, setShowCurrent, 'current-password')}<p className="text-muted-foreground -mt-2 text-xs">首次启用密码时可以留空当前密码。</p>{passwordField('new-password', '新密码', newPassword, setNewPassword, showNew, setShowNew, 'new-password')}{passwordField('confirm-password', '确认新密码', confirmPassword, setConfirmPassword, showConfirm, setShowConfirm, 'new-password')}</div><div className="bg-muted/40 rounded-xl p-4 text-sm"><p className="font-medium">修改后需要重新登录</p><p className="text-muted-foreground mt-1 text-xs">当前浏览器会话会立即失效，长期 API Key 不会改变。</p></div><div className="flex justify-end border-t pt-5"><Button type="submit" disabled={busy || !newPassword || !confirmPassword}>{busy ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}{busy ? '正在保存…' : '保存新密码'}</Button></div></form></CardContent></Card><Card><CardHeader><div className="flex items-center gap-3"><div className="bg-primary/10 text-primary flex size-10 items-center justify-center rounded-xl"><KeyRound className="size-5" /></div><div><CardTitle>长期 API Key</CardTitle><CardDescription className="mt-1">用于调用统一 API。保存后旧 Key 立即失效，新 Key 会随服务数据持久化。</CardDescription></div></div></CardHeader><CardContent><form className="space-y-5" onSubmit={saveApiKey}><SecretField label="API Key" value={apiKey} onChange={setApiKey} visible={showApiKey} setVisible={setShowApiKey} placeholder="输入长期 API Key" /><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={apiKeyLoading || apiKeyBusy} onClick={() => setApiKey(generateApiKey())}><RefreshCw className="size-4" />生成随机 Key</Button></div><SecretField label="当前密码" value={apiKeyCurrentPassword} onChange={setApiKeyCurrentPassword} visible={showApiKeyCurrent} setVisible={setShowApiKeyCurrent} placeholder="输入管理台当前密码" /><p className="text-muted-foreground -mt-2 text-xs">已设置管理台密码时需要填写，首次未设置密码时可以留空。</p><div className="bg-muted/40 rounded-xl p-4 text-sm"><p className="font-medium">调用方式</p><code className="mt-2 block break-all text-xs">Authorization: Bearer &lt;API Key&gt;</code><code className="text-muted-foreground mt-1 block break-all text-xs">X-API-Key: &lt;API Key&gt;</code></div><div className="flex justify-end border-t pt-5"><Button type="submit" disabled={apiKeyLoading || apiKeyBusy || !apiKey}>{apiKeyBusy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}{apiKeyBusy ? '正在保存…' : '保存 API Key'}</Button></div></form></CardContent></Card></div>
 }
 
 function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstrap; value: any | null; setValue: (value: any | null) => void; save: SaveFunction; remove: RemoveFunction }) {
   const current = value
   const [visible, setVisible] = useState(false)
+  const [testing, setTesting] = useState(false)
   const update = (patch: any) => setValue(current ? { ...current, ...patch } : current)
   const providerConfig = current?.config_json && typeof current.config_json === 'object' && !Array.isArray(current.config_json) ? current.config_json : {}
   const updateProviderConfig = (patch: Record<string, unknown>) => update({ config_json: { ...providerConfig, ...patch } })
-  const providerModels = Array.isArray(current?.models) ? current.models : current ? [{ model: current.model || '', name: current.model || '' }] : []
+  const providerModels = normalizeProviderModels(Array.isArray(current?.models) ? current.models : current ? [{ model: current.model || '', name: current.model || '' }] : [])
   const updateModels = (next: Array<{ model: string; name: string }>) => {
-    const models = next.map(item => ({ model: String(item.model || '').trim(), name: String(item.name || item.model || '').trim() })).filter(item => item.model)
-    update({ models, model: models[0]?.model || '', config_json: { ...providerConfig, models } })
+    const models = normalizeProviderModels(next)
+    const firstModel = models.find(item => item.model.trim())?.model.trim() || ''
+    update({ models, model: firstModel, config_json: { ...providerConfig, models } })
   }
-  const saveProvider = () => { if (!current) return; const payload = { ...current, models: providerModels }; if (!payload.api_key && payload.api_key_configured) delete payload.api_key; void save('/admin/llm-providers', current.id ? 'PATCH' : 'POST', payload, current.id || undefined) }
-  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[300px_1fr]"><Card className="h-fit"><CardHeader><div className="flex items-center justify-between"><div><CardTitle>LLM 提供商</CardTitle><CardDescription className="mt-1">OpenAI 兼容接口与模型目录</CardDescription></div><Button size="icon" variant="outline" onClick={() => { setVisible(false); setValue({ id: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button></div></CardHeader><CardContent className="space-y-2">{data.llmProviders.map((item) => <button key={item.id} onClick={() => { setVisible(false); setValue(item) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left', current?.id === item.id && 'bg-muted')}><div className="min-w-0"><p className="break-words text-sm font-medium">{item.name}</p><p className="text-muted-foreground mt-1 break-all text-xs">{(item.models || [{ model: item.model }]).map((model: any) => model.model).join('、')}</p></div></button>)}</CardContent></Card><Card><CardHeader><CardTitle>{current?.id ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型；API Key 仅保存于网关，不会返回给页面。留空保存会保留已有密钥。</CardDescription></CardHeader><CardContent>{!current ? <EmptyState title="选择一个提供商" text="左侧选择现有提供商，或点击加号创建配置。" /> : <div className="space-y-5"><div className="grid min-w-0 gap-4 md:grid-cols-2"><TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} /><TextField label="名称" value={current.name || ''} onChange={(name) => update({ name })} /><TextField label="接口地址" value={current.base_url || ''} onChange={(base_url) => update({ base_url })} /><TextField label="Chat 路径" value={current.chat_path || ''} onChange={(chat_path) => update({ chat_path })} /><SecretField label="API Key（留空保留原值）" value={current.api_key || ''} onChange={(api_key) => update({ api_key })} visible={visible} setVisible={setVisible} placeholder={current.api_key_configured ? '已配置，输入新值可替换' : '请输入 API Key'} /><div className="min-w-0 space-y-2"><Label>网关代理（可选）</Label><Input type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div></div><div className="space-y-3 rounded-xl border p-4"><div className="flex items-center justify-between gap-3"><div><p className="font-medium">模型目录</p><p className="text-muted-foreground mt-1 text-xs">每行对应一个 API model；第一个为默认模型，聊天中可选择其他条目。</p></div><Button type="button" size="sm" variant="outline" onClick={() => updateModels([...providerModels, { model: '', name: '' }])}><Plus className="size-4" />添加模型</Button></div>{providerModels.map((item: any, index: number) => <div key={index} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"><Input aria-label={'模型 ID ' + (index + 1)} placeholder="模型 ID" value={item.model || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, model: event.target.value } : model))} /><Input aria-label={'模型显示名称 ' + (index + 1)} placeholder="显示名称" value={item.name || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, name: event.target.value } : model))} /><Button type="button" aria-label={'删除模型 ' + (index + 1)} variant="ghost" size="icon" disabled={providerModels.length <= 1} onClick={() => updateModels(providerModels.filter((_: any, i: number) => i !== index))}><Trash2 className="size-4" /></Button></div>)}</div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">验证 HTTPS 证书</p><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">启用</p><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div><div className="flex justify-end gap-2 border-t pt-5"><Button variant="destructive" onClick={() => current.id && void remove('/admin/llm-providers', current.id)}><Trash2 className="size-4" />删除</Button><Button onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div></div>}</CardContent></Card></div>
+  const saveProvider = () => {
+    if (!current) return
+    const models = providerModelsForSave(providerModels)
+    if (!models.length) {
+      toast.error('请至少填写一个模型 ID')
+      return
+    }
+    const payload = { ...current, models, model: models[0].model, config_json: { ...providerConfig, models } }
+    if (!payload.api_key && payload.api_key_configured) delete payload.api_key
+    void save('/admin/llm-providers', current.id ? 'PATCH' : 'POST', payload, current.id || undefined)
+  }
+  const testProvider = async () => {
+    if (!current || testing) return
+    const models = providerModelsForSave(providerModels)
+    if (!models.length) {
+      toast.error('请至少填写一个模型 ID')
+      return
+    }
+    setTesting(true)
+    const notification = toast.loading('正在测试连接…')
+    try {
+      const result = await api('/admin/llm-providers/test', {
+        method: 'POST',
+        body: JSON.stringify({ ...current, models, model: models[0].model, config_json: { ...providerConfig, models } }),
+      })
+      toast.success('连接成功', { id: notification, description: `${result.model} · ${result.latency_ms} ms` })
+    } catch (error) {
+      toast.error('连接失败', { id: notification, description: error instanceof Error ? error.message : '请检查接口地址、模型和 API Key' })
+    } finally { setTesting(false) }
+  }
+  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[300px_1fr]"><Card className="h-fit"><CardHeader><div className="flex items-center justify-between"><div><CardTitle>LLM 提供商</CardTitle><CardDescription className="mt-1">OpenAI 兼容接口与模型目录</CardDescription></div><Button size="icon" variant="outline" onClick={() => { setVisible(false); setValue({ id: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button></div></CardHeader><CardContent className="space-y-2">{data.llmProviders.map((item) => <button key={item.id} onClick={() => { setVisible(false); setValue(item) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left', current?.id === item.id && 'bg-muted')}><div className="min-w-0"><p className="break-words text-sm font-medium">{item.name}</p><p className="text-muted-foreground mt-1 break-all text-xs">{(item.models || [{ model: item.model }]).map((model: any) => model.model).join('、')}</p></div></button>)}</CardContent></Card><Card><CardHeader><CardTitle>{current?.id ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型；API Key 仅保存于网关，不会返回给页面。留空保存会保留已有密钥。</CardDescription></CardHeader><CardContent>{!current ? <EmptyState title="选择一个提供商" text="左侧选择现有提供商，或点击加号创建配置。" /> : <div className="space-y-5"><div className="grid min-w-0 gap-4 md:grid-cols-2"><TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} /><TextField label="名称" value={current.name || ''} onChange={(name) => update({ name })} /><TextField label="接口地址" value={current.base_url || ''} onChange={(base_url) => update({ base_url })} /><TextField label="Chat 路径" value={current.chat_path || ''} onChange={(chat_path) => update({ chat_path })} /><SecretField label="API Key（留空保留原值）" value={current.api_key || ''} onChange={(api_key) => update({ api_key })} visible={visible} setVisible={setVisible} placeholder={current.api_key_configured ? '已配置，输入新值可替换' : '请输入 API Key'} /><div className="min-w-0 space-y-2"><Label>网关代理（可选）</Label><Input type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div></div><div className="space-y-3 rounded-xl border p-4"><div className="flex items-center justify-between gap-3"><div><p className="font-medium">模型目录</p><p className="text-muted-foreground mt-1 text-xs">每行对应一个 API model；第一个为默认模型，聊天中可选择其他条目。</p></div><Button type="button" size="sm" variant="outline" onClick={() => updateModels([...providerModels, { model: '', name: '' }])}><Plus className="size-4" />添加模型</Button></div>{providerModels.map((item: any, index: number) => <div key={index} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"><Input aria-label={'模型 ID ' + (index + 1)} placeholder="模型 ID" value={item.model || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, model: event.target.value } : model))} /><Input aria-label={'模型显示名称 ' + (index + 1)} placeholder="显示名称" value={item.name || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, name: event.target.value } : model))} /><Button type="button" aria-label={'删除模型 ' + (index + 1)} variant="ghost" size="icon" disabled={providerModels.length <= 1} onClick={() => updateModels(providerModels.filter((_: any, i: number) => i !== index))}><Trash2 className="size-4" /></Button></div>)}</div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">验证 HTTPS 证书</p><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">启用</p><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div><div className="flex justify-end gap-2 border-t pt-5"><Button variant="destructive" disabled={testing} onClick={() => current.id && void remove('/admin/llm-providers', current.id)}><Trash2 className="size-4" />删除</Button><Button variant="outline" disabled={testing} onClick={() => void testProvider()}><Activity className={cn('size-4', testing && 'animate-pulse')} />{testing ? '测试中…' : '测试连接'}</Button><Button disabled={testing} onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div></div>}</CardContent></Card></div>
 }
 
 function DeveloperPanel({ setNotice }: { setNotice: (notice: Notice | null) => void }) {

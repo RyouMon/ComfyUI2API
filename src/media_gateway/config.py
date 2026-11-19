@@ -80,9 +80,9 @@ class Settings:
     media_video_interval_seconds: float = 2.0
     media_max_duration_seconds: float = 300.0
 
-    # Browser authentication is deliberately single-user: the password is
-    # supplied through deployment secrets, while API clients use a stable
-    # API key from AUTH_API_KEY (or the legacy GATEWAY_TOKEN).
+    # Browser authentication is deliberately single-user: the password starts
+    # from deployment secrets and can be updated from the settings page, while
+    # API clients use a stable API key from AUTH_API_KEY (or GATEWAY_TOKEN).
     auth_password: str = ""
     auth_password_hash: str = ""
     auth_secret: str = ""

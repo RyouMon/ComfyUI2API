@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,7 +20,7 @@ from .official_skills import SKILL_ID, read_official
 from .audit import enrich_detail, safe_json
 from .comfy import ComfyUIClient, ComfyUIError
 from .config import Settings
-from .context_ir import LLMError
+from .llm import LLMError, OpenAICompatibleClient
 from .models import VideoRequest, normalize_video_request, workflow_summaries
 from .storage import TaskStore
 from .tasks import TaskManager, task_payload
@@ -185,6 +186,128 @@ def create_app(
         auth.set_session_cookie(response)
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.post("/auth/password", include_in_schema=False)
+    async def auth_change_password(request: Request) -> JSONResponse:
+        """Change the browser password and invalidate existing sessions."""
+        auth: AuthService = request.app.state.auth
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "PASSWORD_PAYLOAD_INVALID", "message": "密码请求格式无效"},
+            ) from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "PASSWORD_PAYLOAD_INVALID", "message": "密码请求必须是对象"},
+            )
+
+        current_password = str(payload.get("current_password") or "")
+        new_password = str(payload.get("new_password") or "")
+        confirm_password = str(payload.get("confirm_password") or "")
+        if not new_password:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "PASSWORD_EMPTY", "message": "新密码不能为空"},
+            )
+        if new_password != confirm_password:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "PASSWORD_MISMATCH", "message": "两次输入的新密码不一致"},
+            )
+        if auth.required and not auth.verify_login_password(current_password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "INVALID_PASSWORD", "message": "当前密码错误"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        try:
+            auth.change_password(new_password)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "PASSWORD_SAVE_FAILED", "message": "密码保存失败，请检查数据目录权限"},
+            ) from exc
+
+        response = JSONResponse(
+            {"changed": True, "requires_login": True},
+            headers={"Cache-Control": "no-store"},
+        )
+        auth.clear_session_cookie(response)
+        return response
+
+    @app.get("/auth/api-key/settings", include_in_schema=False)
+    async def auth_api_key_settings(request: Request) -> JSONResponse:
+        """Return the active API key for the authenticated security page."""
+        auth: AuthService = request.app.state.auth
+        auth.require(request)
+        return JSONResponse(
+            {
+                "api_key": auth.api_key or "",
+                "configured": bool(auth.api_key),
+                "managed": auth.api_key_managed,
+                "key_type": "long_lived" if auth.api_key else "not_configured",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/auth/api-key/settings", include_in_schema=False)
+    async def auth_change_api_key(request: Request) -> JSONResponse:
+        """Save a new long-lived API key after password verification."""
+        auth: AuthService = request.app.state.auth
+        auth.require(request)
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "API_KEY_PAYLOAD_INVALID", "message": "API Key 请求格式无效"},
+            ) from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "API_KEY_PAYLOAD_INVALID", "message": "API Key 请求必须是对象"},
+            )
+
+        current_password = str(payload.get("current_password") or "")
+        api_key = payload.get("api_key")
+        if not isinstance(api_key, str):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "API_KEY_EMPTY", "message": "API Key 不能为空"},
+            )
+        if auth.required and not auth.verify_login_password(current_password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "INVALID_PASSWORD", "message": "当前密码错误"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        try:
+            auth.change_api_key(api_key)
+        except ValueError as exc:
+            code = "API_KEY_EMPTY" if not api_key else "API_KEY_INVALID"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": code, "message": str(exc)},
+            ) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "API_KEY_SAVE_FAILED", "message": "API Key 保存失败，请检查数据目录权限"},
+            ) from exc
+
+        return JSONResponse(
+            {
+                "changed": True,
+                "api_key": auth.api_key,
+                "key_type": "long_lived",
+                "token_type": "bearer",
+                "header": "Authorization: Bearer <api_key>",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/auth/api-key", include_in_schema=False)
     @app.post("/auth/token", include_in_schema=False)
@@ -591,6 +714,51 @@ def create_app(
             raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
         from .instances import check_health
         return await check_health(request.app.state.settings, request.app.state.manager.comfy._transport, instance)
+
+    @app.post("/admin/llm-providers/test")
+    async def test_llm_provider(request: Request) -> dict[str, Any]:
+        """Send a minimal request through an unsaved or saved LLM configuration."""
+        _check_auth(request, request.app.state.settings)
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": "LLM 提供商配置必须是对象"})
+
+        provider = dict(payload)
+        provider_id = str(provider.get("id") or "").strip()
+        if provider_id:
+            saved = request.app.state.admin.get_with_secrets("llm_providers", provider_id)
+            if saved:
+                provider = {**saved, **provider}
+                if not str(payload.get("api_key") or "").strip():
+                    provider["api_key"] = saved.get("api_key", "")
+
+        model = str(provider.get("model") or "").strip()
+        if not model and isinstance(provider.get("models"), list):
+            for item in provider["models"]:
+                candidate = item if isinstance(item, str) else item.get("model") if isinstance(item, dict) else ""
+                if str(candidate or "").strip():
+                    model = str(candidate).strip()
+                    break
+        provider["model"] = model
+
+        started = time.perf_counter()
+        try:
+            await OpenAICompatibleClient(request.app.state.settings).complete(
+                provider,
+                [{"role": "user", "content": "请仅回复 OK。"}],
+                max_tokens=8,
+            )
+        except LLMError as exc:
+            status_code = 422 if exc.code in {"LLM_CONFIG_INVALID", "LLM_KEY_MISSING"} else 504 if exc.code == "LLM_TIMEOUT" else 502
+            raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from exc
+
+        return {
+            "ok": True,
+            "message": "连接成功",
+            "provider_id": provider_id or None,
+            "model": model,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+        }
 
     def config_list_route(table: str, list_method: Callable[[AdminStore], list[dict[str, Any]]]):
         async def handler(request: Request) -> dict[str, Any]:

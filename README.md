@@ -94,8 +94,11 @@ uv run python -c "from pwdlib import PasswordHash; print(PasswordHash.recommende
 会先显示登录页，登录状态保存为 `HttpOnly` 会话 Cookie；`/healthz`、`/readyz` 保持可用于探针。
 通过 HTTPS 访问时将 `AUTH_COOKIE_SECURE=true`，让浏览器只在加密连接中发送会话 Cookie。
 
-API 客户端应在 `.env` 中设置长期随机 `AUTH_API_KEY`。已有部署也可以继续使用
-`GATEWAY_TOKEN`，它会作为同一个长期 API Key。需要在管理台登录后查看当前 API Key 时，
+登录管理台后进入“安全设置”即可修改登录密码和长期 API Key。新密码会以 Argon2 哈希形式保存到 `DATA_DIR/auth.json`，修改后当前浏览器会话会失效，需要使用新密码重新登录。API Key 也会保存在同一文件中，保存后旧 Key 立即失效，服务重启后仍然有效。
+
+首次部署可以在 `.env` 中设置长期随机 `AUTH_API_KEY`。已有部署也可以继续使用
+`GATEWAY_TOKEN`，它会作为同一个长期 API Key。网页保存 API Key 后，以 `auth.json` 中的值为准，
+环境变量继续作为尚未在网页中设置 API Key 时的兼容回退。需要在管理台登录后查看当前 API Key 时，
 可以用密码调用 `/auth/api-key`（`/auth/token` 仍是兼容别名）：
 
 ```bash
@@ -107,8 +110,8 @@ curl http://127.0.0.1:18888/v1/models \
 # 也支持：-H 'X-API-Key: 你的长期 API Key'
 ```
 
-`AUTH_API_TOKEN` 是旧配置名称，仍可读取。API Key 不会过期或由服务自动轮换，轮换时直接替换
-部署环境变量并重启服务。认证未配置时保持现有的开放行为。
+`AUTH_API_TOKEN` 是旧配置名称，仍可读取。API Key 不会过期或由服务自动轮换，轮换时可以在
+“安全设置”中保存新值。认证未配置时保持现有的开放行为。
 
 - 健康检查：`/healthz`
 - 就绪检查：`/readyz`
