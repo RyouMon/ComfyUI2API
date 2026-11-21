@@ -21,7 +21,18 @@ def anyio_backend():
 class StubAdmin:
     def __init__(self) -> None:
         self.providers = {
-            "vision": {"id": "vision", "enabled": 1, "kind": "local", "base_url": "http://mock/v1", "model": "vision-model", "config_json": {"source": "localai"}},
+            "vision": {
+                "id": "vision",
+                "enabled": 1,
+                "kind": "local",
+                "base_url": "http://mock/v1",
+                "model": "vision-model",
+                "models": [
+                    {"model": "vision-model", "name": "Vision", "max_tokens": 8192, "context_length": 32768},
+                    {"model": "vision-large", "name": "Vision Large", "max_tokens": 12288, "context_length": 65536},
+                ],
+                "config_json": {"source": "localai"},
+            },
             "asr": {"id": "asr", "enabled": 1, "kind": "local", "base_url": "http://mock/v1", "model": "asr-model", "config_json": {"source": "localai"}},
         }
 
@@ -32,10 +43,14 @@ class StubAdmin:
 class FakeVisionClient:
     def __init__(self, fail_on: int | None = None) -> None:
         self.calls: list[list[dict]] = []
+        self.max_tokens: list[int | None] = []
+        self.providers: list[dict] = []
         self.fail_on = fail_on
 
-    async def complete(self, provider, messages, *, max_tokens=4096, response_format=None):
+    async def complete(self, provider, messages, *, max_tokens=None, response_format=None):
         self.calls.append(messages)
+        self.max_tokens.append(max_tokens)
+        self.providers.append(provider)
         if self.fail_on is not None and len(self.calls) == self.fail_on:
             raise UnderstandingError("模拟视觉模型失败", "MEDIA_VISION_FAILED")
         return json.dumps({"description": "已读取该预处理素材的可见内容。", "uncertainties": []}, ensure_ascii=False)
@@ -132,6 +147,26 @@ def test_selected_ir_provider_is_the_default_vision_provider() -> None:
 
 
 @pytest.mark.anyio
+async def test_selected_ir_model_is_used_for_visual_understanding(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    source = tmp_path / "reference.jpg"
+    Image.new("RGB", (32, 32), "red").save(source)
+    client = FakeVisionClient()
+    analyzer = MediaUnderstanding(
+        settings,
+        StubAdmin(),
+        {"ir_provider_id": "vision", "ir_model": "vision-large", "config_json": {}},
+        client=client,
+    )
+
+    result = await analyzer.visual(source, "描述图片")
+
+    assert result["model"] == "vision-large"
+    assert client.providers[0]["model"] == "vision-large"
+    assert client.max_tokens == [None]
+
+
+@pytest.mark.anyio
 async def test_understanding_reads_images_and_video_but_skips_audio(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     task_dir = settings.task_dir("task-all-media")
@@ -146,6 +181,8 @@ async def test_understanding_reads_images_and_video_but_skips_audio(tmp_path: Pa
     assert report["completed"] == 3
     assert len(report["assets"]) == 3
     assert len(client.calls) >= 2
+    assert client.max_tokens and all(value is None for value in client.max_tokens)
+    assert all(provider["model"] == "vision-model" for provider in client.providers)
     assert analyzer.transcriptions == []  # Audio understanding is explicitly disabled.
     assert (task_dir / "understanding" / "manifest.json").is_file()
 
