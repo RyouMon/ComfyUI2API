@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import hashlib
 import time
@@ -154,6 +155,7 @@ def create_app(
         app.state.settings = resolved_settings
         app.state.auth = AuthService(resolved_settings)
         app.state.manager = manager
+        app.state.thumbnail_slots = asyncio.Semaphore(2)
         app.state.admin = admin
         try:
             yield

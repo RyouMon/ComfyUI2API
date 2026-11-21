@@ -1,16 +1,19 @@
 """The production v1 contract shared by image and video clients."""
 from __future__ import annotations
+import asyncio
 import base64
 import copy
 import hashlib
 import json
 import math
 import mimetypes
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 import jsonschema
+from PIL import Image
 from fastapi import APIRouter, Request, Response, Header, HTTPException, Query, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
@@ -20,10 +23,11 @@ from .models import VideoRequest, normalize_video_request, workflow_summaries
 from .images import normalize_image_request, source_value
 from .capabilities import model_capabilities
 from .tasks import TERMINAL_STATUSES
-from .audit import safe_json, read_json
+from .audit import safe_json, read_json, task_outputs
 from .model_variants import variants, resolve_model, ir_snapshot
 from .auth import require_auth
 from .media import externalize_inline_media
+from .thumbnails import output_thumbnail
 
 security = HTTPBearer(auto_error=False, scheme_name="GatewayBearer")
 router = APIRouter(dependencies=[Depends(security)], responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}})
@@ -76,9 +80,7 @@ def task_view(row):
     request = row["request"]
     stage_map = {"uploading": "preparing_inputs", "building_workflow": "preparing_workflow", "submitting": "waiting_for_backend", "polling": "generating", "downloading": "saving_outputs", "recovered": "waiting_for_backend"}
     stage = "finished" if row["status"] in TERMINAL_STATUSES else stage_map.get(row.get("stage"), row.get("stage") or "queued")
-    outputs = [{k: v for k, v in o.items() if k != "path"} for o in (row.get("output") or {}).get("assets", [])]
-    if not outputs and row.get("video_path") and row["status"] == "completed":
-        outputs = [{"id": "output-1", "type": "video", "role": "primary", "url": f"/v1/tasks/{row['id']}/outputs/output-1", "filename": row["id"] + ".mp4", "mime_type": "video/mp4", "duration": row.get("seconds")}]
+    outputs = task_outputs(row["id"], row)
     cancellation = None
     if row.get("cancel_requested_at"):
         remote = (row.get("cancellation") or {}).get("comfyui") or {}
@@ -354,7 +356,8 @@ async def get_input(request: Request, task_id: str, input_id: str):
     return FileResponse(path, media_type=asset["mime_type"])
 
 @router.get("/v1/tasks/{task_id}/outputs/{output_id}", tags=["任务管理"], response_class=FileResponse, summary="预览或下载产物")
-async def get_output(request: Request, task_id: str, output_id: str, download: bool = False):
+async def get_output(request: Request, task_id: str, output_id: str, download: bool = False,
+                     thumbnail: bool = Query(False, description="以正方形 JPEG 预览图片或视频首帧；下载时仍返回原文件。")):
     row = get_row(request, task_id)
     asset = next((a for a in (row.get("output") or {}).get("assets", []) if a["id"] == output_id), None)
     if asset:
@@ -363,11 +366,20 @@ async def get_output(request: Request, task_id: str, output_id: str, download: b
         path = Path(row["video_path"])
         if not path.is_absolute():
             path = request.app.state.settings.data_dir / path
-        asset = {"mime_type": "video/mp4", "filename": task_id + ".mp4"}
+        asset = {"type": "video", "mime_type": "video/mp4", "filename": task_id + ".mp4"}
     else:
         fail(404, "OUTPUT_NOT_FOUND", "产物不存在或尚未完成")
     if not path.is_file():
         fail(404, "OUTPUT_NOT_FOUND", "产物文件不存在")
+    if thumbnail and not download:
+        if asset["type"] not in {"image", "video"}:
+            fail(415, "THUMBNAIL_UNSUPPORTED", "此产物没有图像预览")
+        try:
+            async with request.app.state.thumbnail_slots:
+                frame = await asyncio.to_thread(output_thumbnail, path, asset["type"])
+        except (OSError, ValueError, subprocess.SubprocessError, Image.DecompressionBombError) as exc:
+            raise HTTPException(422, detail={"code": "THUMBNAIL_UNAVAILABLE", "message": "无法读取产物缩略图"}) from exc
+        return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
     return FileResponse(path, media_type=asset["mime_type"], filename=asset["filename"] if download else None)
 
 @router.delete("/v1/tasks/{task_id}", tags=["任务管理"], status_code=204, summary="删除已结束任务历史")

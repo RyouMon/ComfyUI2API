@@ -43,6 +43,22 @@ def read_json(path: Path) -> Any:
     return None
 
 
+def task_outputs(task_id: str, task: dict[str, Any]) -> list[dict[str, Any]]:
+    """Describe saved assets without exposing storage paths, including legacy videos."""
+    output = task.get("output")
+    assets = output.get("assets") if isinstance(output, dict) else None
+    if isinstance(assets, list) and assets:
+        return [{key: value for key, value in asset.items() if key != "path"}
+                for asset in assets if isinstance(asset, dict) and asset.get("id") and asset.get("type")]
+    if task.get("status") == "completed" and task.get("video_path") and task.get("object", "video") == "video":
+        return [{
+            "id": "output-1", "type": "video", "role": "primary",
+            "url": f"/v1/tasks/{task_id}/outputs/output-1",
+            "filename": f"{task_id}.mp4", "mime_type": "video/mp4", "duration": task.get("seconds"),
+        }]
+    return []
+
+
 def enrich_detail(detail: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     task = detail.get("task") or {}
     task_id = detail.get("task_id")
@@ -73,20 +89,7 @@ def enrich_detail(detail: dict[str, Any], data_dir: Path) -> dict[str, Any]:
             for name in ("workflow.json", "workflow_metadata.json", "context_ir.json", "ir_trace.json", "submission.json", "understanding/manifest.json")
             if (folder / name).is_file()
         ]
-        # Use the saved asset types and unified output route for every medium.
-        # Older video tasks predate the asset list and only have video_path.
-        task["outputs"] = [
-            {key: value for key, value in asset.items() if key != "path"}
-            for asset in (task.get("output") or {}).get("assets", [])
-        ]
-        if (not task["outputs"] and task.get("status") == "completed" and task.get("video_path")
-                and task.get("object", actual.get("media_type", "video")) == "video"):
-            task["outputs"] = [{
-                "id": "output-1", "type": "video", "role": "primary",
-                "url": f"/v1/tasks/{task_id}/outputs/output-1",
-                "filename": f"{task_id}.mp4", "mime_type": "video/mp4",
-                "duration": task.get("seconds"),
-            }]
+        task["outputs"] = task_outputs(task_id, task)
     media = []
     for kind in ("image", "video", "audio"):
         field = kind + "s"

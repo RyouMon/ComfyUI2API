@@ -7,7 +7,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+from .audit import task_outputs
 from .config import Settings
 from .official_skills import SKILL_ID, DEFAULT_SYSTEM, read_official, public_source, skill_bundle
 from .capabilities import model_capabilities, validate_generation_config
@@ -796,6 +798,23 @@ class AdminStore:
         return _decode_json(value, default)
 
     @staticmethod
+    def _log_preview(row: sqlite3.Row) -> dict[str, Any] | None:
+        if not row["task_status"] or row["task_deleted"]:
+            return None
+        task_id = row["task_id"]
+        outputs = task_outputs(task_id, {
+            "object": row["task_object"], "status": row["task_status"],
+            "video_path": row["task_video_path"], "output": _decode_json(row["task_output_json"], None),
+        })
+        if not outputs:
+            return None
+        first = outputs[0]
+        url = None
+        if first["type"] in {"image", "video"}:
+            url = f"/v1/tasks/{quote(task_id, safe='')}/outputs/{quote(first['id'], safe='')}?thumbnail=true"
+        return {"type": first["type"], "url": url, "count": len(outputs)}
+
+    @staticmethod
     def _log_summary(row: sqlite3.Row) -> dict[str, Any]:
         task_status = row["task_status"]
         return {
@@ -807,6 +826,7 @@ class AdminStore:
             "error_message": row["error_message"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "preview": AdminStore._log_preview(row),
             "task": {
                 "status": task_status,
                 "progress": row["task_progress"],
@@ -825,6 +845,8 @@ class AdminStore:
                 SELECT r.id, r.task_id, r.model_id, r.mode, r.status, r.error_message,
                        r.created_at, r.updated_at,
                        t.status AS task_status, t.progress AS task_progress, t.stage AS task_stage,
+                       t.object AS task_object, t.output_json AS task_output_json,
+                       t.video_path AS task_video_path, t.deleted AS task_deleted,
                        t.error_code AS task_error_code, t.error_message AS task_error_message
                 FROM request_logs r LEFT JOIN tasks t ON t.id = r.task_id
                 ORDER BY r.created_at DESC LIMIT ? OFFSET ?

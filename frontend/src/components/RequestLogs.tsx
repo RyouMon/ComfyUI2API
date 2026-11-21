@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Download, FileText, RefreshCw, ChevronRight, CircleCheck, Loader2 } from 'lucide-react'
+import { ArrowLeft, AudioLines, ChevronRight, CircleCheck, Download, FileText, ImageOff, Loader2, Play, RefreshCw } from 'lucide-react'
 import { api, terminal, stateLabel } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -88,8 +88,26 @@ function RequestDetail({ detail }: { detail: any }) {
     </Tabs>
   </div>
 }
+type LogPreview = { type: 'image' | 'video' | 'audio'; url: string | null; count: number }
+type LogRow = {
+  id: string; task_id: string | null; model_id: string; mode: string; status: string
+  created_at: string; error_message: string | null; task: { status: string } | null; preview: LogPreview | null
+}
+
+function OutputPreview({ preview }: { preview: LogPreview }) {
+  const [failed, setFailed] = useState(false)
+  const label = { image: '生成图片', video: '生成视频首帧', audio: '生成音频' }[preview.type]
+  const description = [label, failed && '预览暂不可用', preview.count > 1 && `共 ${preview.count} 个产物`].filter(Boolean).join(' · ')
+  return <span role="img" aria-label={description} title={description} className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted text-muted-foreground sm:size-16">
+    {preview.url && !failed ? <img src={preview.url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="size-full object-cover" />
+      : preview.type === 'audio' ? <AudioLines className="size-5" /> : <ImageOff className="size-5" />}
+    {preview.type === 'video' && !failed && <span aria-hidden="true" className="absolute bottom-1 left-1 rounded bg-black/70 p-1 text-white"><Play className="size-3 fill-current" /></span>}
+    {preview.count > 1 && <span aria-hidden="true" className="absolute right-1 top-1 rounded bg-black/75 px-1 text-[10px] font-medium leading-4 text-white">+{preview.count - 1}</span>}
+  </span>
+}
+
 export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () => void }) {
-  const [logs, setLogs] = useState<any[]>([]), [detail, setDetail] = useState<any>(null)
+  const [logs, setLogs] = useState<LogRow[]>([]), [detail, setDetail] = useState<any>(null)
   const [selected, setSelected] = useState<string>('')
   const [loading, setLoading] = useState(false), [error, setError] = useState('')
   const [revision, setRevision] = useState(0), [hasMore, setHasMore] = useState(false)
@@ -120,6 +138,25 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
   }, [path, revision])
   return <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
     {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-    {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent><div className="divide-y">{logs.map(log => <button key={log.id} type="button" onClick={() => setSelected(log.id)} className="flex w-full items-center gap-4 rounded-lg px-3 py-4 text-left hover:bg-muted/50"><div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted"><FileText className="size-4 text-muted-foreground" /></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium">{log.model_id}</span><Badge variant={(log.task?.status || log.status) === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(log.task?.status || log.status)}</Badge><span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span></div><p className="mt-1 truncate text-xs text-muted-foreground">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</p>{log.error_message && <p className="mt-1 truncate text-xs text-destructive">{log.error_message}</p>}</div><ChevronRight className="size-4 shrink-0 text-muted-foreground" /></button>)}</div>{!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}{hasMore && <Button className="mt-4 w-full" variant="outline" disabled={loading} onClick={() => void list(true)}>加载更多请求</Button>}</CardContent></Card>}
+    {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
+      <div className="divide-y">{logs.map(log => {
+        const status = log.task?.status || log.status
+        return <button key={log.id} type="button" onClick={() => setSelected(log.id)} className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-muted/50 sm:gap-4">
+          <span className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
+              <Badge variant={status === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(status)}</Badge>
+              <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+            </span>
+            <span className="mt-1 block truncate text-xs text-muted-foreground">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
+            {log.error_message && <span className="mt-1 block truncate text-xs text-destructive">{log.error_message}</span>}
+          </span>
+          {log.preview ? <OutputPreview key={`${log.preview.url}-${revision}`} preview={log.preview} /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+        </button>
+      })}</div>
+      {!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}
+      {hasMore && <Button className="mt-4 w-full" variant="outline" disabled={loading} onClick={() => void list(true)}>加载更多请求</Button>}
+    </CardContent></Card>}
   </div>
 }
