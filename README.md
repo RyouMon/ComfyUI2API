@@ -49,16 +49,24 @@ OtherAPI ->  Toonflow
 
 ## 启动
 
-源码维护目录是 `D:\Projects\ComfyUI2API`。部署文件和运行配置位于 `D:\Services\infrastructure\ComfyUI2API`，其中 `.env` 不进入 Git，服务数据继续使用现有 Docker 外部卷 `media-gateway-data`。
+仓库根目录的 `Dockerfile` 是镜像构建入口。部署目录只保存 Compose 运行配置、`.env` 和持久化数据，Compose 通过 `COMFYUI2API_IMAGE` 使用已经构建好的镜像。
 
-首次部署时，在部署目录复制 `.env.example` 为 `.env`，填写认证和服务运行参数；ComfyUI 实例、LLM 供应商、生成模型、工作流和模型指南在管理台配置，然后执行：
+先在源码仓库构建镜像，并把镜像标签写入部署目录的 `.env`：
 
 ```powershell
-Set-Location D:\Services\infrastructure\ComfyUI2API
-docker compose up -d --build
+Set-Location <源码仓库>
+$Revision = git rev-parse HEAD
+docker build --build-arg "VCS_REF=$Revision" -t comfyui2api:local .
 ```
 
-Compose 会从 `D:\Projects\ComfyUI2API` 构建源码，服务监听 `0.0.0.0:18888`；客户端请使用 `http://127.0.0.1:18888/` 或本机局域网 IP 访问。
+然后在部署目录启动服务：
+
+```powershell
+Set-Location <部署目录>
+docker compose up -d --wait --wait-timeout 180
+```
+
+服务监听 `0.0.0.0:18888`；客户端请使用 `http://127.0.0.1:18888/` 或本机局域网 IP 访问。
 
 管理台：`http://127.0.0.1:18888/`
 

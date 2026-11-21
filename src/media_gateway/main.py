@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import hashlib
+import re
+import tempfile
 import time
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
@@ -14,6 +17,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import Response, FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from .admin_store import AdminStore
 from .auth import AuthService, require_auth
@@ -74,6 +78,74 @@ def _safe_normalized_for_log(normalized: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict)
         ]
     return result
+
+
+def _request_log_ids(payload: Any) -> list[str]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("ids"), list):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "REQUEST_LOG_IDS_INVALID", "message": "请求日志 ID 必须放在 ids 数组中"},
+        )
+    ids: list[str] = []
+    for value in payload["ids"]:
+        item = str(value or "").strip()
+        if item and item not in ids:
+            ids.append(item)
+    if not ids:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "REQUEST_LOG_IDS_EMPTY", "message": "至少选择一条请求日志"},
+        )
+    if len(ids) > 500:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "REQUEST_LOG_IDS_TOO_MANY", "message": "一次最多处理 500 条请求日志"},
+        )
+    return ids
+
+
+def _archive_component(value: str, fallback: str) -> str:
+    candidate = str(value or "").strip()
+    if candidate not in {".", ".."} and re.fullmatch(r"[A-Za-z0-9_.-]+", candidate):
+        return candidate
+    digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()[:16]
+    return f"{fallback}-{digest}"
+
+
+def _archive_json(value: Any) -> bytes:
+    return json.dumps(safe_json(value), ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+
+def _task_archive_folder(settings: Settings, task_id: str) -> Path | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", str(task_id or "")):
+        return None
+    tasks_root = (settings.data_dir / "tasks").resolve()
+    folder = (tasks_root / task_id).resolve()
+    try:
+        folder.relative_to(tasks_root)
+    except ValueError:
+        return None
+    return folder if folder.is_dir() else None
+
+
+def _write_task_archive_files(archive: zipfile.ZipFile, folder: Path, prefix: str) -> list[str]:
+    names: list[str] = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        resolved = path.resolve()
+        try:
+            relative = resolved.relative_to(folder)
+        except ValueError:
+            continue
+        archive_name = f"{prefix}/{relative.as_posix()}"
+        archive.write(resolved, archive_name)
+        names.append(archive_name)
+    return names
+
+
+def _remove_export_file(path: str) -> None:
+    Path(path).unlink(missing_ok=True)
 
 
 async def _auth_password(request: Request) -> str:
@@ -553,6 +625,120 @@ def create_app(
         settings = request.app.state.settings
         _check_auth(request, settings)
         return {"data": request.app.state.admin.list_request_logs(limit, offset)}
+
+    @app.delete("/admin/requests")
+    async def delete_admin_requests(request: Request) -> dict[str, Any]:
+        settings = request.app.state.settings
+        _check_auth(request, settings)
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "REQUEST_LOG_IDS_INVALID", "message": "请求日志操作参数无效"},
+            ) from exc
+        ids = _request_log_ids(payload)
+        deleted = request.app.state.admin.delete_request_logs(ids)
+        return {
+            "deleted": deleted,
+            "count": len(deleted),
+            "requested": len(ids),
+            "message": "请求日志记录已永久删除，原始任务、素材、产物和事件数据仍已保留",
+        }
+
+    @app.post("/admin/requests/export", response_class=FileResponse)
+    async def export_admin_requests(request: Request) -> FileResponse:
+        settings = request.app.state.settings
+        _check_auth(request, settings)
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "REQUEST_LOG_IDS_INVALID", "message": "请求日志导出参数无效"},
+            ) from exc
+        ids = _request_log_ids(payload)
+        records = request.app.state.admin.request_log_exports(ids)
+        if not records:
+            raise HTTPException(status_code=404, detail="没有可导出的请求日志")
+
+        export_dir = settings.data_dir / "logs"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix="request-logs-",
+            suffix=".zip",
+            dir=export_dir,
+            delete=False,
+        ) as temporary:
+            archive_path = Path(temporary.name)
+
+        manifest: list[dict[str, Any]] = []
+        data_root = settings.data_dir.resolve()
+        try:
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for record in records:
+                    log_id = str(record["id"])
+                    prefix = f"requests/{_archive_component(log_id, 'request')}"
+                    archive.writestr(f"{prefix}/request-log.json", _archive_json(record))
+                    task_id = str(record.get("task_id") or "").strip()
+                    task = request.app.state.manager.store.get(task_id) if task_id else None
+                    file_names: list[str] = []
+                    task_payload = dict(task) if task is not None else None
+                    if task_payload is not None:
+                        video_path = task_payload.get("video_path")
+                        if video_path:
+                            legacy_path = Path(str(video_path))
+                            if not legacy_path.is_absolute():
+                                legacy_path = data_root / legacy_path
+                            legacy_path = legacy_path.resolve()
+                            try:
+                                legacy_relative = legacy_path.relative_to(data_root)
+                            except ValueError:
+                                task_payload["video_path"] = None
+                            else:
+                                task_payload["video_path"] = legacy_relative.as_posix()
+                                if legacy_path.is_file() and not legacy_path.is_symlink():
+                                    archive_name = f"{prefix}/files/legacy/{legacy_relative.as_posix()}"
+                                    archive.write(legacy_path, archive_name)
+                                    file_names.append(archive_name)
+                        archive.writestr(f"{prefix}/task.json", _archive_json(task_payload))
+                        archive.writestr(
+                            f"{prefix}/events.json",
+                            _archive_json(request.app.state.manager.store.events(task_id)),
+                        )
+                        folder = _task_archive_folder(settings, task_id)
+                        if folder is not None:
+                            file_names.extend(_write_task_archive_files(archive, folder, f"{prefix}/files/task"))
+
+                    detail = request.app.state.admin.get_request_log(log_id)
+                    if detail is not None:
+                        if task_payload is not None:
+                            detail["task"] = task_payload
+                        detail = enrich_detail(detail, settings.data_dir)
+                        if task_id:
+                            detail["events"] = request.app.state.manager.store.events(task_id)
+                        archive.writestr(f"{prefix}/detail.json", _archive_json(detail))
+
+                    manifest.append({
+                        "request_log_id": log_id,
+                        "task_id": task_id or None,
+                        "files": file_names,
+                    })
+                archive.writestr(
+                    "manifest.json",
+                    _archive_json({"version": 1, "requests": manifest}),
+                )
+        except Exception:
+            archive_path.unlink(missing_ok=True)
+            raise
+
+        return FileResponse(
+            archive_path,
+            media_type="application/zip",
+            filename="request-logs.zip",
+            headers={"Cache-Control": "no-store"},
+            background=BackgroundTask(_remove_export_file, str(archive_path)),
+        )
 
     @app.get("/admin/requests/{log_id}")
     async def admin_request(request: Request, log_id: str) -> dict[str, Any]:

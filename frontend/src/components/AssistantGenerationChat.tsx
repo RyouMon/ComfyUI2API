@@ -245,6 +245,7 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
         <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
       </div>
       {!done && !failed && !cancelled && meta.status !== 'unknown' && <div className="space-y-2"><div className="flex justify-between text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{meta.progress ?? 0}%</span></div><progress className="h-1.5 w-full accent-primary" max={100} value={meta.progress ?? 0} /></div>}
+      {failed && <p role="alert" className="break-words rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{meta.error || '生成任务失败，未返回具体错误。'}</p>}
       {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o => o.type === 'image').map(output => <ChatMedia key={output.id} source={{ kind: 'image', name: output.filename, url: output.url }} />)}</div>}
       {meta.videoUrl && <ChatMedia source={{ kind: 'video', name: meta.outputs?.find(output => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`, url: meta.videoUrl }} />}
       {meta.outputs?.filter(output => output.type === 'audio').map(output => <ChatMedia key={output.id} source={{ kind: 'audio', name: output.filename, url: output.url }} />)}

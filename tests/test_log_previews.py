@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import subprocess
+import zipfile
 from dataclasses import replace
 
 import httpx
@@ -69,6 +70,49 @@ def test_logs_without_accessible_outputs_have_no_preview(gateway):
     logs = client.get("/admin/requests").json()["data"]
     assert len(logs) == 5 and all(log["preview"] is None for log in logs)
     assert client.get(f"/v1/tasks/{deleted}/outputs/output-1?thumbnail=true").status_code == 404
+
+
+def test_request_log_delete_is_hard_delete_but_keeps_task_and_output(gateway):
+    client, state = gateway
+    log_id = state.admin.create_request_log(model_id="model", mode="direct", input_data={}, normalized={})
+    task_id = "tsk_" + log_id[4:]
+    asset = {"id": "output-1", "type": "image", "path": "outputs/result.png", "mime_type": "image/png", "filename": "result.png"}
+    state.manager.store.create(task_id, {"media_type": "image", "prompt": "p", "model": "model", "request_log_id": log_id})
+    state.manager.store.update(task_id, status="completed", output_json=json.dumps({"assets": [asset]}))
+    state.admin.update_request_log(log_id, task_id=task_id, status="completed")
+    output_path = state.settings.task_dir(task_id) / asset["path"]
+    output_path.parent.mkdir(parents=True)
+    output_path.write_bytes(b"original-output")
+
+    response = client.request("DELETE", "/admin/requests", json={"ids": [log_id]})
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert state.admin.get_request_log(log_id) is None
+    assert state.manager.store.get(task_id) is not None
+    assert output_path.read_bytes() == b"original-output"
+    assert client.get(f"/v1/tasks/{task_id}/outputs/output-1").content == b"original-output"
+    assert client.get("/admin/requests").json()["data"] == []
+
+
+def test_request_log_export_contains_task_files_without_absolute_paths(gateway):
+    client, state = gateway
+    log_id = state.admin.create_request_log(model_id="model", mode="direct", input_data={}, normalized={})
+    task_id = "tsk_" + log_id[4:]
+    state.manager.store.create(task_id, {"media_type": "image", "prompt": "p", "model": "model", "request_log_id": log_id})
+    state.manager.store.update(task_id, status="failed", error_code="TEST", error_message="failure")
+    state.admin.update_request_log(log_id, task_id=task_id, status="failed", error_message="failure")
+    task_folder = state.settings.task_dir(task_id)
+    (task_folder / "workflow.json").write_text("{}", encoding="utf-8")
+
+    response = client.post("/admin/requests/export", json={"ids": [log_id]})
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        assert "manifest.json" in names
+        assert any(name.endswith("/request-log.json") for name in names)
+        assert any(name.endswith("/task.json") for name in names)
+        assert any(name.endswith("/files/task/workflow.json") for name in names)
+        assert all(not name.startswith(("/", "\\")) and ":" not in name.split("/", 1)[0] for name in names)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires FFmpeg to create and decode a video")

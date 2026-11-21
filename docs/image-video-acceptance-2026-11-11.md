@@ -1,6 +1,6 @@
 # ComfyUI2API 图片与视频验收
 
-日期：2026-11-11。源码维护在 `D:\Projects\ComfyUI2API`；部署在 `D:\Services\infrastructure\ComfyUI2API`。
+日期：2026-11-11。验收使用独立的源码检出目录和部署目录。
 
 ## 结果与边界
 

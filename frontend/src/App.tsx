@@ -8,7 +8,7 @@ import { ModelEditor } from '@/components/ModelEditor'
 import { GuideEditor } from '@/components/GuideEditor'
 import { RequestLogs } from '@/components/RequestLogs'
 import type { Capabilities } from '@/lib/api'
-import { normalizeProviderModels, providerModelsForSave } from '@/lib/provider-models'
+import { normalizeProviderModels, providerModelsForSave, type ProviderModel } from '@/lib/provider-models'
 import {
   Activity,
   Bot,
@@ -195,6 +195,11 @@ function EmptyState({ title, text }: { title: string; text: string }) {
 
 function TextField({ label, value, onChange, placeholder, type = 'text' }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string }) {
   return <div className="min-w-0 space-y-2"><Label>{label}</Label><Input type={type} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /></div>
+}
+
+function positiveInteger(value: string): number | undefined {
+  const parsed = Number(value.trim())
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
 function SecretField({ label, value, onChange, visible, setVisible, placeholder }: { label: string; value: string; onChange: (value: string) => void; visible: boolean; setVisible: (visible: boolean) => void; placeholder?: string }) {
@@ -516,10 +521,13 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
   const providerConfig = current?.config_json && typeof current.config_json === 'object' && !Array.isArray(current.config_json) ? current.config_json : {}
   const updateProviderConfig = (patch: Record<string, unknown>) => update({ config_json: { ...providerConfig, ...patch } })
   const providerModels = normalizeProviderModels(Array.isArray(current?.models) ? current.models : current ? [{ model: current.model || '', name: current.model || '' }] : [])
-  const updateModels = (next: Array<{ model: string; name: string }>) => {
+  const updateModels = (next: ProviderModel[]) => {
     const models = normalizeProviderModels(next)
     const firstModel = models.find(item => item.model.trim())?.model.trim() || ''
     update({ models, model: firstModel, config_json: { ...providerConfig, models } })
+  }
+  const updateModel = (index: number, patch: Partial<ProviderModel>) => {
+    updateModels(providerModels.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item))
   }
   const saveProvider = () => {
     if (!current) return
@@ -551,7 +559,51 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
       toast.error('连接失败', { id: notification, description: error instanceof Error ? error.message : '请检查接口地址、模型和 API Key' })
     } finally { setTesting(false) }
   }
-  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[300px_1fr]"><Card className="h-fit"><CardHeader><div className="flex items-center justify-between"><div><CardTitle>LLM 提供商</CardTitle><CardDescription className="mt-1">OpenAI 兼容接口与模型目录</CardDescription></div><Button size="icon" variant="outline" onClick={() => { setVisible(false); setValue({ id: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button></div></CardHeader><CardContent className="space-y-2">{data.llmProviders.map((item) => <button key={item.id} onClick={() => { setVisible(false); setValue(item) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left', current?.id === item.id && 'bg-muted')}><div className="min-w-0"><p className="break-words text-sm font-medium">{item.name}</p><p className="text-muted-foreground mt-1 break-all text-xs">{(item.models || [{ model: item.model }]).map((model: any) => model.model).join('、')}</p></div></button>)}</CardContent></Card><Card><CardHeader><CardTitle>{current?.id ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型；API Key 仅保存于网关，不会返回给页面。留空保存会保留已有密钥。</CardDescription></CardHeader><CardContent>{!current ? <EmptyState title="选择一个提供商" text="左侧选择现有提供商，或点击加号创建配置。" /> : <div className="space-y-5"><div className="grid min-w-0 gap-4 md:grid-cols-2"><TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} /><TextField label="名称" value={current.name || ''} onChange={(name) => update({ name })} /><TextField label="接口地址" value={current.base_url || ''} onChange={(base_url) => update({ base_url })} /><TextField label="Chat 路径" value={current.chat_path || ''} onChange={(chat_path) => update({ chat_path })} /><SecretField label="API Key（留空保留原值）" value={current.api_key || ''} onChange={(api_key) => update({ api_key })} visible={visible} setVisible={setVisible} placeholder={current.api_key_configured ? '已配置，输入新值可替换' : '请输入 API Key'} /><div className="min-w-0 space-y-2"><Label>网关代理（可选）</Label><Input type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div></div><div className="space-y-3 rounded-xl border p-4"><div className="flex items-center justify-between gap-3"><div><p className="font-medium">模型目录</p><p className="text-muted-foreground mt-1 text-xs">每行对应一个 API model；第一个为默认模型，聊天中可选择其他条目。</p></div><Button type="button" size="sm" variant="outline" onClick={() => updateModels([...providerModels, { model: '', name: '' }])}><Plus className="size-4" />添加模型</Button></div>{providerModels.map((item: any, index: number) => <div key={index} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"><Input aria-label={'模型 ID ' + (index + 1)} placeholder="模型 ID" value={item.model || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, model: event.target.value } : model))} /><Input aria-label={'模型显示名称 ' + (index + 1)} placeholder="显示名称" value={item.name || ''} onChange={event => updateModels(providerModels.map((model: any, i: number) => i === index ? { ...model, name: event.target.value } : model))} /><Button type="button" aria-label={'删除模型 ' + (index + 1)} variant="ghost" size="icon" disabled={providerModels.length <= 1} onClick={() => updateModels(providerModels.filter((_: any, i: number) => i !== index))}><Trash2 className="size-4" /></Button></div>)}</div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">验证 HTTPS 证书</p><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">启用</p><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div><div className="flex justify-end gap-2 border-t pt-5"><Button variant="destructive" disabled={testing} onClick={() => current.id && void remove('/admin/llm-providers', current.id)}><Trash2 className="size-4" />删除</Button><Button variant="outline" disabled={testing} onClick={() => void testProvider()}><Activity className={cn('size-4', testing && 'animate-pulse')} />{testing ? '测试中…' : '测试连接'}</Button><Button disabled={testing} onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div></div>}</CardContent></Card></div>
+  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[300px_1fr]">
+    <Card className="h-fit">
+      <CardHeader>
+        <div className="flex items-center justify-between">
+          <div><CardTitle>LLM 提供商</CardTitle><CardDescription className="mt-1">OpenAI 兼容接口与模型目录</CardDescription></div>
+          <Button size="icon" variant="outline" onClick={() => { setVisible(false); setValue({ id: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {data.llmProviders.map((item) => <button key={item.id} onClick={() => { setVisible(false); setValue(item) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left', current?.id === item.id && 'bg-muted')}>
+          <div className="min-w-0"><p className="break-words text-sm font-medium">{item.name}</p><p className="text-muted-foreground mt-1 break-all text-xs">{(item.models || [{ model: item.model }]).map((model: any) => model.model).join('、')}</p></div>
+        </button>)}
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader><CardTitle>{current?.id ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型。输出额度和上下文长度按模型分别保存。API Key 仅保存于网关，不会返回给页面。</CardDescription></CardHeader>
+      <CardContent>
+        {!current ? <EmptyState title="选择一个提供商" text="左侧选择现有提供商，或点击加号创建配置。" /> : <div className="space-y-5">
+          <div className="grid min-w-0 gap-4 md:grid-cols-2">
+            <TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} />
+            <TextField label="名称" value={current.name || ''} onChange={(name) => update({ name })} />
+            <TextField label="接口地址" value={current.base_url || ''} onChange={(base_url) => update({ base_url })} />
+            <TextField label="Chat 路径" value={current.chat_path || ''} onChange={(chat_path) => update({ chat_path })} />
+            <SecretField label="API Key（留空保留原值）" value={current.api_key || ''} onChange={(api_key) => update({ api_key })} visible={visible} setVisible={setVisible} placeholder={current.api_key_configured ? '已配置，输入新值可替换' : '请输入 API Key'} />
+            <div className="min-w-0 space-y-2"><Label>网关代理（可选）</Label><Input type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div>
+          </div>
+          <div className="space-y-3 rounded-xl border p-4">
+            <div className="flex items-center justify-between gap-3"><div><p className="font-medium">模型目录</p><p className="text-muted-foreground mt-1 text-xs">第一个模型为默认模型。未填写输出额度的模型使用 4096 tokens。</p></div><Button type="button" size="sm" variant="outline" onClick={() => updateModels([...providerModels, { model: '', name: '' }])}><Plus className="size-4" />添加模型</Button></div>
+            <div className="grid min-w-0 gap-2 text-xs text-muted-foreground sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(8rem,0.65fr)_minmax(8rem,0.65fr)_auto]"><span>模型 ID</span><span>显示名称</span><span>输出额度</span><span>上下文长度</span><span /></div>
+            {providerModels.map((item, index) => <div key={index} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(8rem,0.65fr)_minmax(8rem,0.65fr)_auto]">
+              <Input aria-label={'模型 ID ' + (index + 1)} placeholder="例如 deepseek-chat" value={item.model} onChange={event => updateModel(index, { model: event.target.value })} />
+              <Input aria-label={'模型显示名称 ' + (index + 1)} placeholder="显示名称" value={item.name} onChange={event => updateModel(index, { name: event.target.value })} />
+              <Input type="number" min={1} step={1} inputMode="numeric" aria-label={'模型输出额度 ' + (index + 1)} placeholder="4096" value={item.max_tokens ?? ''} onChange={event => updateModel(index, { max_tokens: positiveInteger(event.target.value) })} />
+              <Input type="number" min={1} step={1} inputMode="numeric" aria-label={'模型上下文长度 ' + (index + 1)} placeholder="32768" value={item.context_length ?? ''} onChange={event => updateModel(index, { context_length: positiveInteger(event.target.value) })} />
+              <Button type="button" aria-label={'删除模型 ' + (index + 1)} variant="ghost" size="icon" disabled={providerModels.length <= 1} onClick={() => updateModels(providerModels.filter((_, itemIndex) => itemIndex !== index))}><Trash2 className="size-4" /></Button>
+            </div>)}
+            <p className="text-muted-foreground text-xs leading-5">输出额度用于请求的 max_tokens。上下文长度会记录到调用统计，具体上下文窗口由上游模型服务决定。</p>
+          </div>
+          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">验证 HTTPS 证书</p><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div>
+          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">启用</p><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div>
+          <div className="flex justify-end gap-2 border-t pt-5"><Button variant="destructive" disabled={testing} onClick={() => current.id && void remove('/admin/llm-providers', current.id)}><Trash2 className="size-4" />删除</Button><Button variant="outline" disabled={testing} onClick={() => void testProvider()}><Activity className={cn('size-4', testing && 'animate-pulse')} />{testing ? '测试中…' : '测试连接'}</Button><Button disabled={testing} onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div>
+        </div>}
+      </CardContent>
+    </Card>
+  </div>
 }
 
 function DeveloperPanel({ setNotice }: { setNotice: (notice: Notice | null) => void }) {

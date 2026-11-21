@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from fastapi.testclient import TestClient
 from test_gateway import make_settings
 from media_gateway.main import create_app
@@ -15,6 +15,7 @@ from media_gateway.guides import bundle
 class ImageBackend:
     def __init__(self):
         self.jobs = {}
+        self.png_outputs = {}
         self.cancelled = []
         self.block = False
     async def __call__(self, request):
@@ -27,10 +28,15 @@ class ImageBackend:
         if path.startswith("/history/"):
             pid = path.split("/")[-1]
             if self.block or pid in self.cancelled: return httpx.Response(200, json={})
-            return httpx.Response(200, json={pid: {"status": {"completed": True, "status_str": "success"}, "outputs": {"2": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}, "preview": {"images": [{"filename": "unrelated.png"}]}}}})
+            return httpx.Response(200, json={pid: {"status": {"completed": True, "status_str": "success"}, "outputs": {"2": {"images": [{"filename": pid + ".png", "subfolder": "", "type": "output"}]}, "preview": {"images": [{"filename": "unrelated.png"}]}}}})
         if path == "/view":
-            out = io.BytesIO(); Image.new("RGB", (64,64), "teal").save(out, format="PNG")
-            return httpx.Response(200, content=out.getvalue(), headers={"content-type": "image/png"})
+            pid = Path(request.url.params["filename"]).stem
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text("prompt", json.dumps(self.jobs[pid]))
+            out = io.BytesIO()
+            Image.new("RGB", (64, 64), "teal").save(out, format="PNG", pnginfo=metadata)
+            self.png_outputs[pid] = out.getvalue()
+            return httpx.Response(200, content=self.png_outputs[pid], headers={"content-type": "image/png"})
         if path.startswith("/api/jobs/"):
             self.cancelled.append(path.split("/")[3]); return httpx.Response(200, json={"cancelled": True})
         if path == "/queue":
@@ -44,8 +50,8 @@ def service(tmp_path):
     app=create_app(make_settings(tmp_path), httpx.MockTransport(backend))
     with TestClient(app) as client:
         # Isolated unit-test fixtures, never production registration.
-        graph={"1":{"class_type":"EmptyImage","inputs":{"width":64,"height":64,"prompt":""}},"2":{"class_type":"SaveImage","inputs":{"images":["1",0],"filename_prefix":"test"}}}
-        model={"id":"test-image","name":"Test image","enabled":True,"context_ir_enabled":False,"config_json":{"media_type":"image","generation":{"modes":["text"],"resolutions":["custom"],"custom_dimensions":{"min":16,"max":1024,"step":16},"defaults":{"mode":"text","resolution":"custom","ratio":"1:1"}}},"workflows":[{"id":"default","name":"default","api_json":graph,"comfyui_url":"http://mock-comfy","output_node_id":"2","input_bindings":[{"key":"prompt","node_id":"1","field":"prompt"},{"key":"width","node_id":"1","field":"width"},{"key":"height","node_id":"1","field":"height"}],"enabled":True}]}
+        graph={"1":{"class_type":"EmptyImage","inputs":{"width":64,"height":64,"prompt":"","seed":0}},"2":{"class_type":"SaveImage","inputs":{"images":["1",0],"filename_prefix":"test"}}}
+        model={"id":"test-image","name":"Test image","enabled":True,"context_ir_enabled":False,"config_json":{"media_type":"image","generation":{"modes":["text"],"resolutions":["custom"],"custom_dimensions":{"min":16,"max":1024,"step":16},"defaults":{"mode":"text","resolution":"custom","ratio":"1:1"}}},"workflows":[{"id":"default","name":"default","api_json":graph,"comfyui_url":"http://mock-comfy","output_node_id":"2","input_bindings":[{"key":"seed","node_id":"1","field":"seed"},{"key":"prompt","node_id":"1","field":"prompt"},{"key":"width","node_id":"1","field":"width"},{"key":"height","node_id":"1","field":"height"}],"enabled":True}]}
         app.state.admin.upsert("video_models",model)
         yield client,backend,app
 
@@ -190,6 +196,30 @@ def test_admin_image_results_preserve_all_typed_outputs(service):
         assert response.headers['content-type'] == 'image/png'
         assert 'attachment;' in response.headers['content-disposition']
         assert Image.open(io.BytesIO(response.content)).size == (64, 64)
+
+
+@pytest.mark.parametrize("fmt", ["png", "webp"])
+def test_downloaded_images_keep_each_submitted_prompt(service, fmt):
+    client, backend, _ = service
+    accepted = client.post('/v1/images/generations', json=body(seed=41, n=2, output_format=fmt),
+                           headers={'Idempotency-Key': 'metadata-' + fmt})
+    assert accepted.status_code == 202, accepted.text
+    task = wait(client, accepted.json()['id'])
+    assert task['status'] == 'completed', task
+    assert len(task['outputs']) == len(backend.jobs) == 2
+    for index, (asset, (pid, graph)) in enumerate(zip(task['outputs'], backend.jobs.items())):
+        raw = client.get(asset['url'], params={'download': 'true'}).content
+        assert len(raw) == asset['size_bytes']
+        with Image.open(io.BytesIO(raw)) as image:
+            if fmt == 'png':
+                assert raw == backend.png_outputs[pid]
+                prompt = json.loads(image.info['prompt'])
+            else:
+                label, text = image.getexif()[0x0110].split(':', 1)
+                assert label == 'prompt'
+                prompt = json.loads(text)
+        assert prompt == graph
+        assert prompt['1']['inputs']['seed'] == asset['seed'] == 41 + index
 
 
 def test_admin_legacy_video_result_uses_task_output_endpoint(tmp_path):

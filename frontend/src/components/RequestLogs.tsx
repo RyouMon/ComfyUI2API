@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, AudioLines, ChevronRight, CircleCheck, Download, FileText, ImageOff, Loader2, Play, RefreshCw } from 'lucide-react'
+import { ArrowLeft, AudioLines, ChevronRight, CircleCheck, Download, FileText, ImageOff, Loader2, Play, RefreshCw, Trash2 } from 'lucide-react'
 import { api, terminal, stateLabel } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { toast } from 'sonner'
 
 const json = (x: unknown) => JSON.stringify(x ?? null, null, 2)
 function JsonBlock({ title, value }: { title: string; value: unknown }) {
@@ -94,29 +97,109 @@ type LogRow = {
   created_at: string; error_message: string | null; task: { status: string } | null; preview: LogPreview | null
 }
 
-function OutputPreview({ preview }: { preview: LogPreview }) {
+function OutputPreview({ preview, onClick }: { preview: LogPreview; onClick: () => void }) {
   const [failed, setFailed] = useState(false)
   const label = { image: '生成图片', video: '生成视频首帧', audio: '生成音频' }[preview.type]
   const description = [label, failed && '预览暂不可用', preview.count > 1 && `共 ${preview.count} 个产物`].filter(Boolean).join(' · ')
-  return <span role="img" aria-label={description} title={description} className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted text-muted-foreground sm:size-16">
-    {preview.url && !failed ? <img src={preview.url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="size-full object-cover" />
+  return <button type="button" onClick={(event) => { event.stopPropagation(); onClick() }} aria-label={`${description}，点击查看原文件`} title={`${description}，点击查看原文件`} className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted text-muted-foreground transition hover:border-primary sm:size-16">
+    {preview.url && preview.type !== 'audio' && !failed ? <img src={preview.url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="size-full object-cover" />
       : preview.type === 'audio' ? <AudioLines className="size-5" /> : <ImageOff className="size-5" />}
     {preview.type === 'video' && !failed && <span aria-hidden="true" className="absolute bottom-1 left-1 rounded bg-black/70 p-1 text-white"><Play className="size-3 fill-current" /></span>}
     {preview.count > 1 && <span aria-hidden="true" className="absolute right-1 top-1 rounded bg-black/75 px-1 text-[10px] font-medium leading-4 text-white">+{preview.count - 1}</span>}
-  </span>
+  </button>
+}
+
+function outputDownloadUrl(url: string) {
+  return `${url}${url.includes('?') ? '&' : '?'}download=true`
+}
+
+function OutputDialog({ log, detail, loading, error, onOpenChange }: { log: LogRow | null; detail: any; loading: boolean; error: string; onOpenChange: (open: boolean) => void }) {
+  const outputs: ResultOutput[] = detail?.task?.outputs || detail?.task?.output?.assets || []
+  return <Dialog open={Boolean(log)} onOpenChange={onOpenChange}>
+    <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>{log?.model_id || '生成产物'}</DialogTitle>
+        <DialogDescription>{log ? `${new Date(log.created_at).toLocaleString()} · ${log.task_id || log.id}` : '查看原始生成文件'}</DialogDescription>
+      </DialogHeader>
+      {loading && <Loader2 className="mx-auto size-6 animate-spin" />}
+      {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
+      {!loading && detail && outputs.length > 0 && <div className={cn('grid gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
+        {outputs.map((output, index) => {
+          const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
+          const title = `生成${label}${outputs.length > 1 ? ` ${index + 1}` : ''}`
+          return <Card key={output.id} className="min-w-0"><CardContent className="space-y-3 p-3">
+            <p className="text-sm font-medium">{title}{output.filename ? ` · ${output.filename}` : ''}</p>
+            {output.type === 'image' && <img loading="lazy" src={output.url} alt={title} className="max-h-[62vh] w-full rounded-lg bg-muted/20 object-contain" />}
+            {output.type === 'video' && <video controls preload="metadata" src={output.url} className="max-h-[62vh] w-full rounded-lg bg-black" />}
+            {output.type === 'audio' && <audio controls preload="metadata" src={output.url} className="w-full" />}
+            <Button asChild size="sm"><a href={outputDownloadUrl(output.url)} download={output.filename || true}><Download className="size-4" />下载原文件</a></Button>
+          </CardContent></Card>
+        })}
+      </div>}
+      {!loading && detail && !outputs.length && <p className="text-sm text-muted-foreground">此请求没有可播放或下载的生成产物，完整任务数据仍可在详情中查看。</p>}
+    </DialogContent>
+  </Dialog>
 }
 
 export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () => void }) {
   const [logs, setLogs] = useState<LogRow[]>([]), [detail, setDetail] = useState<any>(null)
   const [selected, setSelected] = useState<string>('')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [previewLog, setPreviewLog] = useState<LogRow | null>(null), [previewDetail, setPreviewDetail] = useState<any>(null)
+  const [previewLoading, setPreviewLoading] = useState(false), [previewError, setPreviewError] = useState('')
   const [loading, setLoading] = useState(false), [error, setError] = useState('')
+  const [busy, setBusy] = useState<'delete' | 'download' | ''>('')
   const [revision, setRevision] = useState(0), [hasMore, setHasMore] = useState(false)
   const serial = useRef(0)
   const path = selected ? `/admin/requests/${encodeURIComponent(selected)}` : taskId ? `/admin/tasks/${encodeURIComponent(taskId)}/detail` : ''
   const list = async (append = false) => {
     setLoading(true); setError('')
-    try { const result = await api(`/admin/requests?limit=50&offset=${append ? logs.length : 0}`); setLogs(x => append ? [...x, ...result.data] : result.data); setHasMore(result.data.length === 50) }
-    catch(e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(false) }
+    try {
+      const result = await api(`/admin/requests?limit=50&offset=${append ? logs.length : 0}`)
+      setLogs(x => append ? [...x, ...result.data] : result.data)
+      setHasMore(result.data.length === 50)
+      if (!append) setSelectedIds([])
+    } catch(e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(false) }
+  }
+  const openPreview = async (log: LogRow) => {
+    setPreviewLog(log); setPreviewDetail(null); setPreviewError(''); setPreviewLoading(true)
+    try { setPreviewDetail(await api(`/admin/requests/${encodeURIComponent(log.id)}`)) }
+    catch(e) { setPreviewError(e instanceof Error ? e.message : String(e)) }
+    finally { setPreviewLoading(false) }
+  }
+  const toggleSelected = (id: string) => setSelectedIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
+  const allSelected = logs.length > 0 && logs.every(log => selectedIds.includes(log.id))
+  const toggleAll = () => setSelectedIds(allSelected ? [] : logs.map(log => log.id))
+  const downloadSelected = async () => {
+    if (!selectedIds.length || busy) return
+    setBusy('download'); setError('')
+    try {
+      const response = await fetch('/admin/requests/export', { method: 'POST', headers: { Accept: 'application/zip', 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: selectedIds }) })
+      if (!response.ok) {
+        let payload: any = {}
+        try { payload = await response.json() } catch { /* the server may return plain text */ }
+        const detail = payload?.error || payload?.detail
+        throw new Error(typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail || `HTTP ${response.status}`)
+      }
+      const url = URL.createObjectURL(await response.blob())
+      const anchor = document.createElement('a')
+      anchor.href = url; anchor.download = 'request-logs.zip'; document.body.appendChild(anchor); anchor.click(); anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      toast.success('请求日志归档已开始下载', { description: `已打包 ${selectedIds.length} 条记录` })
+    } catch(e) { setError(e instanceof Error ? e.message : String(e)); toast.error('下载请求日志失败', { description: e instanceof Error ? e.message : String(e) }) }
+    finally { setBusy('') }
+  }
+  const deleteSelected = async () => {
+    if (!selectedIds.length || busy) return
+    if (!window.confirm(`确定永久删除选中的 ${selectedIds.length} 条请求日志吗？任务、输入素材和输出文件会继续保留。`)) return
+    setBusy('delete'); setError('')
+    try {
+      const ids = [...selectedIds]
+      const result = await api('/admin/requests', { method: 'DELETE', body: JSON.stringify({ ids }) })
+      await list(false)
+      toast.success('请求日志已永久删除', { description: `已删除 ${result.count ?? ids.length} 条日志，原始任务和产物仍保留` })
+    } catch(e) { setError(e instanceof Error ? e.message : String(e)); toast.error('删除请求日志失败', { description: e instanceof Error ? e.message : String(e) }) }
+    finally { setBusy('') }
   }
   useEffect(() => { if (!path) { setDetail(null); void list() } }, [path, revision])
   useEffect(() => {
@@ -136,27 +219,32 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
     void load()
     return () => { stopped = true; clearTimeout(timer) }
   }, [path, revision])
-  return <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
-    {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-    {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
-      <div className="divide-y">{logs.map(log => {
-        const status = log.task?.status || log.status
-        return <button key={log.id} type="button" onClick={() => setSelected(log.id)} className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-muted/50 sm:gap-4">
-          <span className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
-          <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-2">
-              <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
-              <Badge variant={status === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(status)}</Badge>
-              <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+  return <>
+    <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。点击右侧缩略图可播放或下载原文件。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
+      {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
+      {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-1 py-3"><label className="flex items-center gap-2 text-sm"><Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="全选当前列表" /><span>全选当前列表</span>{selectedIds.length > 0 && <Badge variant="secondary">已选 {selectedIds.length}</Badge>}</label>{selectedIds.length > 0 && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void downloadSelected()}><Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}</Button><Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void deleteSelected()}><Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}</Button></div>}</div>
+        <div className="divide-y">{logs.map(log => {
+          const status = log.task?.status || log.status
+          return <div key={log.id} role="button" tabIndex={0} aria-label={`打开 ${log.model_id} 请求详情`} onClick={() => setSelected(log.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelected(log.id) } }} className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-1 py-3 text-left hover:bg-muted/50 sm:gap-4">
+            <span className="flex shrink-0 items-center" onClick={event => event.stopPropagation()}><Checkbox checked={selectedIds.includes(log.id)} onCheckedChange={() => toggleSelected(log.id)} aria-label={`选择 ${log.model_id} ${log.id}`} /></span>
+            <span className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2">
+                <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
+                <Badge variant={status === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(status)}</Badge>
+                <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+              </span>
+              <span className="mt-1 block truncate text-xs text-muted-foreground">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
+              {log.error_message && <span className="mt-1 block truncate text-xs text-destructive">{log.error_message}</span>}
             </span>
-            <span className="mt-1 block truncate text-xs text-muted-foreground">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
-            {log.error_message && <span className="mt-1 block truncate text-xs text-destructive">{log.error_message}</span>}
-          </span>
-          {log.preview ? <OutputPreview key={`${log.preview.url}-${revision}`} preview={log.preview} /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
-        </button>
-      })}</div>
-      {!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}
-      {hasMore && <Button className="mt-4 w-full" variant="outline" disabled={loading} onClick={() => void list(true)}>加载更多请求</Button>}
-    </CardContent></Card>}
-  </div>
+            {log.preview ? <OutputPreview preview={log.preview} onClick={() => void openPreview(log)} /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+          </div>
+        })}</div>
+        {!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}
+        {hasMore && <Button className="mt-4 w-full" variant="outline" disabled={loading || Boolean(busy)} onClick={() => void list(true)}>加载更多请求</Button>}
+      </CardContent></Card>}
+    </div>
+    <OutputDialog log={previewLog} detail={previewDetail} loading={previewLoading} error={previewError} onOpenChange={open => { if (!open) { setPreviewLog(null); setPreviewDetail(null); setPreviewError('') } }} />
+  </>
 }

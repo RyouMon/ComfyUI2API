@@ -34,10 +34,22 @@ def _decode_json(value: Any, default: Any) -> Any:
         return default
 
 
-def _provider_models(value: Any, fallback: Any = "") -> list[dict[str, str]]:
+def _positive_integer(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(value, float) and value != number:
+        return None
+    return number if number > 0 else None
+
+
+def _provider_models(value: Any, fallback: Any = "", *, strict: bool = False) -> list[dict[str, Any]]:
     """Normalize the provider model directory while retaining old rows."""
     items = _decode_json(value, value if isinstance(value, list) else [])
-    result: list[dict[str, str]] = []
+    result: list[dict[str, Any]] = []
     seen: set[str] = set()
     if isinstance(items, list):
         for item in items:
@@ -49,8 +61,20 @@ def _provider_models(value: Any, fallback: Any = "") -> list[dict[str, str]]:
                 name = str(item.get("name") or model).strip() or model
             else:
                 continue
+            max_tokens = _positive_integer(item.get("max_tokens")) if isinstance(item, dict) else None
+            context_length = _positive_integer(item.get("context_length")) if isinstance(item, dict) else None
+            if strict and isinstance(item, dict):
+                if item.get("max_tokens") not in (None, "") and max_tokens is None:
+                    raise ValueError(f"模型 {model or '未命名'} 的输出额度必须是正整数")
+                if item.get("context_length") not in (None, "") and context_length is None:
+                    raise ValueError(f"模型 {model or '未命名'} 的上下文长度必须是正整数")
             if model and model not in seen:
-                result.append({"model": model, "name": name})
+                normalized = {"model": model, "name": name}
+                if max_tokens is not None:
+                    normalized["max_tokens"] = max_tokens
+                if context_length is not None:
+                    normalized["context_length"] = context_length
+                result.append(normalized)
                 seen.add(model)
     if not result:
         model = str(fallback or "").strip()
@@ -324,8 +348,9 @@ class AdminStore:
         connection.execute(
             """
             DELETE FROM request_logs
-            WHERE rowid IN (
+            WHERE deleted = 0 AND rowid IN (
                 SELECT rowid FROM request_logs
+                WHERE deleted = 0
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT -1 OFFSET ?
             )
@@ -414,7 +439,8 @@ class AdminStore:
                 status TEXT NOT NULL DEFAULT 'accepted',
                 error_message TEXT,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at DESC);
             CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -440,6 +466,9 @@ class AdminStore:
             CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at, id);
             """
         )
+        request_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(request_logs)").fetchall()}
+        if "deleted" not in request_columns:
+            connection.execute("ALTER TABLE request_logs ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(video_models)").fetchall()}
         if "comfyui_instance_id" not in columns:
             connection.execute("ALTER TABLE video_models ADD COLUMN comfyui_instance_id TEXT")
@@ -810,7 +839,7 @@ class AdminStore:
             return None
         first = outputs[0]
         url = None
-        if first["type"] in {"image", "video"}:
+        if first["type"] in {"image", "video", "audio"}:
             url = f"/v1/tasks/{quote(task_id, safe='')}/outputs/{quote(first['id'], safe='')}?thumbnail=true"
         return {"type": first["type"], "url": url, "count": len(outputs)}
 
@@ -849,11 +878,65 @@ class AdminStore:
                        t.video_path AS task_video_path, t.deleted AS task_deleted,
                        t.error_code AS task_error_code, t.error_message AS task_error_message
                 FROM request_logs r LEFT JOIN tasks t ON t.id = r.task_id
+                WHERE r.deleted = 0
                 ORDER BY r.created_at DESC LIMIT ? OFFSET ?
                 """,
                 (limit, max(0, offset)),
             ).fetchall()
         return [self._log_summary(row) for row in rows]
+
+    def request_log_exports(self, log_ids: list[str]) -> list[dict[str, Any]]:
+        """Return active request records selected for a downloadable archive."""
+        if not log_ids:
+            return []
+        placeholders = ", ".join("?" for _ in log_ids)
+        with self._lock:
+            rows = self.connection.execute(
+                f"""
+                SELECT id, task_id, model_id, mode, status, error_message,
+                       input_json, normalized_json, ir_json, output_json,
+                       created_at, updated_at
+                FROM request_logs
+                WHERE deleted = 0 AND id IN ({placeholders})
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                log_ids,
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "task_id": row["task_id"],
+                "model_id": row["model_id"],
+                "mode": row["mode"],
+                "status": row["status"],
+                "error_message": row["error_message"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+                "input": self._decode_log_json(row["input_json"], {}),
+                "normalized": self._decode_log_json(row["normalized_json"], {}),
+                "context_ir": self._decode_log_json(row["ir_json"], None),
+                "output": self._decode_log_json(row["output_json"], None),
+            }
+            for row in rows
+        ]
+
+    def delete_request_logs(self, log_ids: list[str]) -> list[dict[str, Any]]:
+        """Permanently remove selected log rows while retaining task data and files."""
+        if not log_ids:
+            return []
+        placeholders = ", ".join("?" for _ in log_ids)
+        with self._lock:
+            rows = self.connection.execute(
+                f"SELECT id, task_id FROM request_logs WHERE id IN ({placeholders})",
+                log_ids,
+            ).fetchall()
+            if rows:
+                self.connection.execute(
+                    f"DELETE FROM request_logs WHERE id IN ({placeholders})",
+                    log_ids,
+                )
+                self.connection.commit()
+        return [{"id": row["id"], "task_id": row["task_id"]} for row in rows]
 
     def get_request_log(self, log_id: str) -> dict[str, Any] | None:
         """Return the complete request audit record with its task state."""
@@ -870,7 +953,7 @@ class AdminStore:
                        t.error_message AS task_error_message, t.stage AS task_stage,
                        t.cancel_json AS task_cancellation_json
                 FROM request_logs r LEFT JOIN tasks t ON t.id = r.task_id
-                WHERE r.id = ?
+                WHERE r.id = ? AND r.deleted = 0
                 """,
                 (log_id,),
             ).fetchone()
@@ -1131,7 +1214,7 @@ class AdminStore:
                 "video_models": int(self.connection.execute("SELECT COUNT(*) FROM video_models").fetchone()[0]),
                 "skills": int(self.connection.execute("SELECT COUNT(*) FROM prompt_skills").fetchone()[0]),
                 "system_prompts": int(self.connection.execute("SELECT COUNT(*) FROM system_prompts").fetchone()[0]),
-                "requests": int(self.connection.execute("SELECT COUNT(*) FROM request_logs").fetchone()[0]),
+                "requests": int(self.connection.execute("SELECT COUNT(*) FROM request_logs WHERE deleted = 0").fetchone()[0]),
             }
 
     def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
@@ -1187,7 +1270,11 @@ class AdminStore:
                 if "tls_verify" in provider_config and not isinstance(provider_config["tls_verify"], bool):
                     raise ValueError("LLM TLS 校验开关必须是 true 或 false")
                 model_value = payload.get("models", provider_config.get("models"))
-                models = _provider_models(model_value, payload.get("model", existing_raw.get("model", "")))
+                models = _provider_models(
+                    model_value,
+                    payload.get("model", existing_raw.get("model", "")),
+                    strict=True,
+                )
                 if not models:
                     raise ValueError("LLM 提供商至少需要配置一个模型")
                 provider_config["models"] = models

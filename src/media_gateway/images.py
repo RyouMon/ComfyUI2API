@@ -98,11 +98,15 @@ def build_image_graph(request: dict, uploaded_media: dict, task_id: str, index: 
             for name in list(inputs):
                 if name.startswith(prefix):
                     del inputs[name]
-            for i, ref in enumerate(uploaded_media.get("images", []), 1):
-                node_id = f"gateway_image_{i}"
+            # H3's Autogrow.TemplatePrefix starts at zero, even when an older
+            # API template binds image_1. The empty first socket otherwise
+            # breaks canvas import. Named-slot nodes such as Qwen start at 1.
+            first_slot = 0 if graph[nid]["class_type"] == "MiniMaxH3ImageConditioning" or field == prefix + "0" else 1
+            for i, ref in enumerate(uploaded_media.get("images", [])):
+                node_id = f"gateway_image_{i + 1}"
                 filename = "/".join(x for x in (ref.get("subfolder", ""), ref["name"]) if x)
                 graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": filename}}
-                inputs[prefix + str(i)] = [node_id, 0]
+                inputs[prefix + str(first_slot + i)] = [node_id, 0]
             applied.append({**binding, "value": len(uploaded_media.get("images", []))})
         elif key in values and values[key] is not None:
             inputs[field] = values[key]

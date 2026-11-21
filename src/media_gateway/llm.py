@@ -27,6 +27,39 @@ def _strip_json(value: str) -> str:
     return text
 
 
+def _positive_integer(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(value, float) and value != number:
+        return None
+    return number if number > 0 else None
+
+
+def _provider_config(provider: dict[str, Any]) -> dict[str, Any]:
+    config = provider.get("config_json")
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            config = {}
+    return config if isinstance(config, dict) else {}
+
+
+def _model_config(provider: dict[str, Any], model: str) -> dict[str, Any]:
+    config = _provider_config(provider)
+    values = provider.get("models")
+    if not isinstance(values, list):
+        values = config.get("models")
+    for item in values if isinstance(values, list) else []:
+        if isinstance(item, dict) and str(item.get("model") or item.get("id") or "").strip() == model:
+            return item
+    return {}
+
+
 class OpenAICompatibleClient:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -73,7 +106,7 @@ class OpenAICompatibleClient:
         provider: dict[str, Any],
         messages: list[dict[str, Any]],
         *,
-        max_tokens: int = 4096,
+        max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
     ) -> str:
         base_url = str(provider.get("base_url") or "").rstrip("/")
@@ -81,7 +114,19 @@ class OpenAICompatibleClient:
         if not base_url or not model:
             raise LLMError("LLM 供应商缺少接口地址或模型名称", "LLM_CONFIG_INVALID")
         api_key = str(provider.get("api_key") or "").strip()
-        config = provider.get("config_json") if isinstance(provider.get("config_json"), dict) else {}
+        config = _provider_config(provider)
+        model_config = _model_config(provider, model)
+        configured_context_length = model_config.get("context_length", config.get("context_length"))
+        context_length = _positive_integer(configured_context_length)
+        if configured_context_length not in (None, "") and context_length is None:
+            raise LLMError("LLM 上下文长度必须是正整数", "LLM_CONFIG_INVALID")
+        if max_tokens is None:
+            configured_max_tokens = model_config.get("max_tokens", config.get("max_tokens"))
+            max_tokens = _positive_integer(configured_max_tokens) or 4096
+        else:
+            max_tokens = _positive_integer(max_tokens)
+            if max_tokens is None:
+                raise LLMError("LLM 输出额度必须是正整数", "LLM_CONFIG_INVALID")
         source = str(config.get("source") or "").strip().lower()
         is_local_provider = provider.get("kind") == "local" or source == "localai"
         if not api_key and not is_local_provider:
@@ -97,6 +142,11 @@ class OpenAICompatibleClient:
             "temperature": 0.2,
             "top_p": 0.9,
             "max_tokens": max_tokens,
+        }
+        self.last_response_metadata = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "context_length": context_length,
         }
         # DeepSeek's OpenAI-compatible API defaults to thinking. A prompt adapter
         # needs a final caption; a reasoning-only reply can consume its entire budget.
@@ -140,9 +190,11 @@ class OpenAICompatibleClient:
             result = json.loads(response.content.decode("utf-8"))
             choice = result["choices"][0]
             self.last_response_metadata = {
+                "model": model,
                 "finish_reason": choice.get("finish_reason"),
                 "usage": result.get("usage", {}),
                 "max_tokens": max_tokens,
+                "context_length": context_length,
             }
             content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:

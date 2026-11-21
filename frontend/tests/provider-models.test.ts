@@ -31,3 +31,15 @@ test('provider model text is preserved while editing and normalized only for sav
     { model: 'model-b', name: 'model-b' },
   ])
 })
+
+test('model limits are preserved and normalized for save', () => {
+  const models = normalizeProviderModels([
+    { model: 'deepseek-chat', name: 'DeepSeek Chat', max_tokens: 8192, context_length: 32768 },
+    { model: 'legacy-model', name: 'Legacy', max_tokens: 0, context_length: 'not-a-number' },
+  ])
+
+  assert.deepEqual(providerModelsForSave(models), [
+    { model: 'deepseek-chat', name: 'DeepSeek Chat', max_tokens: 8192, context_length: 32768 },
+    { model: 'legacy-model', name: 'Legacy' },
+  ])
+})

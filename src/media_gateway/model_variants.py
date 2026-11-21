@@ -31,7 +31,18 @@ def provider_models(provider):
         else:
             continue
         if model and model not in seen:
-            result.append({"model": model, "name": name})
+            normalized = {"model": model, "name": name}
+            for key in ("max_tokens", "context_length"):
+                value = item.get(key) if isinstance(item, dict) else None
+                if isinstance(value, bool):
+                    continue
+                try:
+                    value = int(value) if value not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    value = None
+                if value is not None and value > 0:
+                    normalized[key] = value
+            result.append(normalized)
             seen.add(model)
     if not result and str(provider.get("model") or "").strip():
         model = str(provider["model"]).strip()

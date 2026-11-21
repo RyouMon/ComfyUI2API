@@ -1,20 +1,19 @@
 from __future__ import annotations
 import asyncio
-import io
 import json
 import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from PIL import Image
 from .comfy import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .admin_store import AdminStore
 from .audit import safe_json
 from .media import MediaInputError, externalize_inline_media, materialize_request, task_input_path
 from .storage import TaskStore, utc_now
-from .workflow import WorkflowError, build_graph
+from .workflow import WorkflowError, build_graph, order_custom_combo_inputs
 from .images import build_image_graph
+from .image_output import prepare_image_output
 from .context_ir import run_context_ir, LLMError
 from .image_ir import run_image_ir
 
@@ -290,6 +289,7 @@ class TaskManager:
                     graph, meta = build_image_graph(request, uploaded, task_id, iteration)
                 else:
                     graph, meta = build_graph(Path(str(request.get("workflow_template_path") or self.settings.workflow_template_path)), request=request, uploaded_media=uploaded, task_id=task_id, api_json=request.get("workflow_api_json"), input_bindings=request.get("workflow_input_bindings"))
+                order_custom_combo_inputs(graph)
                 (folder / "workflow.json").write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
                 (folder / "workflow_metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
                 async with self._locks[task_id]:
@@ -353,16 +353,8 @@ class TaskManager:
                     data = output.data
                     if kind == "image":
                         fmt = request.get("output_format", "png")
-                        with Image.open(io.BytesIO(data)) as image:
-                            image.load()
-                            info.update(width=image.width, height=image.height)
-                            if image.size != (request["width"], request["height"]):
-                                raise ComfyUIError(f"图片实际尺寸 {image.size} 与请求 {(request['width'], request['height'])} 不一致", "OUTPUT_DIMENSION_MISMATCH")
-                            if fmt == "jpeg":
-                                image = image.convert("RGB")
-                            dest = io.BytesIO()
-                            image.save(dest, format=fmt.upper())
-                            data = dest.getvalue()
+                        data = prepare_image_output(data, fmt, (request["width"], request["height"]))
+                        info.update(width=request["width"], height=request["height"])
                         ext, mime = "." + fmt, "image/" + fmt
                     else:
                         ext, mime = Path(output.filename).suffix or ".mp4", output.mime_type

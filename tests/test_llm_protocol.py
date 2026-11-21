@@ -47,3 +47,27 @@ async def test_truncated_reply_is_not_treated_as_a_complete_prompt(monkeypatch):
         await client.complete({'base_url':'http://provider/v1','model':'deepseek-flash','api_key':'test'}, [{'role':'user','content':'caption'}])
     assert error.value.code == 'LLM_OUTPUT_LIMIT'
     assert client.last_response_metadata['finish_reason'] == 'length'
+
+
+@pytest.mark.anyio
+async def test_model_level_output_and_context_limits_are_applied(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': 'OK'}}]})
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client_class(transport=httpx.MockTransport(handler), **kw))
+    client = OpenAICompatibleClient(SimpleNamespace(comfyui_timeout_seconds=10))
+    provider = {
+        'base_url': 'http://provider/v1',
+        'model': 'deepseek-chat',
+        'api_key': 'test',
+        'models': [{'model': 'deepseek-chat', 'name': 'DeepSeek Chat', 'max_tokens': 8192, 'context_length': 32768}],
+    }
+
+    assert await client.complete(provider, [{'role': 'user', 'content': 'caption'}]) == 'OK'
+    assert seen[0]['max_tokens'] == 8192
+    assert client.last_response_metadata['max_tokens'] == 8192
+    assert client.last_response_metadata['context_length'] == 32768

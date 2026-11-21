@@ -253,6 +253,18 @@ def _load_api_graph(api_json: Any) -> dict[str, Any]:
     return graph
 
 
+def order_custom_combo_inputs(graph: dict[str, Any]) -> None:
+    """Let the native canvas populate a CustomCombo's options before selecting one."""
+    for node in graph.values():
+        if node["class_type"] == "CustomCombo":
+            inputs = node["inputs"]
+            # The API importer applies widget callbacks in JSON order. Setting
+            # option1 after choice resets an otherwise valid selection to index 0.
+            for key in ("index", "choice"):
+                if key in inputs:
+                    inputs[key] = inputs.pop(key)
+
+
 def _default_bindings_for_graph(graph: dict[str, Any]) -> list[dict[str, str]]:
     candidates = [
         ('prompt', '8', 'value'),

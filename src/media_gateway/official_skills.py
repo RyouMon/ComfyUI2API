@@ -21,7 +21,7 @@ def read_official(path: str) -> str:
     item = next((x for x in manifest()["files"] if x["path"] == path), None)
     if item is None:
         raise ValueError("官方技能文件不存在")
-    data = (ROOT / path).read_bytes()
+    data = (ROOT / path).read_bytes().replace(b"\r\n", b"\n")
     if hashlib.sha256(data).hexdigest() != item["sha256"]:
         raise ValueError("官方技能文件完整性校验失败")
     return data.decode("utf-8")
