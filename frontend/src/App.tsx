@@ -1,7 +1,7 @@
 import { toast } from 'sonner'
-import { AppMark } from '@/components/AppMark'
+import { WorkspaceHeader } from '@/components/WorkspaceHeader'
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ComfyUIInstances, type ComfyUIInstance } from '@/components/ComfyUIInstances'
-import { ThemeToggle } from '@/components/ThemeToggle'
 import { useEffect, useState, type FormEvent } from 'react'
 import { AssistantGenerationChat } from '@/components/AssistantGenerationChat'
 import { ModelEditor } from '@/components/ModelEditor'
@@ -27,14 +27,11 @@ import {
   ImagePlus,
   KeyRound,
   Loader2,
-  LogOut,
   Music2,
   Menu,
-  MessageCircle,
   Play,
   Square,
   Upload,
-  X,
   Gauge,
   LayoutDashboard,
   Plus,
@@ -98,7 +95,8 @@ type Bootstrap = {
   maxMediaBytes: number
 }
 type Notice = { kind: 'ok' | 'error'; text: string }
-type SaveFunction = (path: string, method: string, payload: any, id?: string) => Promise<boolean>
+type SaveOptions = { refresh?: boolean }
+type SaveFunction = (path: string, method: string, payload: any, id?: string, options?: SaveOptions) => Promise<boolean>
 type RemoveFunction = (path: string, id: string) => Promise<void>
 
 function emptyWorkflow(): Workflow {
@@ -262,11 +260,37 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [authState, setAuthState] = useState<'checking' | 'required' | 'authenticated'>('checking')
   const openTask = (id: string) => { setLogTask(id); setActive('logs'); setMobileNavOpen(false); location.hash = 'logs/' + encodeURIComponent(id) }
-  useEffect(() => { const sync = () => { const route = readRoute(); setActive(route.page); setLogTask(route.taskId); setMobileNavOpen(false) }; window.addEventListener('hashchange', sync); return () => window.removeEventListener('hashchange', sync) }, [])
   const [busy, setBusy] = useState(false)
   const setNotice = (notice: Notice | null) => { if (notice) (notice.kind === 'ok' ? toast.success : toast.error)(notice.text) }
   const [selectedModel, setSelectedModel] = useState<VideoModel | null>(null)
   const [selectedProvider, setSelectedProvider] = useState<any | null>(null)
+  const [modelEditorDirty, setModelEditorDirty] = useState(false)
+
+  useEffect(() => {
+    if (!mobileNavOpen) return
+    const desktop = window.matchMedia('(min-width: 64rem)')
+    const closeOnDesktop = () => { if (desktop.matches) setMobileNavOpen(false) }
+    desktop.addEventListener('change', closeOnDesktop)
+    return () => desktop.removeEventListener('change', closeOnDesktop)
+  }, [mobileNavOpen])
+
+  useEffect(() => {
+    const sync = () => {
+      const route = readRoute()
+      if (active === 'models' && route.page !== 'models' && modelEditorDirty) {
+        if (!window.confirm('当前模型有未保存修改，确定离开吗？')) {
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#models`)
+          return
+        }
+        setModelEditorDirty(false)
+      }
+      setActive(route.page)
+      setLogTask(route.taskId)
+      setMobileNavOpen(false)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [active, modelEditorDirty])
 
   const login = async (password: string): Promise<string | null> => {
     try {
@@ -279,6 +303,7 @@ function App() {
   }
 
   const logout = async () => {
+    if (active === 'models' && modelEditorDirty && !window.confirm('当前模型有未保存修改，确定退出吗？')) return
     try { await fetch('/auth/logout', { method: 'POST', headers: { Accept: 'application/json' } }) } finally { setData(null); setAuthState('required') }
   }
 
@@ -295,7 +320,7 @@ function App() {
     try {
       const next = await api('/admin/bootstrap') as Bootstrap
       setData(next)
-      setSelectedModel((current) => current ? next.videoModels.find((item) => item.id === current.id) || null : current)
+      setSelectedModel((current) => current && !modelEditorDirty ? next.videoModels.find((item) => item.id === current.id) || null : current)
       setSelectedProvider((current: any) => current ? next.llmProviders.find((item) => item.id === current.id) || null : current)
       setNotice(null)
     } catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : '读取配置失败' }) } finally { setBusy(false) }
@@ -311,12 +336,12 @@ function App() {
   }, [])
   useEffect(() => { if (authState === 'authenticated') void refresh() }, [authState])
 
-  const save: SaveFunction = async (path, method, payload, id) => {
+  const save: SaveFunction = async (path, method, payload, id, options = {}) => {
     setBusy(true)
     const notification = toast.loading(method === 'DELETE' ? '正在删除…' : '正在保存…')
     try {
       await api(path + (id ? '/' + encodeURIComponent(id) : ''), { method, body: JSON.stringify(payload) })
-      await refresh()
+      if (options.refresh !== false) await refresh()
       toast.success(method === 'DELETE' ? '已删除' : '保存成功', { id: notification, description: payload.name || undefined })
       return true
     } catch (error) {
@@ -326,6 +351,8 @@ function App() {
   }
   const remove: RemoveFunction = async (path, id) => { if (!window.confirm('确定删除这项配置吗？')) return; await save(path, 'DELETE', {}, id) }
   const navigate = (id: RouteState['page']) => {
+    if (active === 'models' && id !== 'models' && modelEditorDirty && !window.confirm('当前模型有未保存修改，确定离开吗？')) return
+    if (id !== 'models') setModelEditorDirty(false)
     setActive(id)
     setLogTask('')
     setMobileNavOpen(false)
@@ -344,70 +371,69 @@ function App() {
   if (authState === 'checking') return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw className="text-primary size-6 animate-spin" /></div>
   if (authState === 'required') return <LoginScreen onLogin={login} />
   if (!data) return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw className="text-primary size-6 animate-spin" /></div>
-  const activeLabel = nav.find((item) => item.id === active)?.label || '设置概览'
-  return (<>
-    <div className={active === 'chat' ? 'flex h-svh min-h-0 flex-col overflow-hidden bg-muted/20' : 'hidden'} aria-hidden={active !== 'chat'}>
-      <header className="z-40 shrink-0 border-b bg-background/90 backdrop-blur">
-        <div className="mx-auto flex min-h-16 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-10">
-          <div className="flex min-w-0 items-center gap-3"><AppMark /><div className="min-w-0"><p className="truncate text-sm font-semibold">ComfyUI2API</p><p className="truncate text-xs text-muted-foreground">对话式媒体创作</p></div></div>
-          <div className="flex shrink-0 items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button><Button variant="default" size="sm" onClick={() => navigate('overview')}><Wrench className="size-4" />设置</Button><Button variant="ghost" size="sm" onClick={() => void logout()}><LogOut className="size-4" /><span className="hidden sm:inline">退出</span></Button></div>
-        </div>
-      </header>
-      <main className="mx-auto flex h-full min-h-0 w-full max-w-[1440px] flex-1 overflow-hidden px-3 py-0 sm:px-6 lg:px-10"><AssistantGenerationChat models={data.videoModels} maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024} onOpenTask={openTask} onOpenSettings={() => navigate('overview')} /></main>
+  const isChat = active === 'chat'
+  const title = isChat ? '对话式媒体创作' : nav.find(item => item.id === active)!.label
+  const settingsNavigation = <>
+    <nav aria-label="设置导航" className="space-y-1">
+      {nav.map(({ id, label, icon: Icon }) => (
+        <button key={id} type="button" aria-current={active === id ? 'page' : undefined}
+          onClick={() => navigate(id)}
+          className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-ring', active === id && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground')}>
+          <Icon aria-hidden="true" className="size-4" />{label}
+        </button>
+      ))}
+    </nav>
+    <div className="mt-8 rounded-xl border border-sidebar-border bg-sidebar-accent/40 p-4">
+      <p className="flex items-center gap-2 text-sm font-medium"><Gauge className="size-4" />运行状态</p>
+      <p className="mt-3 flex items-center gap-2 text-xs"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</p>
+      <p className="mt-2 text-xs text-sidebar-foreground/60">版本 {data.version}</p>
     </div>
-    {active !== 'chat' && <div className="bg-muted/20 min-h-svh overflow-x-hidden">
-      <div className="mx-auto flex min-h-svh max-w-[1600px]">
-        <aside className="bg-sidebar text-sidebar-foreground hidden h-svh w-64 shrink-0 overflow-y-auto border-r p-5 lg:sticky lg:top-0 lg:block">
-          <div className="flex items-center gap-3 px-2">
-            <AppMark />
-            <div className="min-w-0"><p className="truncate font-semibold">ComfyUI2API</p><p className="text-sidebar-foreground/60 truncate text-xs">创意生成 API 网关 for ComfyUI</p></div>
-          </div>
-          <div className="mt-8 space-y-1">
-            <button type="button" onClick={() => navigate('chat')} className="text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-3 rounded-lg border border-sidebar-border/70 px-3 py-2.5 text-sm transition"><MessageCircle className="size-4" />返回对话</button>
-            {nav.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => navigate(id)} className={cn('text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition', active === id && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}><Icon className="size-4" />{label}</button>)}
-          </div>
-          <div className="border-sidebar-border bg-sidebar-accent/40 mt-8 rounded-xl border p-4">
-            <div className="flex items-center gap-2 text-sm font-medium"><Gauge className="size-4" />运行状态</div>
-            <div className="mt-3 flex items-center gap-2 text-xs"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</div>
-            <p className="text-sidebar-foreground/60 mt-2 text-xs">版本 {data.version}</p>
-          </div>
-        </aside>
-        {mobileNavOpen && <div className="fixed inset-0 z-50 lg:hidden">
-          <button type="button" aria-label="关闭导航" className="absolute inset-0 bg-slate-950/45 backdrop-blur-[2px]" onClick={() => setMobileNavOpen(false)} />
-          <aside className="relative flex h-full w-[min(86vw,320px)] flex-col overflow-y-auto bg-sidebar p-5 text-sidebar-foreground shadow-2xl">
-            <div className="flex items-center justify-between gap-3 px-1">
-              <div className="flex min-w-0 items-center gap-3"><AppMark /><div className="min-w-0"><p className="truncate font-semibold">ComfyUI2API</p><p className="text-sidebar-foreground/60 truncate text-xs">创意生成 API 网关 for ComfyUI</p></div></div>
-              <button type="button" aria-label="关闭导航" className="text-sidebar-foreground/70 hover:bg-sidebar-accent rounded-lg p-2" onClick={() => setMobileNavOpen(false)}><X className="size-5" /></button>
-            </div>
-            <div className="mt-8 space-y-1">
-              {nav.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => navigate(id)} className={cn('text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm transition', active === id && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}><Icon className="size-4" />{label}</button>)}
-            </div>
-            <div className="border-sidebar-border bg-sidebar-accent/40 mt-8 rounded-xl border p-4"><div className="flex items-center gap-2 text-sm font-medium"><Gauge className="size-4" />运行状态</div><div className="mt-3 flex items-center gap-2 text-xs"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</div><p className="text-sidebar-foreground/60 mt-2 text-xs">版本 {data.version}</p></div>
+  </>
+
+  return (
+    <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-muted/20">
+      <WorkspaceHeader title={title} isChat={isChat}
+        onSwitchWorkspace={() => navigate(isChat ? 'overview' : 'chat')} onLogout={logout} />
+      {/* Keep the conversation and its composer mounted when opening settings. */}
+      <main aria-labelledby="workspace-title" className={cn('workspace-frame min-h-0 flex-1 overflow-hidden', isChat ? 'flex' : 'hidden')}>
+        <AssistantGenerationChat models={data.videoModels} maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024}
+          onOpenTask={openTask} onOpenSettings={() => navigate('overview')} />
+      </main>
+      {!isChat && (
+        <div className="workspace-frame flex min-h-0 flex-1">
+          <aside className="hidden w-64 shrink-0 overflow-y-auto border-r bg-sidebar px-3 py-4 text-sidebar-foreground lg:block">
+            {settingsNavigation}
           </aside>
-        </div>}
-        <main className="min-w-0 flex-1">
-          <div className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur lg:hidden">
-            <div className="flex min-h-14 items-center justify-between gap-3 px-3 sm:px-5">
-              <div className="flex min-w-0 items-center gap-2"><Button variant="ghost" size="icon" aria-label="打开导航" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)}><Menu className="size-5" /></Button><div className="min-w-0"><p className="truncate text-sm font-semibold">ComfyUI2API</p><p className="text-muted-foreground truncate text-[11px]">{activeLabel}</p></div></div>
-              <div className="flex shrink-0 items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="返回对话" onClick={() => navigate('chat')}><MessageCircle className="size-4" /><span className="hidden sm:inline">返回对话</span></Button><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} /><span className="hidden sm:inline">刷新</span></Button><Button variant="ghost" size="sm" aria-label="退出登录" onClick={() => void logout()}><LogOut className="size-4" /></Button></div>
+          <main aria-labelledby="workspace-title" className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex h-12 shrink-0 items-center lg:hidden">
+              <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+                <SheetTrigger asChild>
+                  <Button variant="ghost" size="sm" aria-label="打开设置导航"><Menu className="size-4" />设置导航</Button>
+                </SheetTrigger>
+                <SheetContent side="left" closeLabel="关闭导航" aria-describedby={undefined}
+                  className="w-[min(86vw,20rem)] overflow-y-auto bg-sidebar p-5 text-sidebar-foreground">
+                  <SheetTitle className="mb-4">设置导航</SheetTitle>
+                  {settingsNavigation}
+                </SheetContent>
+              </Sheet>
             </div>
-          </div>
-          <div className="min-w-0 overflow-x-hidden p-3 sm:p-6 lg:p-10">
-            <header className="mb-5 hidden items-start justify-between gap-4 lg:mb-7 lg:flex"><div className="min-w-0"><p className="text-muted-foreground truncate text-sm">设置 / {activeLabel}</p><h1 className="mt-1 truncate text-2xl font-semibold tracking-tight">{activeLabel}</h1></div><div className="flex items-center gap-2"><ThemeToggle /><Button variant="outline" size="sm" aria-label="返回对话" onClick={() => navigate('chat')}><MessageCircle className="size-4" />返回对话</Button><Button variant="outline" size="sm" aria-label="刷新" onClick={() => void refresh()} disabled={busy}><RefreshCw className={cn('size-4', busy && 'animate-spin')} />刷新</Button><Button variant="ghost" size="sm" aria-label="退出登录" onClick={() => void logout()}><LogOut className="size-4" /></Button></div></header>
-            <div className="mb-5 flex min-w-0 items-end justify-between gap-3 lg:hidden"><div className="min-w-0"><p className="text-muted-foreground truncate text-xs">控制台 / {activeLabel}</p><h1 className="mt-1 truncate text-xl font-semibold tracking-tight">{activeLabel}</h1></div><Badge variant="outline" className="shrink-0 text-[10px]">在线</Badge></div>
-            <div className={active === 'overview' ? 'min-w-0' : 'hidden'}><Overview data={data} onNavigate={navigate} /></div>
-            {active === 'models' && <ModelEditor data={data} value={selectedModel} setValue={setSelectedModel} save={save} remove={remove} />}
-            {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} onRefresh={refresh} />}
-            {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
-            {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
-            {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}
-            {active === 'security' && <SecurityPanel onPasswordChanged={handlePasswordChanged} />}
-            {active === 'developer' && <DeveloperPanel setNotice={setNotice} />}
-          </div>
-        </main>
-      </div>
-    </div>}
-  </>)
+            <div key={active} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <div className="min-w-0 pb-6 lg:py-6 lg:pl-6">
+                {active === 'overview' && <Overview data={data} onNavigate={navigate} />}
+                {active === 'models' && <ModelEditor data={data} value={selectedModel} setValue={setSelectedModel} save={save} remove={remove} onDirtyChange={setModelEditorDirty} onNavigate={navigate} onRefresh={refresh} />}
+                {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} onRefresh={refresh} />}
+                {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
+                {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
+                {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}
+                {active === 'security' && <SecurityPanel onPasswordChanged={handlePasswordChanged} />}
+                {active === 'developer' && <DeveloperPanel setNotice={setNotice} />}
+              </div>
+            </div>
+          </main>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: RouteState['page']) => void }) {

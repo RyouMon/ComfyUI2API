@@ -235,21 +235,34 @@ function UserMessage() {
 }
 
 function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: string; threadId: string }) {
-  const done = meta.status === 'completed' && Boolean(meta.videoUrl || meta.outputs?.length)
+  const done = meta.status === 'completed'
   const failed = meta.status === 'failed'
   const cancelled = meta.status === 'cancelled'
+  const active = !terminal(meta.status) && meta.status !== 'unknown'
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
+  const startedAt = parseTimestamp(meta.startedAt || meta.createdAt)
+  const finishedAt = parseTimestamp(meta.finishedAt)
+  const elapsedMs = startedAt && (active ? Math.max(0, now - startedAt) : finishedAt === undefined ? undefined : Math.max(0, finishedAt - startedAt))
+  const elapsedLabel = elapsedMs === undefined ? '时间待同步' : formatElapsed(elapsedMs)
+  const hasProgress = typeof meta.progress === 'number'
   return (
     <div className="space-y-3 pt-1">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">{done ? '生成结果' : failed ? '生成失败' : cancelled ? '任务已停止' : meta.status === 'unknown' ? '历史状态未记录' : '正在生成'}</span>
+        <h3 className="font-medium text-foreground">{done ? '生成结果' : failed ? '生成失败' : cancelled ? '任务已停止' : meta.status === 'unknown' ? '历史状态未记录' : '正在生成'}</h3>
         <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
       </div>
-      {!done && !failed && !cancelled && meta.status !== 'unknown' && <div className="space-y-2"><div className="flex justify-between text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{meta.progress ?? 0}%</span></div><progress className="h-1.5 w-full accent-primary" max={100} value={meta.progress ?? 0} /></div>}
+      {active && <div className="space-y-2"><div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{hasProgress ? `${Math.round(meta.progress!)}%` : '进度待同步'} · 已等待 {elapsedLabel}</span></div>{hasProgress ? <progress aria-label="生成进度" className="h-1.5 w-full accent-primary" max={100} value={meta.progress!} /> : <div role="progressbar" aria-label="生成进度" aria-valuetext={`${stateLabel(meta.stage)}，进度待同步`} className="h-1.5 w-full overflow-hidden rounded-full bg-muted"><span className="block h-full w-2/5 rounded-full bg-primary/70 motion-safe:animate-[progress-indeterminate_1.8s_ease-in-out_infinite]" /></div>}<div className="flex flex-wrap gap-x-3 text-[11px] text-muted-foreground/80"><span>{meta.updatedAt ? `最近更新 ${formatClock(meta.updatedAt)}` : '最近更新时间待同步'}</span>{meta.syncError && <span role="status" className="text-destructive">{meta.syncError}</span>}</div></div>}
+      {!active && <p className="text-xs text-muted-foreground">总耗时 {elapsedMs === undefined ? '待同步' : elapsedLabel}{meta.updatedAt ? ` · 最近更新 ${formatClock(meta.updatedAt)}` : ''}</p>}
       {failed && <p role="alert" className="break-words rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{meta.error || '生成任务失败，未返回具体错误。'}</p>}
       {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o => o.type === 'image').map(output => <ChatMedia key={output.id} source={{ kind: 'image', name: output.filename, url: output.url }} />)}</div>}
       {meta.videoUrl && <ChatMedia source={{ kind: 'video', name: meta.outputs?.find(output => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`, url: meta.videoUrl }} />}
       {meta.outputs?.filter(output => output.type === 'audio').map(output => <ChatMedia key={output.id} source={{ kind: 'audio', name: output.filename, url: output.url }} />)}
-      {meta.syncError && <p className="break-words text-sm text-amber-700 dark:text-amber-300">{meta.syncError}</p>}
+      {!active && meta.syncError && <p className="break-words text-sm text-amber-700 dark:text-amber-300">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
@@ -260,12 +273,31 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
   )
 }
 
+
+function parseTimestamp(value?: string): number | undefined {
+  if (!value) return undefined
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? timestamp : undefined
+}
+
+function formatElapsed(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return minutes > 0 ? `${minutes}分 ${seconds.toString().padStart(2, '0')}秒` : `${seconds}秒`
+}
+
+function formatClock(value: string): string {
+  const timestamp = parseTimestamp(value)
+  return timestamp === undefined ? '时间待同步' : new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(timestamp)
+}
+
 function ChatEmptyState({ onSelect }: { onSelect: () => void }) {
   return (
     <ThreadPrimitive.Empty>
       <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pb-8 pt-[clamp(4rem,16vh,10rem)] text-center sm:pb-12">
         <p className="mb-4 text-[11px] font-medium uppercase tracking-[0.28em] text-muted-foreground">ComfyUI2API</p>
-        <h1 className="text-3xl font-semibold tracking-[-0.04em] text-foreground sm:text-5xl">你想创作什么？</h1>
+        <h2 className="text-3xl font-semibold tracking-[-0.04em] text-foreground sm:text-5xl">你想创作什么？</h2>
         <div className="mt-8 flex flex-wrap justify-center gap-2"><Suggestion text="雨夜街角的固定镜头" onSelect={onSelect} /><Suggestion text="橘猫回头看向镜头" onSelect={onSelect} /><Suggestion text="柔和光线下的产品展示" onSelect={onSelect} /></div>
       </div>
     </ThreadPrimitive.Empty>
@@ -379,6 +411,7 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
       onDrop={handleDrop}
       className={cn("relative mx-auto flex w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-border/80 bg-background shadow-[0_24px_70px_-38px_rgb(15_23_42_/_0.35)] transition-shadow focus-within:shadow-[0_26px_80px_-38px_rgb(15_23_42_/_0.48)]", isDragging && "border-primary/70 ring-2 ring-primary/20")}
     >
+      <h2 className="sr-only">生成输入</h2>
       {isDragging && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[28px] border-2 border-dashed border-primary/70 bg-primary/[0.06] text-sm font-medium text-primary"><span className="rounded-full bg-background/90 px-4 py-2 shadow-sm">释放以上传素材</span></div>}
       <div className="flex min-h-16 items-center gap-2 px-3 pt-3 sm:px-4">
         <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
@@ -545,7 +578,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
         setRegenerateNotice(`未提交生成：${error instanceof Error ? error.message : String(error)}`)
         throw error
       }
-      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p=>p.id===currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
+      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', createdAt: now, userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p=>p.id===currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
       try {
         setRegenerateNotice('')
         await chatStore.appendPair(threadId, user, assistant)
@@ -580,7 +613,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
         <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{'--sidebar-width':'15rem'} as React.CSSProperties}>
           <ConversationSidebar />
           <ThreadPrimitive.Root className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex h-12 shrink-0 items-center gap-2 px-3"><SidebarTrigger aria-label="切换会话列表" title="切换会话列表"/><span className="min-w-0 truncate text-xs text-muted-foreground">{state.threads.find(t=>t.id===threadId)?.title || '新会话'}</span></div>
+            <div className="flex h-12 shrink-0 items-center gap-2 px-3"><SidebarTrigger aria-label="切换会话列表" title="切换会话列表"/><h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">{state.threads.find(t=>t.id===threadId)?.title || '新会话'}</h2></div>
             <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 sm:px-4">
               <ChatEmptyState onSelect={focusComposer} />
               <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />

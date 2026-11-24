@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-23T00:00:00+08:00",
+  "title": "Design System: ComfyUI2API",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": ["oklch(0.15 0.01 260)", "oklch(0.25 0.01 260)", "oklch(0.4 0.008 260)", "oklch(0.55 0.006 260)", "oklch(0.7 0.004 260)", "oklch(0.82 0.003 260)", "oklch(0.92 0.002 260)", "oklch(1 0 0)"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Deep Background",
+        "canonical": "oklch(0.129 0.042 264.695)",
+        "tonalRamp": ["oklch(0.129 0.042 264.695)", "oklch(0.2 0.04 265)", "oklch(0.3 0.035 265)", "oklch(0.42 0.03 265)", "oklch(0.55 0.025 265)", "oklch(0.68 0.018 265)", "oklch(0.82 0.01 265)", "oklch(0.95 0.004 265)"]
+      },
+      "deep-sea": {
+        "role": "primary",
+        "displayName": "Deep Sea Ink",
+        "canonical": "oklch(0.208 0.042 265.755)",
+        "tonalRamp": ["oklch(0.15 0.035 266)", "oklch(0.208 0.042 265.755)", "oklch(0.3 0.04 266)", "oklch(0.42 0.035 266)", "oklch(0.55 0.025 266)", "oklch(0.68 0.018 266)", "oklch(0.82 0.01 266)", "oklch(0.95 0.004 266)"]
+      },
+      "surface-soft": {
+        "role": "neutral",
+        "displayName": "Soft Surface",
+        "canonical": "oklch(0.968 0.007 247.896)",
+        "tonalRamp": ["oklch(0.2 0.02 248)", "oklch(0.3 0.018 248)", "oklch(0.42 0.014 248)", "oklch(0.55 0.012 248)", "oklch(0.68 0.01 248)", "oklch(0.8 0.008 248)", "oklch(0.9 0.006 248)", "oklch(0.968 0.007 247.896)"]
+      },
+      "action-teal": {
+        "role": "secondary",
+        "displayName": "Action Teal",
+        "canonical": "#76aca6",
+        "tonalRamp": ["#102524", "#193d3a", "#28605a", "#3d8078", "#76aca6", "#9dc9c3", "#c6e2de", "#ecf7f5"]
+      },
+      "action-teal-bright": {
+        "role": "secondary",
+        "displayName": "Action Teal Bright",
+        "canonical": "#99f6e4",
+        "tonalRamp": ["#12302c", "#1d514a", "#2c756a", "#4eaa9c", "#74d4c4", "#99f6e4", "#c7fff5", "#effffc"]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Danger",
+        "canonical": "oklch(0.577 0.245 27.325)",
+        "tonalRamp": ["oklch(0.2 0.12 27)", "oklch(0.3 0.16 27)", "oklch(0.4 0.2 27)", "oklch(0.5 0.23 27)", "oklch(0.577 0.245 27.325)", "oklch(0.7 0.19 27)", "oklch(0.82 0.12 27)", "oklch(0.94 0.04 27)"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Creation Display",
+        "purpose": "The primary question in the generation conversation."
+      },
+      "label": {
+        "displayName": "Workbench Label",
+        "purpose": "Form labels, helper text and task metadata."
+      }
+    },
+    "shadows": [
+      {
+        "name": "card-low",
+        "value": "0 1px 2px rgb(15 23 42 / 0.06)",
+        "purpose": "Quiet separation for ordinary cards and controls."
+      },
+      {
+        "name": "composer-focus",
+        "value": "0 12px 36px -18px rgb(12 29 32 / .35)",
+        "purpose": "Focused depth for the dark generation composer."
+      },
+      {
+        "name": "overlay",
+        "value": "0 25px 50px -12px rgb(15 23 42 / .25)",
+        "purpose": "Separation for mobile navigation and temporary overlays."
+      }
+    ],
+    "motion": [
+      {
+        "name": "state-standard",
+        "value": "150ms ease",
+        "purpose": "Short transitions for hover, focus and control state changes."
+      },
+      {
+        "name": "collapse",
+        "value": "300ms ease-out",
+        "purpose": "Opening and closing collapsible configuration sections."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The main action for saving, opening or submitting a task.",
+      "html": "<button class=\"ds-btn-primary\">开始生成</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; justify-content:center; gap:.5rem; height:2.25rem; padding:.5rem 1rem; border:0; border-radius:.5rem; background:var(--deep-sea, oklch(.208 .042 265.755)); color:var(--paper, oklch(1 0 0)); font:500 .875rem/1.25 ui-sans-serif,system-ui,sans-serif; transition:background-color 150ms ease, box-shadow 150ms ease; } .ds-btn-primary:hover { filter:brightness(.92); } .ds-btn-primary:focus-visible { outline:3px solid color-mix(in oklab, var(--focus, oklch(.704 .04 256.788)) 50%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "A secondary action that stays visible without competing with the primary action.",
+      "html": "<button class=\"ds-btn-outline\">打开设置</button>",
+      "css": ".ds-btn-outline { display:inline-flex; align-items:center; justify-content:center; gap:.5rem; height:2.25rem; padding:.5rem 1rem; border:1px solid var(--line, oklch(.929 .013 255.508)); border-radius:.5rem; background:transparent; color:var(--ink, oklch(.129 .042 264.695)); font:500 .875rem/1.25 ui-sans-serif,system-ui,sans-serif; transition:background-color 150ms ease,color 150ms ease; } .ds-btn-outline:hover { background:var(--surface-soft, oklch(.968 .007 247.896)); } .ds-btn-outline:focus-visible { outline:3px solid color-mix(in oklab, var(--focus, oklch(.704 .04 256.788)) 50%, transparent); outline-offset:2px; }"
+    },
+    {
+      "name": "Workbench Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "A quiet surface for grouped settings, summaries and operational details.",
+      "html": "<section class=\"ds-card\"><h2>设置概览</h2><p>管理生成模型与运行环境。</p></section>",
+      "css": ".ds-card { padding:1.5rem; border:1px solid var(--line, oklch(.929 .013 255.508)); border-radius:.875rem; background:var(--paper, oklch(1 0 0)); color:var(--ink, oklch(.129 .042 264.695)); box-shadow:0 1px 2px rgb(15 23 42 / .06); } .ds-card h2 { margin:0; font:600 1rem/1.25 ui-sans-serif,system-ui,sans-serif; } .ds-card p { margin:.375rem 0 0; color:var(--muted-ink, oklch(.554 .046 257.417)); font:400 .875rem/1.5 ui-sans-serif,system-ui,sans-serif; }"
+    },
+    {
+      "name": "Workbench Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A compact field for configuration and model input.",
+      "html": "<label class=\"ds-field\"><span>模型名称</span><input placeholder=\"输入模型名称\" /></label>",
+      "css": ".ds-field { display:flex; flex-direction:column; gap:.5rem; color:var(--ink, oklch(.129 .042 264.695)); font:500 .75rem/1.25 ui-sans-serif,system-ui,sans-serif; } .ds-field input { height:2.25rem; width:100%; padding:.5rem .75rem; border:1px solid var(--line, oklch(.929 .013 255.508)); border-radius:.5rem; background:transparent; color:inherit; font:400 .875rem/1.5 ui-sans-serif,system-ui,sans-serif; outline:none; transition:border-color 150ms ease,box-shadow 150ms ease; } .ds-field input::placeholder { color:var(--muted-ink, oklch(.554 .046 257.417)); } .ds-field input:focus-visible { border-color:var(--action-teal, #76aca6); box-shadow:0 0 0 3px color-mix(in oklab, var(--action-teal, #76aca6) 24%, transparent); }"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "sidebar-navigation",
+      "description": "A persistent desktop route list for operational settings.",
+      "html": "<nav class=\"ds-sidebar\"><a class=\"ds-nav-active\" href=\"#overview\">设置概览</a><a href=\"#models\">生成模型</a></nav>",
+      "css": ".ds-sidebar { display:flex; flex-direction:column; gap:.25rem; width:16rem; padding:1.25rem; background:var(--deep-sea, oklch(.208 .042 265.755)); color:var(--paper, oklch(1 0 0)); } .ds-sidebar a { display:flex; align-items:center; min-height:2.5rem; padding:.625rem .75rem; border-radius:.5rem; color:color-mix(in oklab, currentColor 72%, transparent); text-decoration:none; font:400 .875rem/1.25 ui-sans-serif,system-ui,sans-serif; transition:background-color 150ms ease,color 150ms ease; } .ds-sidebar a:hover,.ds-sidebar .ds-nav-active { background:color-mix(in oklab, var(--action-teal, #76aca6) 18%, transparent); color:var(--paper, oklch(1 0 0)); } .ds-sidebar a:focus-visible { outline:2px solid var(--action-teal-bright, #99f6e4); outline-offset:2px; }"
+    },
+    {
+      "name": "Creation Composer",
+      "kind": "custom",
+      "refersTo": "creation-composer",
+      "description": "The focused surface that combines natural-language input, media references and generation controls.",
+      "html": "<form class=\"ds-composer\"><textarea placeholder=\"描述你想创作的内容…\"></textarea><div class=\"ds-composer-tools\"><span>模型</span><span>参考素材</span><button>生成</button></div></form>",
+      "css": ".ds-composer { padding:1rem; border:1px solid #354248; border-radius:.875rem; background:#1e292e; color:#cad2d5; box-shadow:0 12px 36px -18px rgb(12 29 32 / .35); } .ds-composer textarea { display:block; width:100%; min-height:7rem; resize:vertical; border:0; background:transparent; color:#f4fbfa; outline:none; font:400 1rem/1.5 ui-sans-serif,system-ui,sans-serif; } .ds-composer textarea::placeholder { color:#8fa1a3; } .ds-composer:focus-within { border-color:#76aca6; } .ds-composer-tools { display:flex; align-items:center; gap:.5rem; margin-top:.75rem; color:#99e1d7; font:500 .75rem/1.25 ui-sans-serif,system-ui,sans-serif; } .ds-composer-tools button { margin-left:auto; height:2.25rem; padding:.5rem 1rem; border:0; border-radius:.5rem; background:#99f6e4; color:#102524; font:600 .875rem/1 ui-sans-serif,system-ui,sans-serif; } .ds-composer-tools button:focus-visible { outline:2px solid #99f6e4; outline-offset:2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "沉浸创作工作台",
+    "overview": "ComfyUI2API 的界面把复杂的生成能力组织成一张安静、连续的创作工作台。生成对话是最直接的入口，管理台负责承载模型、工作流、实例和日志等操作。视觉系统用冷色深海青灰建立工作环境，用清晰的中性色层级保持长时间使用时的可读性。\n\n沉浸感来自工作流的连续性和媒体结果的存在感，而不是装饰堆叠。深色生成编辑器、柔和的表面分层、适度的圆角和明确的青绿色动作状态共同形成当前界面的识别度。浅色主题与深色主题共享同一套语义角色，避免切换主题后操作含义变化。",
+    "keyCharacteristics": [
+      "深海青灰的中性工作环境",
+      "以对话和媒体结果为中心的空间组织",
+      "低噪音的卡片和表单层级",
+      "青绿色只承担生成、焦点和拖拽等动作信号",
+      "紧凑但可扫描的管理台信息密度"
+    ],
+    "rules": [
+      {
+        "name": "The Workbench Rule",
+        "body": "每个视觉层级都应帮助用户继续描述、配置、生成或检查结果。无法支持这些动作的装饰应被移除。",
+        "section": "overview"
+      },
+      {
+        "name": "The Action Color Rule",
+        "body": "青绿色只用于用户正在执行或即将执行的动作。普通导航、卡片装饰和静态说明保持在深海青灰与中性色范围内。",
+        "section": "colors"
+      },
+      {
+        "name": "The Quiet Hierarchy Rule",
+        "body": "标题通过尺寸和字重建立层级，辅助说明通过颜色和尺寸退后。不要同时用大字号、粗字重、全大写和高饱和颜色争夺注意力。",
+        "section": "typography"
+      },
+      {
+        "name": "The Continuous Canvas Rule",
+        "body": "生成对话应保持一个连续的创作空间。控制项可以折叠或压缩，但不能让用户在生成输入、参考素材和结果之间失去上下文。",
+        "section": "layout"
+      },
+      {
+        "name": "The Layered Surface Rule",
+        "body": "每一层深度都必须回答它与当前任务的关系。卡片用于分组，弹出层用于临时决策，阴影用于脱离页面的元素。不要用阴影替代信息层级。",
+        "section": "elevation"
+      },
+      {
+        "name": "The Soft Edge Rule",
+        "body": "圆角用于表达同一工作区中的容器关系。避免把每一项文字和每一个状态都包成胶囊形标签。",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "用深海青灰和中性色维持长时间操作的安静背景。",
+      "用青绿色强调生成、拖拽、聚焦和当前动作。",
+      "让输入、生成、结果和任务状态保持连续的空间关系。",
+      "用卡片和分层表面组织管理台信息。",
+      "为加载、失败、取消、空状态和禁用状态提供清晰反馈。",
+      "在用户生成界面使用易懂的自然语言，在管理界面保留必要的技术术语。"
+    ],
+    "donts": [
+      "不要加入无功能目的的渐变、发光、装饰性插画或背景图案。",
+      "不要让每个控件都使用高饱和青绿色。",
+      "不要用厚重阴影、过多边框或多层卡片制造复杂感。",
+      "不要把生成对话做成普通后台表单，让输入和结果失去创作连续性。",
+      "不要把 ComfyUI 节点 ID、原生 prompts 结构和工作流内部字段暴露给普通生成用户。",
+      "不要通过纯颜色区分成功、运行中和错误状态，必须同时提供文字、图标或结构信号。"
+    ]
+  }
+}

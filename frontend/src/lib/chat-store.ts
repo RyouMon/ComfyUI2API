@@ -2,7 +2,8 @@ import type { ThreadMessageLike } from '@assistant-ui/react'
 
 export type ChatConfig = { modelId: string; irProviderId?: string; apiModelId?: string; contextIR?: boolean; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string }
 export type TaskMeta = {
-  version?: number; outputs?: {id:string;type:string;url:string;filename:string}[]; taskId?: string; status?: string; stage?: string; progress?: number; videoUrl?: string; error?: string;
+  version?: number; outputs?: {id:string;type:string;url:string;filename:string}[]; taskId?: string; status?: string; stage?: string; progress?: number | null; videoUrl?: string; error?: string;
+  createdAt?: string; updatedAt?: string; startedAt?: string; finishedAt?: string;
   modelName?: string; userMessageId?: string; requestConfig?: ChatConfig; cancelRequested?: boolean;
   syncError?: string; recoveryParentId?: string; legacy?: boolean
 }
@@ -250,7 +251,9 @@ export class ChatStore {
       if (!meta.legacy && finished(meta.status) && meta.status !== task.status) return
       if (task.version && meta.version && task.version < meta.version) return
       const error = typeof task.error === 'string' ? task.error : task.error?.message
-      const next: TaskMeta = { ...meta, taskId: task.id, status: task.status, stage: task.stage, progress: task.progress || 0, videoUrl: task.outputs?.find((o: any) => o.type === 'video')?.url || task.video_url || meta.videoUrl, outputs: task.outputs || meta.outputs, version: task.version || meta.version, error, syncError: undefined }
+      const rawProgress = task.progress === undefined ? meta.progress : task.progress
+      const progress = rawProgress === 0 && !finished(task.status) ? null : rawProgress
+      const next: TaskMeta = { ...meta, taskId: task.id, status: task.status, stage: task.stage, progress: typeof progress === 'number' ? progress : null, createdAt: task.created_at || meta.createdAt || message.createdAt, updatedAt: task.updated_at || meta.updatedAt || message.createdAt, startedAt: task.started_at || meta.startedAt, finishedAt: task.finished_at || meta.finishedAt, videoUrl: task.outputs?.find((o: any) => o.type === 'video')?.url || task.video_url || meta.videoUrl, outputs: task.outputs || meta.outputs, version: task.version ?? meta.version, error, syncError: undefined }
       if (JSON.stringify(next) === JSON.stringify(meta)) return
       const text = task.status === 'completed' ? '生成完成，可以直接预览或下载。' : task.status === 'failed' ? `生成任务失败：${error || '未返回具体错误。'}` : task.status === 'cancelled' ? '任务已停止。' : '任务已提交，正在处理。'
       return { ...message, content: [{ type: 'text', text }], status: { type: 'complete', reason: 'stop' }, metadata: { ...message.metadata, custom: next } }

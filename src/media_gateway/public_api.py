@@ -22,7 +22,7 @@ from comfyui2api_contract.models import (ImageGenerationRequest, VideoGeneration
 from .models import VideoRequest, normalize_video_request, workflow_summaries
 from .images import normalize_image_request, source_value
 from .capabilities import model_capabilities
-from .tasks import TERMINAL_STATUSES
+from .tasks import TERMINAL_STATUSES, reported_progress
 from .audit import safe_json, read_json, task_outputs
 from .model_variants import variants, resolve_model, ir_snapshot
 from .auth import require_auth
@@ -88,7 +88,7 @@ def task_view(row):
         if remote.get("state") == "error":
             cancellation["error"] = {"code": remote.get("code", "CANCEL_FAILED"), "message": remote.get("message", "取消失败"), "retryable": True}
     return {"id": row["id"], "object": "generation.task", "type": row["object"], "model": row["model"], "status": "running" if row["status"] == "in_progress" else row["status"],
-            "stage": stage, "progress": row["progress"], "version": row.get("version", 1), "created_at": row["created_at"], "updated_at": row["updated_at"], "started_at": row.get("started_at"), "finished_at": row.get("completed_at"),
+            "stage": stage, "progress": reported_progress(row), "version": row.get("version", 1), "created_at": row["created_at"], "updated_at": row["updated_at"], "started_at": row.get("started_at"), "finished_at": row.get("completed_at"),
             "outputs": outputs, "error": {"code": row["error_code"] or "GENERATION_FAILED", "message": row["error_message"] or "生成失败", "retryable": False} if row["status"] == "failed" else None,
             "cancellation": cancellation, "metadata": request.get("metadata", {})}
 

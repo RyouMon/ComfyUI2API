@@ -131,7 +131,7 @@ def test_history_polling_still_completes_when_websocket_is_unavailable():
         finally:
             await client.close()
         assert [item.data for item in outputs] == [b"video"]
-        assert values == [1, 99]
+        assert values == []
 
     asyncio.run(run())
 

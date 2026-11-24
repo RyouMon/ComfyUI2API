@@ -248,10 +248,6 @@ class ComfyUIClient:
         ) if progress_callback is not None else None
         deadline = asyncio.get_running_loop().time() + self.settings.task_timeout_seconds
         try:
-            if progress_callback is not None:
-                # A task has started once the upstream prompt is accepted;
-                # actual percentages arrive from websocket progress events.
-                await progress_callback(1)
             while True:
                 if should_stop is not None and should_stop():
                     return []
@@ -280,8 +276,6 @@ class ComfyUIClient:
                             )
                         )
                     if downloaded:
-                        if progress_callback is not None:
-                            await progress_callback(99)
                         return downloaded
                 if status_name in {"success", "completed", "done"} and status.get("completed") and not files:
                     raise ComfyUIError("ComfyUI 已完成，但指定输出节点没有返回产物", "COMFYUI_NO_OUTPUT")

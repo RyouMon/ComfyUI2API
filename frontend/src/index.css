@@ -38,6 +38,10 @@
   }
 }
 
+@utility workspace-frame {
+  @apply mx-auto w-full max-w-[1440px] px-3 sm:px-6 lg:px-10;
+}
+
 @utility container {
   margin-inline: auto;
   padding-inline: 2rem;
@@ -116,4 +120,9 @@
   overflow: auto;
   resize: vertical;
   white-space: pre;
+}
+
+@keyframes progress-indeterminate {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(280%); }
 }

@@ -43,6 +43,36 @@ test('late task responses remain bound to their own thread and message, even wit
   assert.equal(store.getMessage('A', 'a')!.metadata.custom.status, 'completed')
 })
 
+test('task updates retain nullable progress and server timestamps', async () => {
+  const store = await make()
+  await store.appendPair('A', user(), reply())
+  await store.updateTask('A', 'a', {
+    id: 'task-A',
+    status: 'queued',
+    stage: 'queued',
+    progress: 0,
+    version: 2,
+    created_at: '2026-11-23T12:00:00Z',
+    updated_at: '2026-11-23T12:00:03Z',
+  })
+  const queued = store.getMessage('A', 'a')!.metadata.custom
+  assert.equal(queued.progress, null)
+  assert.equal(queued.createdAt, '2026-11-23T12:00:00Z')
+  assert.equal(queued.updatedAt, '2026-11-23T12:00:03Z')
+  await store.updateTask('A', 'a', {
+    id: 'task-A',
+    status: 'completed',
+    stage: 'finished',
+    progress: 100,
+    version: 3,
+    updated_at: '2026-11-23T12:01:00Z',
+    finished_at: '2026-11-23T12:01:00Z',
+  })
+  const completed = store.getMessage('A', 'a')!.metadata.custom
+  assert.equal(completed.progress, 100)
+  assert.equal(completed.finishedAt, '2026-11-23T12:01:00Z')
+})
+
 test('failed atomic save leaves neither an orphan response nor a partial user message', async () => {
   const store = await make()
   const invalid = reply()

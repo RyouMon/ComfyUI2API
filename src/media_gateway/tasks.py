@@ -19,13 +19,23 @@ from .image_ir import run_image_ir
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
+
+def reported_progress(row: dict[str, Any]) -> int | None:
+    """Expose a percentage only after a measured value or terminal result exists."""
+    value = row.get("progress")
+    if value is None:
+        return None
+    if row.get("status") not in TERMINAL_STATUSES and int(value) <= 0:
+        return None
+    return int(value)
+
 def task_payload(row: dict[str, Any]) -> dict[str, Any]:
     result = {
         "id": row["id"],
         "object": row["object"],
         "model": row["model"],
         "status": row["status"],
-        "progress": row["progress"],
+        "progress": reported_progress(row),
         "seconds": row["seconds"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],

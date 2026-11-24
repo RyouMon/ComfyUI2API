@@ -89,7 +89,7 @@ class ChatJobs {
     await chatStore.patchMessage(message.threadId, message.id, current => current.metadata.custom.legacy ? { ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, legacy: false } } } : undefined)
   }
   private async fail(message: ChatMessage, error: string, status = 'failed') {
-    await chatStore.patchMessage(message.threadId, message.id, current => ({ ...current, status: { type: 'complete', reason: 'stop' }, content: [{ type: 'text', text: error }], metadata: { ...current.metadata, custom: { ...current.metadata.custom, status, stage: status, error: status === 'failed' ? error : undefined, syncError: undefined } } }))
+    await chatStore.patchMessage(message.threadId, message.id, current => { const finishedAt = new Date().toISOString(); return { ...current, status: { type: 'complete', reason: 'stop' }, content: [{ type: 'text', text: error }], metadata: { ...current.metadata, custom: { ...current.metadata.custom, status, stage: status, finishedAt, updatedAt: finishedAt, error: status === 'failed' ? error : undefined, syncError: undefined } } } })
   }
   async stop(threadId: string, messageId: string) {
     await chatStore.patchMessage(threadId, messageId, current => terminal(current.metadata.custom.status) ? undefined : ({ ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, cancelRequested: true, syncError: undefined } } }))
