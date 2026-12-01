@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="ComfyUI2API">
+  <rect width="64" height="64" rx="18" fill="#e8edf5"/>
+  <path d="M23.1 21.3h8.9a8.9 8.9 0 0 1 8.9 8.9v12.4M23.1 42.7h17.8" stroke="#181f33" stroke-width="4.4" stroke-linecap="round"/>
+  <rect x="14.2" y="14.2" width="16" height="14.2" rx="4.1" fill="#181f33"/>
+  <rect x="14.2" y="37.3" width="12.4" height="12.4" rx="3.6" fill="#181f33"/>
+  <rect x="35.6" y="35.6" width="14.2" height="14.2" rx="4.1" fill="#181f33"/>
+</svg>

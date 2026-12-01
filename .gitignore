@@ -40,6 +40,8 @@ reports/
 *.png
 *.jpg
 *.jpeg
+!docs/screenshots/*.png
+!docs/assets/*.png
 
 # OS/editor files
 .DS_Store
