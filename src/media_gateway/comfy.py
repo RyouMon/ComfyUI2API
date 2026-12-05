@@ -14,6 +14,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import httpx
 
 from .config import Settings
+from .ui_workflow import api_graph_to_ui_workflow
 
 
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
@@ -61,6 +62,7 @@ class ComfyUIClient:
         # /prompt. Keep a unique id for each submitted prompt so concurrent
         # tasks cannot replace one another's websocket session.
         self._prompt_client_ids: dict[str, str] = {}
+        self._object_info_cache: dict[str, dict[str, Any] | None] = {}
 
     async def start(self) -> None:
         if self._client is None:
@@ -176,10 +178,53 @@ class ComfyUIClient:
             "type": str(payload.get("type") or "input"),
         }
 
-    async def submit(self, graph: dict[str, Any], prompt_id: str) -> str:
+    async def _fetch_object_info(self, graph: dict[str, Any]) -> dict[str, Any]:
+        class_types = {
+            node["class_type"]
+            for node in graph.values()
+            if isinstance(node, dict) and isinstance(node.get("class_type"), str) and node["class_type"]
+        }
+        missing = sorted(ct for ct in class_types if ct not in self._object_info_cache)
+        if missing:
+            async def fetch_one(class_type: str) -> tuple[str, dict[str, Any] | None]:
+                try:
+                    response = await self._request("GET", f"/object_info/{quote(class_type, safe='')}")
+                    payload = response.json()
+                    if isinstance(payload, dict) and isinstance(payload.get(class_type), dict):
+                        return class_type, payload[class_type]
+                except (ComfyUIError, ValueError, TypeError):
+                    pass
+                return class_type, None
+
+            for class_type, info in await asyncio.gather(*(fetch_one(ct) for ct in missing)):
+                self._object_info_cache[class_type] = info
+
+        return {
+            ct: info
+            for ct in class_types
+            if isinstance((info := self._object_info_cache.get(ct)), dict)
+        }
+
+    async def submit(
+        self,
+        graph: dict[str, Any],
+        prompt_id: str,
+        *,
+        ui_workflow: dict[str, Any] | None = None,
+    ) -> str:
         client_id = f"{self._client_id}-{uuid.uuid4().hex}"
         self._prompt_client_ids[prompt_id] = client_id
-        payload = {"prompt": graph, "prompt_id": prompt_id, "client_id": client_id}
+        workflow = (
+            ui_workflow
+            if isinstance(ui_workflow, dict)
+            else api_graph_to_ui_workflow(graph, await self._fetch_object_info(graph))
+        )
+        payload = {
+            "prompt": graph,
+            "prompt_id": prompt_id,
+            "client_id": client_id,
+            "extra_data": {"extra_pnginfo": {"workflow": workflow}},
+        }
         try:
             response = await self._request("POST", "/prompt", json=payload)
         except ComfyUIError as exc:
