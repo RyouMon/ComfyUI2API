@@ -969,8 +969,11 @@ def create_app(
             _check_auth(request, request.app.state.settings)
             payload = await request.json()
             try:
-                if table == "comfyui_instances" and payload.get("id") and request.app.state.admin.get(table, payload["id"]):
+                requested_id = str(payload.get("id") or "").strip() if isinstance(payload, dict) else ""
+                if table == "comfyui_instances" and requested_id and request.app.state.admin.get(table, requested_id):
                     raise HTTPException(status_code=409, detail="实例 ID 已存在")
+                if table == "llm_providers" and requested_id and request.app.state.admin.get(table, requested_id):
+                    raise HTTPException(status_code=409, detail="LLM 提供商 ID 已存在")
                 return request.app.state.admin.upsert(table, dict(payload))
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
@@ -981,9 +984,12 @@ def create_app(
             try:
                 if table == "comfyui_instances" and not request.app.state.admin.get(table, item_id):
                     raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
+                if table == "llm_providers" and not request.app.state.admin.get(table, item_id):
+                    raise HTTPException(status_code=404, detail="LLM 提供商不存在")
                 return request.app.state.admin.upsert(table, _admin_secret_payload(request.app.state.admin, table, item_id, dict(payload)), item_id)
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
+                status_code = 409 if "已存在" in str(exc) else 422
+                raise HTTPException(status_code=status_code, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
 
         async def delete_config(request: Request, item_id: str, table: str = table) -> dict[str, Any]:
             _check_auth(request, request.app.state.settings)

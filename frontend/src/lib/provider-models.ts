@@ -35,3 +35,46 @@ export function providerModelsForSave(value: unknown): ProviderModel[] {
     .filter((item) => item.model)
     .map((item) => ({ ...item, name: item.name || item.model }))
 }
+
+export function buildProviderSaveRequest(
+  current: Record<string, unknown>,
+  models: ProviderModel[],
+): { method: 'POST' | 'PATCH'; targetId?: string; payload: Record<string, unknown> } {
+  const savedId = typeof current._savedId === 'string' ? current._savedId.trim() : ''
+  const { _savedId: _, ...rest } = current
+  const providerConfig =
+    rest.config_json && typeof rest.config_json === 'object' && !Array.isArray(rest.config_json)
+      ? (rest.config_json as Record<string, unknown>)
+      : {}
+  const nextId = stringValue(rest.id).trim()
+  const payload: Record<string, unknown> = {
+    ...rest,
+    id: nextId,
+    models,
+    model: models[0]?.model ?? '',
+    config_json: { ...providerConfig, models },
+  }
+  if (!payload.api_key && payload.api_key_configured) delete payload.api_key
+  return savedId
+    ? { method: 'PATCH', targetId: savedId, payload }
+    : { method: 'POST', payload }
+}
+
+export function buildProviderTestPayload(
+  current: Record<string, unknown>,
+  models: ProviderModel[],
+): Record<string, unknown> {
+  const savedId = typeof current._savedId === 'string' ? current._savedId.trim() : ''
+  const { _savedId: _, ...rest } = current
+  const providerConfig =
+    rest.config_json && typeof rest.config_json === 'object' && !Array.isArray(rest.config_json)
+      ? (rest.config_json as Record<string, unknown>)
+      : {}
+  return {
+    ...rest,
+    id: savedId || stringValue(rest.id).trim(),
+    models,
+    model: models[0]?.model ?? '',
+    config_json: { ...providerConfig, models },
+  }
+}

@@ -366,6 +366,11 @@ class AdminStore:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS admin_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS comfyui_instances (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
                 comfyui_token TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
@@ -520,8 +525,19 @@ class AdminStore:
         now = utc_now()
         default_workflow_json = _json([_default_workflow(settings)])
         with self._lock:
+            seeded = self.connection.execute(
+                "SELECT value FROM admin_meta WHERE key = 'llm_providers_seeded'"
+            ).fetchone()
             rows = self.connection.execute("SELECT COUNT(*) AS n FROM llm_providers").fetchone()
-            if not rows or int(rows["n"]) == 0:
+            provider_count = int(rows["n"]) if rows else 0
+            if seeded is None and provider_count == 0:
+                default_local_models = [
+                    {"model": settings.localai_model, "name": settings.localai_model},
+                    {
+                        "model": "huihui-ai/Huihui-Qwen3.8-27B-abliterated_UD_Q8_K_XL_Vision",
+                        "name": "Huihui Qwen3.8 27B Vision",
+                    },
+                ]
                 self.connection.executemany(
                     """
                     INSERT INTO llm_providers (id,name,kind,base_url,chat_path,api_key,model,enabled,config_json,created_at,updated_at)
@@ -530,14 +546,14 @@ class AdminStore:
                     [
                         (
                             "local-huihui-qwen38-q6",
-                            "本地 Huihui Qwen3.8 27B Q6",
+                            "本地 LocalAI",
                             "local",
                             settings.localai_base_url,
                             "/chat/completions",
                             settings.localai_api_key,
                             settings.localai_model,
                             1,
-                            _json({"source": "LocalAI", "role": "context-ir"}),
+                            _json({"source": "LocalAI", "role": "context-ir", "models": default_local_models}),
                             now,
                             now,
                         ),
@@ -556,33 +572,25 @@ class AdminStore:
                         ),
                     ],
                 )
-            vision_provider = self.connection.execute("SELECT id FROM llm_providers WHERE id = ?", ("local-huihui-qwen38-vision",)).fetchone()
-            if vision_provider is None:
+            if seeded is None:
                 self.connection.execute(
-                    """
-                    INSERT INTO llm_providers (id,name,kind,base_url,chat_path,api_key,model,enabled,config_json,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        "local-huihui-qwen38-vision",
-                        "本地 Huihui Qwen3.8 27B Vision",
-                        "local",
-                        settings.localai_base_url,
-                        "/chat/completions",
-                        settings.localai_api_key,
-                        "huihui-ai/Huihui-Qwen3.8-27B-abliterated_UD_Q8_K_XL_Vision",
-                        1,
-                        _json({"source": "LocalAI", "role": "media-understanding", "capabilities": ["vision"]}),
-                        now,
-                        now,
-                    ),
+                    "INSERT OR REPLACE INTO admin_meta (key, value, updated_at) VALUES ('llm_providers_seeded', '1', ?)",
+                    (now,),
                 )
-            # Repair the default LocalAI provider in databases created before
-            # the explicit local provider kind was introduced.
-            self.connection.execute(
-                "UPDATE llm_providers SET kind = 'local' WHERE id = ? AND kind != 'local'",
-                ("local-huihui-qwen38-q6",),
-            )
+            # One-time migration for databases created before the explicit local
+            # provider kind was introduced; never overwrite later user edits.
+            kind_migrated = self.connection.execute(
+                "SELECT value FROM admin_meta WHERE key = 'llm_provider_kind_migrated'"
+            ).fetchone()
+            if kind_migrated is None:
+                self.connection.execute(
+                    "UPDATE llm_providers SET kind = 'local' WHERE id = ? AND kind != 'local'",
+                    ("local-huihui-qwen38-q6",),
+                )
+                self.connection.execute(
+                    "INSERT OR REPLACE INTO admin_meta (key, value, updated_at) VALUES ('llm_provider_kind_migrated', '1', ?)",
+                    (now,),
+                )
             skill = self.connection.execute("SELECT id FROM prompt_skills WHERE slug = 'h3-context-ir'").fetchone()
             if skill is None:
                 self.connection.execute(
@@ -1229,7 +1237,9 @@ class AdminStore:
         if table not in allowed_tables:
             raise ValueError("不支持的配置类型")
         now = utc_now()
-        key = item_id or str(payload.get("id") or (table.rstrip("s") + "-" + uuid.uuid4().hex[:12]))
+        raw_payload_id = str(payload.get("id") or "").strip()
+        key = str(item_id).strip() if item_id else (raw_payload_id or (table.rstrip("s") + "-" + uuid.uuid4().hex[:12]))
+        result_key = key
         with self._lock, self.connection:
             existing_row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone()
             existing_raw = dict(existing_row) if existing_row else {}
@@ -1259,6 +1269,19 @@ class AdminStore:
                 data["tls_verify"] = int(bool(payload.get("tls_verify", existing_raw.get("tls_verify", True))))
             if table == "llm_providers":
                 from .instances import canonical_proxy_url
+
+                if existing_row and item_id and raw_payload_id and raw_payload_id != key:
+                    result_key = raw_payload_id
+                if any(c in result_key for c in (":", "/", "\\", "\n", "\r", "\t", " ")):
+                    raise ValueError("LLM 提供商 ID 不能包含空格、冒号或斜杠")
+                if result_key != key:
+                    conflict = self.connection.execute(
+                        "SELECT id FROM llm_providers WHERE id = ?",
+                        (result_key,),
+                    ).fetchone()
+                    if conflict is not None:
+                        raise ValueError(f"LLM 提供商 ID 已存在：{result_key}")
+                    data["id"] = result_key
 
                 provider_config = _decode_json(
                     data.get("config_json", existing_raw.get("config_json", "{}")), {}
@@ -1365,6 +1388,8 @@ class AdminStore:
                 data["updated_at"] = now
                 assignment = ", ".join(f"{name} = ?" for name in data)
                 self.connection.execute(f"UPDATE {table} SET {assignment} WHERE id = ?", [*data.values(), key])
+                if table == "llm_providers" and result_key != key:
+                    self._sync_llm_provider_references(key, result_key, now)
             else:
                 data["created_at"] = now
                 data["updated_at"] = now
@@ -1372,12 +1397,72 @@ class AdminStore:
                 placeholders = ",".join("?" for _ in columns)
                 self.connection.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})", [key, *data.values()])
             self.connection.commit()
-        return self.get(table, key) or {}
+        return self.get(table, result_key) or {}
+
+    def _sync_llm_provider_references(self, old_id: str, new_id: str | None, now: str) -> None:
+        from .model_variants import provider_ids
+
+        rows = self.connection.execute(
+            "SELECT id, ir_provider_id, ir_provider_ids_json, config_json FROM video_models"
+        ).fetchall()
+        for row in rows:
+            raw = dict(row)
+            ids = provider_ids(raw)
+            updated_ids: list[str] = []
+            changed = False
+            for pid in ids:
+                if pid == old_id:
+                    changed = True
+                    if new_id:
+                        updated_ids.append(new_id)
+                else:
+                    updated_ids.append(pid)
+            updated_ids = list(dict.fromkeys(updated_ids))
+
+            current_primary = raw.get("ir_provider_id")
+            if current_primary == old_id:
+                changed = True
+                next_primary = new_id if new_id else (updated_ids[0] if updated_ids else None)
+            elif updated_ids and current_primary not in updated_ids:
+                changed = True
+                next_primary = updated_ids[0]
+            else:
+                next_primary = current_primary
+
+            config = _decode_json(raw.get("config_json"), {})
+            config_changed = False
+            if isinstance(config, dict) and isinstance(config.get("media_understanding"), dict):
+                mu = dict(config["media_understanding"])
+                for field in ("vision_provider_id", "asr_provider_id"):
+                    if mu.get(field) == old_id:
+                        if new_id:
+                            mu[field] = new_id
+                        else:
+                            mu.pop(field, None)
+                        config_changed = True
+                if config_changed:
+                    config = {**config, "media_understanding": mu}
+
+            if changed or config_changed:
+                self.connection.execute(
+                    """
+                    UPDATE video_models
+                    SET ir_provider_id = ?, ir_provider_ids_json = ?, config_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        next_primary,
+                        _json(updated_ids),
+                        _json(config) if config_changed else raw.get("config_json") or "{}",
+                        now,
+                        raw["id"],
+                    ),
+                )
 
     def delete(self, table: str, item_id: str) -> bool:
         if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
             raise ValueError("不支持的配置类型")
-        with self._lock:
+        with self._lock, self.connection:
             if table == "comfyui_instances":
                 from .instances import references
                 used = references(self, item_id)
@@ -1386,6 +1471,8 @@ class AdminStore:
             if table == "model_guides" and self.connection.execute("SELECT 1 FROM video_models WHERE json_extract(config_json, '$.guide_id')=?", (item_id,)).fetchone():
                 raise ValueError("此指南仍被生成模型引用，请先更换模型指南")
             cursor = self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+            if table == "llm_providers" and cursor.rowcount == 1:
+                self._sync_llm_provider_references(item_id, None, utc_now())
             self.connection.commit()
         return cursor.rowcount == 1
 

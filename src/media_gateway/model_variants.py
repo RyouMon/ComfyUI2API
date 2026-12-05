@@ -3,6 +3,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
+
+_UNSAFE_VARIANT_CHARS = re.compile(r"[^A-Za-z0-9._:-]+")
 
 
 def provider_ids(profile):
@@ -52,7 +55,14 @@ def provider_models(provider):
 
 def variant_id(model_id, provider_id, provider_model=None):
     full = f"{model_id}:ir:{provider_id}" + (f":{provider_model}" if provider_model else "")
-    return full if len(full) <= 120 else full[:107] + "-" + hashlib.sha256(full.encode()).hexdigest()[:12]
+    sanitized = _UNSAFE_VARIANT_CHARS.sub("-", full).lstrip("._:-")
+    if not sanitized or not sanitized[0].isalnum():
+        sanitized = "m-" + sanitized
+    if sanitized == full and len(full) <= 120:
+        return full
+    digest = hashlib.sha256(full.encode("utf-8")).hexdigest()[:12]
+    prefix = sanitized[:107].rstrip("-._:") or "model"
+    return f"{prefix}-{digest}"
 
 
 def llm_options(profile, providers):

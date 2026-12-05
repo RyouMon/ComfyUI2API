@@ -74,7 +74,7 @@ class Settings:
     event_poll_seconds: float = 1.0
     disconnect_cancel_grace_seconds: float = 3.0
 
-    media_vision_provider_id: str = "local-huihui-qwen38-vision"
+    media_vision_provider_id: str = "local-huihui-qwen38-q6"
     media_asr_provider_id: str = "local-huihui-qwen38-q6"
     media_asr_model: str = "Qwen/Qwen3-ASR-0.6B"
     media_video_interval_seconds: float = 2.0
@@ -102,7 +102,7 @@ class Settings:
             _env("WORKFLOW_TEMPLATE_PATH", str(_SERVICE_ROOT / "workflow" / "API模板.json"))
         )
         return cls(
-            media_vision_provider_id=_env("MEDIA_VISION_PROVIDER_ID", "local-huihui-qwen38-vision"),
+            media_vision_provider_id=_env("MEDIA_VISION_PROVIDER_ID", "local-huihui-qwen38-q6"),
             media_asr_provider_id=_env("MEDIA_ASR_PROVIDER_ID", "local-huihui-qwen38-q6"),
             media_asr_model=_env("MEDIA_ASR_MODEL", "Qwen/Qwen3-ASR-0.6B"),
             media_video_interval_seconds=_float_env("MEDIA_VIDEO_INTERVAL_SECONDS", 2.0, 0.1, 10.0),
