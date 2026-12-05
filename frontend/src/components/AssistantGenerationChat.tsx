@@ -587,12 +587,14 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
         throw error
       }
       const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', createdAt: now, userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p => p.id === currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
+      chatJobs.claimLocalSubmission(threadId, responseId)
       try {
         setRegenerateNotice('')
         await chatStore.appendPair(threadId, user, assistant)
         try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId) } catch { /* No impact on persisted messages. */ }
         void chatJobs.tick()
       } catch (error) {
+        chatJobs.releaseLocalSubmission(threadId, responseId)
         setRegenerateNotice(`会话保存失败，未提交生成：${error instanceof Error ? error.message : String(error)}`)
         throw error
       }
