@@ -443,10 +443,9 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
         <div className="composer-toolbar flex min-w-0 flex-nowrap items-center gap-1 border-t border-border/70 pt-2.5">
           <GenerationControls models={models} config={config} setConfig={setConfig} />
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <ComposerPrimitive.Send disabled={Boolean(issue)} asChild><button type="button" aria-label="生成" title="生成" className="composer-send flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"><Send className="size-3.5" aria-hidden="true" /><span className="composer-send-label">生成</span></button></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send disabled={Boolean(issue)} asChild><button type="button" aria-label="生成" title="生成（Ctrl/⌘ + Enter）" className="composer-send flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"><Send className="size-3.5" aria-hidden="true" /><span className="composer-send-label">生成</span></button></ComposerPrimitive.Send>
           </div>
         </div>
-        <p className="mt-2 hidden text-[11px] text-muted-foreground sm:block">Enter 换行 · Ctrl/⌘ + Enter 发送</p>
       </div>
     </ComposerPrimitive.Root>
   )
