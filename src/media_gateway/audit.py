@@ -112,6 +112,6 @@ def enrich_detail(detail: dict[str, Any], data_dir: Path) -> dict[str, Any]:
                           "url": preview, "source": safe_json(item)})
     detail["media"] = media
     detail["final_fields"] = {key: actual.get(key) for key in (
-        "model", "base_model_id", "ir_provider_id", "n", "output_format", "negative_prompt", "workflow_id", "prompt", "generation_mode", "mode", "keyframe_role", "seconds", "ratio", "resolution",
-        "width", "height", "seed", "generate_audio", "referenceOrder", "sampling_profile", "ref_image_size", "other") if key in actual}
+        "model", "base_model_id", "ir_provider_id", "n", "output_format", "negative_prompt", "workflow_id", "prompt", "generation_mode", "mode", "keyframe_role", "seconds", "ratio", "requested_ratio", "auto_ratio_source", "resolution",
+        "width", "height", "seed", "generate_audio", "refresh_media_understanding", "retry_count", "referenceOrder", "sampling_profile", "ref_image_size", "other") if key in actual}
     return safe_json(detail)

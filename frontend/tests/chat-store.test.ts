@@ -165,3 +165,54 @@ test('remote reload skips redundant publishes when payload is unchanged', async 
     globalThis.fetch = originalFetch
   }
 })
+
+test('breakpoint retry advances a failed task back to active and completed when version increases', async () => {
+  const store = await make()
+  await store.appendPair('A', user(), reply())
+  await store.updateTask('A', 'a', {
+    id: 'task-retry',
+    status: 'failed',
+    stage: 'finished',
+    version: 4,
+    error: { code: 'COMFYUI_UNAVAILABLE', message: '无法连接 ComfyUI', retryable: true },
+    finished_at: '2026-12-05T10:00:00Z',
+    updated_at: '2026-12-05T10:00:00Z',
+  })
+  assert.equal(store.getMessage('A', 'a')!.metadata.custom.status, 'failed')
+  assert.equal(store.getMessage('A', 'a')!.metadata.custom.error, '无法连接 ComfyUI')
+
+  // Stale response with same/older version cannot overwrite the failure.
+  await store.updateTask('A', 'a', { id: 'task-retry', status: 'running', stage: 'generating', version: 4 })
+  assert.equal(store.getMessage('A', 'a')!.metadata.custom.status, 'failed')
+
+  // Retry advances server version -> clears failure & resumes tracking.
+  await store.updateTask('A', 'a', {
+    id: 'task-retry',
+    status: 'queued',
+    stage: 'queued',
+    version: 5,
+    progress: null,
+    finished_at: null,
+    error: null,
+    updated_at: '2026-12-05T10:01:00Z',
+  })
+  const resumed = store.getMessage('A', 'a')!.metadata.custom
+  assert.equal(resumed.status, 'queued')
+  assert.equal(resumed.version, 5)
+  assert.equal(resumed.error, undefined)
+  assert.equal(resumed.finishedAt, undefined)
+
+  await store.updateTask('A', 'a', {
+    id: 'task-retry',
+    status: 'completed',
+    stage: 'finished',
+    progress: 100,
+    version: 6,
+    outputs: [{ id: 'output-1', type: 'image', url: '/v1/tasks/task-retry/outputs/output-1', filename: 'out.png' }],
+    finished_at: '2026-12-05T10:01:15Z',
+    updated_at: '2026-12-05T10:01:15Z',
+  })
+  const done = store.getMessage('A', 'a')!.metadata.custom
+  assert.equal(done.status, 'completed')
+  assert.equal(done.outputs?.length, 1)
+})

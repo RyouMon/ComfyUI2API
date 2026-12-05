@@ -13,7 +13,7 @@ import { useConfirm } from './ui/confirm-dialog'
 const fieldClass = 'h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-base md:text-sm'
 const videoFields = ['prompt', 'seed', 'duration', 'seconds', 'ratio', 'resolution', 'width', 'height', 'mode', 'media_state', 'filename_prefix', 'keyframe_role', 'ref_image_size', 'generate_audio', 'sampling_profile']
 const imageFields = ['prompt', 'negative_prompt', 'seed', 'images', 'image_count', 'n', 'width', 'height', 'ratio', 'resolution', 'filename_prefix']
-const imageGeneration = { modes: ['text'], ratios: ['1:1', '16:9', '9:16', '4:3', '3:4'], resolutions: ['1MP', 'custom'], max_images: 0, max_outputs: 4, negative_prompt: true, output_formats: ['png', 'jpeg', 'webp'], custom_dimensions: { min: 512, max: 4096, step: 16 }, defaults: { mode: 'text', ratio: '1:1', resolution: '1MP', output_format: 'png' } }
+const imageGeneration = { modes: ['text'], ratios: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4'], resolutions: ['1MP', 'custom'], max_images: 0, max_outputs: 4, negative_prompt: true, output_formats: ['png', 'jpeg', 'webp'], custom_dimensions: { min: 512, max: 4096, step: 16 }, defaults: { mode: 'text', ratio: '1:1', resolution: '1MP', output_format: 'png' } }
 const draftPrefix = 'comfyui2api:model-draft:'
 const newDraftId = '__new__'
 

@@ -1,7 +1,7 @@
 import type { CompleteAttachment } from '@assistant-ui/react'
 import type { ChatConfig, ChatMessage } from './chat-store'
-import { api, type GenerationModel } from './api'
-import { validateGenerationMedia } from './generation-input'
+import { api, type GenerationModel } from './api.ts'
+import { validateGenerationMedia } from './generation-input.ts'
 import { createId } from './ids.ts'
 
 export function apiModelId(config: ChatConfig, model: GenerationModel): string {
@@ -72,7 +72,7 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
     }
     return {url: 'data:' + asset.payload.mimeType + ';base64,' + asset.payload.data, name: asset.name}
   }
-  const common = {model: apiModelId(current, model), context_ir: current.contextIR !== false, ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
+  const common = {model: apiModelId(current, model), context_ir: current.contextIR !== false, ...(current.contextIR !== false && current.refreshMediaUnderstanding ? {refresh_media_understanding: true} : {}), ...(current.resolution === 'custom' ? {resolution:'custom',width:current.width,height:current.height} : {ratio:current.ratio,resolution:current.resolution}), metadata:{client_id:'comfyui2api-chat',session_id:user.threadId,message_id:user.id}}
   if(model.config_json?.media_type === 'image') return {...common,prompt:resolved || '根据参考素材生成图片。',images:assets.filter(asset => asset.kind === 'image').map(source),n:current.n||1,output_format:current.outputFormat||'png',...(caps.negative_prompt && current.negativePrompt ? {negative_prompt:current.negativePrompt}: {})}
   const content:any[]=[{type:'text',text:resolved || '根据参考素材生成视频，保持主体、动作与镜头连贯。'}]
   let imageIndex=0
@@ -97,7 +97,7 @@ export async function legacySubmission(taskId: string, models: GenerationModel[]
   const first = Boolean(input.firstFrame || fields.firstFrame || media.some(item => item.role === 'first_frame'))
   const last = Boolean(input.lastFrame || fields.lastFrame || media.some(item => item.role === 'last_frame'))
   const mode = model?.capabilities?.modes.find(item => first || last ? Boolean(item.first_frame) === first && Boolean(item.last_frame) === last : item.request_mode === (input.mode || fields.mode) && !item.first_frame && !item.last_frame)
-  const config: ChatConfig = { modelId, irProviderId: fields.ir_provider_id || model?.ir_llms?.find(p=>p.api_model_id===publicId)?.id, apiModelId: publicId, modeId: fields.generation_mode || mode?.id || input.mode || fields.mode || '', ratio: input.ratio || fields.ratio || '16:9', resolution: input.resolution || fields.resolution || '360P', duration: Number(input.duration ?? fields.seconds ?? fields.duration ?? 1), width: Number(input.width ?? fields.width ?? 864), height: Number(input.height ?? fields.height ?? 480), audio: input.generateAudio ?? fields.generate_audio ?? fields.generateAudio ?? true }
+  const config: ChatConfig = { modelId, irProviderId: fields.ir_provider_id || model?.ir_llms?.find(p=>p.api_model_id===publicId)?.id, apiModelId: publicId, refreshMediaUnderstanding: Boolean(input.refresh_media_understanding ?? fields.refresh_media_understanding), modeId: fields.generation_mode || mode?.id || input.mode || fields.mode || '', ratio: input.ratio || fields.ratio || '16:9', resolution: input.resolution || fields.resolution || '360P', duration: Number(input.duration ?? fields.seconds ?? fields.duration ?? 1), width: Number(input.width ?? fields.width ?? 864), height: Number(input.height ?? fields.height ?? 480), audio: input.generateAudio ?? fields.generate_audio ?? fields.generateAudio ?? true }
   const attachments: CompleteAttachment[] = media.filter(item => item.url).map(item => ({
     id: createId(), type: item.kind === 'image' ? 'image' : 'file', name: item.name || `${item.kind}-${item.index}`,
     contentType: item.mime_type || `${item.kind}/${item.kind === 'image' ? 'png' : item.kind === 'video' ? 'mp4' : 'mpeg'}`, status: { type: 'complete' },

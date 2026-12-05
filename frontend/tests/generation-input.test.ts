@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { GenerationModel, Mode } from '../src/lib/api.ts'
-import type { ChatConfig } from '../src/lib/chat-store.ts'
+import type { ChatConfig, ChatMessage } from '../src/lib/chat-store.ts'
+import { generationBody } from '../src/lib/chat-generation.ts'
 import { compatibleMediaMode, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
 
 const text: Mode = { id: 'text', label: '文本生成', request_mode: 'text', images: 0, videos: 0, audios: 0 }
@@ -89,4 +90,33 @@ test('unavailable mode/model and provider selections cannot silently inherit old
   const selected = reconcileGenerationConfig({ ...config, irProviderId: 'removed-provider' }, image, video)
   assert.equal(selected.irProviderId, 'local')
   assert.equal(selected.apiModelId, undefined)
+})
+
+test('auto ratio and refresh media understanding toggle survive reconciliation and serialize cleanly', () => {
+  const autoVideo: GenerationModel = { ...video, capabilities: { ...video.capabilities!, ratios: ['auto', '16:9', '3:4'] } }
+  const autoImage: GenerationModel = { ...image, capabilities: { ...image.capabilities!, ratios: ['auto', '1:1', '3:4'] } }
+  const reconciled = reconcileGenerationConfig({ ...config, ratio: 'auto', refreshMediaUnderstanding: true }, autoImage, autoVideo)
+  assert.equal(reconciled.ratio, 'auto')
+  assert.equal(reconciled.refreshMediaUnderstanding, true)
+
+  const message: ChatMessage = {
+    id: 'msg-1',
+    threadId: 'thread-1',
+    role: 'user',
+    createdAt: '2026-12-05T10:00:00Z',
+    content: [{ type: 'text', text: '保持原图构图，换成夜景' }, { type: 'image', image: 'data:image/png;base64,AAAA', filename: 'source.png' }],
+    metadata: { custom: {} },
+  }
+
+  const withRefresh = generationBody(message, { ...reconciled, modeId: 'reference', contextIR: true, refreshMediaUnderstanding: true }, [autoImage], 10_000_000) as any
+  assert.equal(withRefresh.ratio, 'auto')
+  assert.equal(withRefresh.refresh_media_understanding, true)
+
+  const defaultCache = generationBody(message, { ...reconciled, modeId: 'reference', contextIR: true, refreshMediaUnderstanding: false }, [autoImage], 10_000_000) as any
+  assert.equal(defaultCache.ratio, 'auto')
+  assert.equal('refresh_media_understanding' in defaultCache, false)
+
+  const directMode = generationBody(message, { ...reconciled, modeId: 'reference', contextIR: false, refreshMediaUnderstanding: true }, [autoImage], 10_000_000) as any
+  assert.equal(directMode.context_ir, false)
+  assert.equal('refresh_media_understanding' in directMode, false)
 })

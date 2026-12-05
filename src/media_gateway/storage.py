@@ -215,6 +215,50 @@ class TaskStore:
             row = self.connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return self._row(row) if row else None
 
+    def retry_failed(
+        self,
+        task_id: str,
+        *,
+        request: _JSON,
+        comfy_prompt_id: str | None,
+        progress: int = 0,
+    ) -> _JSON | None:
+        """Atomically re-queue a failed task from its saved checkpoint."""
+        now = utc_now()
+        with self._lock:
+            cursor = self.connection.execute(
+                """
+                UPDATE tasks
+                SET status = 'queued',
+                    stage = 'queued',
+                    progress = ?,
+                    version = version + 1,
+                    updated_at = ?,
+                    completed_at = NULL,
+                    error_code = NULL,
+                    error_message = NULL,
+                    comfy_prompt_id = ?,
+                    request_json = ?,
+                    prompt = ?
+                WHERE id = ? AND status = 'failed' AND deleted = 0
+                """,
+                (
+                    int(progress),
+                    now,
+                    comfy_prompt_id,
+                    json.dumps(request, ensure_ascii=False, separators=(",", ":")),
+                    str(request.get("prompt") or ""),
+                    task_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                self.connection.commit()
+                return None
+            self._event(task_id)
+            self.connection.commit()
+            row = self.connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return self._row(row) if row else None
+
     def request_cancel(self, task_id: str, reason: str) -> tuple[_JSON | None, bool]:
         """Atomically cancel an active task. Terminal tasks are returned unchanged."""
         now = utc_now()

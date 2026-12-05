@@ -15,6 +15,12 @@ MODES = [
 ]
 
 
+def _with_auto_ratio(ratios: Any) -> list[str]:
+    if not isinstance(ratios, list) or not ratios:
+        return []
+    return ["auto", *[r for r in ratios if r != "auto"]]
+
+
 def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
     config = profile.get("config_json") or {}
     if config.get("media_type") == "image":
@@ -22,19 +28,21 @@ def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
     configured = config.get("generation") or {}
     mode_ids = configured.get("modes", [m["id"] for m in MODES])
     duration = configured.get("duration") or {"min": 1, "max": 15, "step": 1}
-    ratios = configured.get("ratios", list(ASPECT_RATIOS))
+    ratios = _with_auto_ratio(configured.get("ratios", list(ASPECT_RATIOS)))
+    concrete_ratios = [r for r in ratios if r != "auto"]
     resolutions = configured.get("resolutions", [*RESOLUTION_MEGAPIXELS, "custom"])
     bindings = [b for w in (profile.get("workflows") or profile.get("workflows_json") or [])
                 if isinstance(w, dict) and w.get("enabled", True) for b in w.get("input_bindings", [])]
     audio_toggle = any(b.get("key") == "generate_audio" for b in bindings)
     defaults = configured.get("defaults") or {}
+    default_ratio = "16:9" if "16:9" in concrete_ratios else (concrete_ratios[0] if concrete_ratios else (ratios[0] if ratios else "16:9"))
     return {
         "modes": [deepcopy(m) for m in MODES if m["id"] in mode_ids],
         "ratios": ratios, "resolutions": resolutions, "duration": duration,
         "audio": {"supported": True, "toggle": audio_toggle, "default": True,
                   "description": "可切换音频输出" if audio_toggle else "当前工作流固定生成音频"},
         "defaults": {"mode": defaults.get("mode", mode_ids[0]),
-                     "ratio": defaults.get("ratio", "16:9" if "16:9" in ratios else ratios[0]),
+                     "ratio": defaults.get("ratio", default_ratio),
                      "resolution": defaults.get("resolution", resolutions[0]),
                      "duration": defaults.get("duration", duration["min"])},
         "custom_dimensions": {"min": 32, "max": 4096, "step": 32},
@@ -50,7 +58,7 @@ def validate_generation_config(config: dict[str, Any]) -> None:
         return
     if not isinstance(value, dict):
         raise ValueError("generation 必须是对象")
-    allowed = {"modes": {m["id"] for m in MODES}, "ratios": set(ASPECT_RATIOS),
+    allowed = {"modes": {m["id"] for m in MODES}, "ratios": {"auto", *ASPECT_RATIOS},
                "resolutions": {*RESOLUTION_MEGAPIXELS, "custom"}}
     for key, choices in allowed.items():
         items = value.get(key)
@@ -88,8 +96,10 @@ def image_capabilities(config: dict) -> dict:
     max_images = int(g.get("max_images", 0))
     mode_ids = g.get("modes", ["text", "reference"] if max_images else ["text"])
     resolutions = g.get("resolutions", ["1MP", "custom"])
-    ratios = g.get("ratios", ["1:1", "16:9", "9:16", "4:3", "3:4"])
+    ratios = _with_auto_ratio(g.get("ratios", ["auto", "1:1", "16:9", "9:16", "4:3", "3:4"]))
+    concrete_ratios = [r for r in ratios if r != "auto"]
     d = g.get("defaults") or {}
+    default_ratio = concrete_ratios[0] if concrete_ratios else (ratios[0] if ratios else "")
     return {
         "modes": [{"id": m, "label": {"text": "文本生成", "reference": "参考图生成", "inpaint": "局部重绘"}[m], "request_mode": m, "images": max_images if m != "text" else 0, "videos": 0, "audios": 0, "requires_visual": m != "text"} for m in mode_ids],
         "ratios": ratios, "resolutions": resolutions,
@@ -98,7 +108,7 @@ def image_capabilities(config: dict) -> dict:
         "max_images": max_images, "n": {"min": 1, "max": int(g.get("max_outputs", 4)), "step": 1, "default": 1},
         "negative_prompt": bool(g.get("negative_prompt", False)), "mask": bool(g.get("mask", False)),
         "output_formats": g.get("output_formats", ["png", "jpeg", "webp"]),
-        "defaults": {"mode": d.get("mode", mode_ids[0]), "ratio": d.get("ratio", ratios[0]), "resolution": d.get("resolution", resolutions[0]), "duration": 1, "n": 1, "output_format": d.get("output_format", "png")},
+        "defaults": {"mode": d.get("mode", mode_ids[0]), "ratio": d.get("ratio", default_ratio), "resolution": d.get("resolution", resolutions[0]), "duration": 1, "n": 1, "output_format": d.get("output_format", "png")},
         "custom_dimensions": g.get("custom_dimensions", {"min": 512, "max": 4096, "step": 16}),
     }
 
@@ -109,7 +119,7 @@ def validate_image_config(config: dict) -> None:
     caps = image_capabilities(config)
     if not caps["modes"] or any(m["id"] not in {"text", "reference", "inpaint"} for m in caps["modes"]):
         raise ValueError("图片模式无效")
-    if not caps["ratios"] or any(not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", r) for r in caps["ratios"]):
+    if not caps["ratios"] or any(r != "auto" and not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", r) for r in caps["ratios"]):
         raise ValueError("图片比例无效")
     if not caps["resolutions"] or any(r != "custom" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?MP", r) for r in caps["resolutions"]):
         raise ValueError("图片分辨率使用面积档位，例如 1MP、4MP、custom")

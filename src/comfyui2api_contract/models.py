@@ -13,7 +13,7 @@ class ContractModel(BaseModel):
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, pattern=r"\S")]
 ModelId = Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")]
 Seed = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
-Ratio = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]*:[1-9][0-9]*$")]
+Ratio = Annotated[str, StringConstraints(pattern=r"^(auto|[1-9][0-9]*:[1-9][0-9]*)$")]
 VideoMode = Literal["text", "first_frame", "last_frame", "first_last_frame", "reference"]
 TaskStatus = Literal["queued", "running", "cancelling", "completed", "failed", "cancelled"]
 TaskStage = Literal["queued", "preparing_inputs", "understanding_media", "writing_prompt", "preparing_workflow", "waiting_for_backend", "submission_unknown", "generating", "saving_outputs", "finished"]
@@ -64,7 +64,8 @@ VideoContentItem = Annotated[TextContent | ImageContent | VideoContent | AudioCo
 class GenerationRequest(ContractModel):
     model: ModelId = Field(description="ComfyUI2API 已启用的模型 ID，来自 GET /v1/models。模型决定 Context IR 开关、使用的 LLM、技能和可用工作流。")
     context_ir: bool | None = Field(default=None, description="是否执行 Context IR；省略时默认使用管理台已配置的 LLM，传 false 可直接把提示词交给工作流。")
-    ratio: Ratio | None = Field(default=None, description="比例；可选值与默认值来自模型 capabilities.ratios。与明确 width/height 互斥。")
+    refresh_media_understanding: bool | None = Field(default=None, description="是否忽略素材理解缓存，强制重新理解本次请求的全部参考素材并更新缓存。省略或传 false 时自动复用未变化素材的历史理解缓存。")
+    ratio: Ratio | None = Field(default=None, description="比例；可选值与默认值来自模型 capabilities.ratios。传 auto 时优先保持参考图/视频的原始比例，纯文本时自动决定或回退模型默认比例。与明确 width/height 互斥。")
     resolution: str | None = Field(default=None, description="模型声明的分辨率/面积档位；图片和视频分别使用各自模型的选项。custom 表示显式宽高。省略则取模型默认值，不静默降级。")
     width: Annotated[int, Field(strict=True, gt=0)] | None = Field(default=None, description="自定义像素宽。必须和 height 一起提供，并设置 resolution=custom、省略 ratio。范围和对齐步长由模型声明。")
     height: Annotated[int, Field(strict=True, gt=0)] | None = Field(default=None, description="自定义像素高；规则同 width。")
@@ -199,6 +200,13 @@ class CancelRequest(ContractModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class RetryRequest(ContractModel):
+    refresh_media_understanding: bool = Field(
+        default=False,
+        description="是否忽略缓存与已有理解结果，强制重新理解全部素材并重新执行 Context IR。默认 false，直接从失败断点继续生成。",
+    )
+
+
 class InputAsset(ContractModel):
     id: str
     type: MediaKind
@@ -236,6 +244,7 @@ class MediaObservation(ContractModel):
     status: Literal["pending", "completed", "skipped", "failed"]
     summary: str | None = None
     limitations: list[str] = Field(default_factory=list, description="例如视频为抽帧网格观察；尚未实现音频理解时明确 skipped，不以频谱冒充内容理解。")
+    cached: bool | None = Field(default=None, description="是否直接复用了素材理解缓存。")
 
 
 class ContextIRResult(ContractModel):

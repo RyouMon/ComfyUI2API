@@ -38,8 +38,10 @@ function GeneratedOutput({ output, index, count }: { output: ResultOutput; index
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return <section className="space-y-3"><h3 className="text-sm font-semibold">{title}</h3>{children}</section>
 }
-function RequestDetail({ detail }: { detail: any }) {
+function RequestDetail({ detail, onRetried }: { detail: any; onRetried?: () => void }) {
+  const [retrying, setRetrying] = useState(false)
   const task = detail.task || {}, ir = detail.context_ir, report = detail.understanding || ir?.media_understanding
+  const taskStatus = task.status || detail.status
   const taskProgress = task.progress === 0 && !terminal(task.status) ? '进度待同步' : typeof task.progress === 'number' ? `${task.progress}%` : '进度待同步'
   const final = detail.final_fields || {}, { prompt, ...fields } = final
   const outputs: ResultOutput[] = task.outputs || task.output?.assets || []
@@ -49,20 +51,39 @@ function RequestDetail({ detail }: { detail: any }) {
     const url = URL.createObjectURL(new Blob([json(detail)], {type:'application/json'}))
     const a = document.createElement('a'); a.href = url; a.download = `${detail.id}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+  const retryTask = async () => {
+    if (!detail.task_id || retrying) return
+    setRetrying(true)
+    try {
+      await api(`/v1/tasks/${encodeURIComponent(detail.task_id)}/retry`, { method: 'POST', body: JSON.stringify({}) })
+      toast.success('已从失败断点重试生成', { description: '已复用之前的素材理解与提示词结果' })
+      onRetried?.()
+    } catch (error) {
+      toast.error('重试生成失败', { description: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setRetrying(false)
+    }
+  }
+  const cacheSummary = report?.cache
+    ? [
+        report.cache.hits > 0 ? `缓存命中 ${report.cache.hits} 份` : '',
+        report.cache.refresh_requested ? '本次已强制重新理解' : '',
+      ].filter(Boolean).join(' · ')
+    : ''
   return <div className="space-y-5">
-    <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>{detail.model_id}</CardTitle><Badge variant={(task.status || detail.status) === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(task.status || detail.status)}</Badge></div><p className="break-all font-mono text-xs text-muted-foreground">{detail.task_id || '未创建任务'} · {detail.id}</p></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap gap-2"><Badge variant="outline">{detail.mode === 'context-ir' ? 'Context IR' : '直连'}</Badge><Badge variant="outline">{stateLabel(task.stage)}</Badge><Badge variant="outline">{taskProgress}</Badge><span className="text-xs text-muted-foreground">{new Date(detail.created_at).toLocaleString()}</span></div>{(task.error?.message || detail.error_message) && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{task.error?.message || detail.error_message}</p>}<Button variant="outline" size="sm" onClick={saveReport}><Download className="size-4" />导出完整记录 JSON</Button></CardContent></Card>
+    <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>{detail.model_id}</CardTitle><Badge variant={taskStatus === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(taskStatus)}</Badge></div><p className="break-all font-mono text-xs text-muted-foreground">{detail.task_id || '未创建任务'} · {detail.id}</p></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap gap-2"><Badge variant="outline">{detail.mode === 'context-ir' ? 'Context IR' : '直连'}</Badge><Badge variant="outline">{stateLabel(task.stage)}</Badge><Badge variant="outline">{taskProgress}</Badge><span className="text-xs text-muted-foreground">{new Date(detail.created_at).toLocaleString()}</span></div>{(task.error?.message || detail.error_message) && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{task.error?.message || detail.error_message}</p>}<div className="flex flex-wrap gap-2">{detail.task_id && taskStatus === 'failed' && <Button variant="default" size="sm" disabled={retrying} onClick={() => void retryTask()}><RefreshCw className={cn('size-4', retrying && 'animate-spin')} />{retrying ? '正在重试…' : '断点重试生成'}</Button>}<Button variant="outline" size="sm" onClick={saveReport}><Download className="size-4" />导出完整记录 JSON</Button></div></CardContent></Card>
     <Tabs defaultValue="input" className="space-y-4">
       <TabsList className="h-auto max-w-full flex-wrap justify-start"><TabsTrigger value="input">原始输入</TabsTrigger><TabsTrigger value="understanding">素材理解</TabsTrigger><TabsTrigger value="ir">提示词与字段</TabsTrigger><TabsTrigger value="comfy">ComfyUI 提交</TabsTrigger><TabsTrigger value="output">结果与阶段</TabsTrigger></TabsList>
       <TabsContent value="input" className="space-y-5">
         <Section title="用户原始文本"><p className="whitespace-pre-wrap break-words rounded-lg border bg-card p-4 text-sm leading-7">{inputText || '无文本记录'}</p></Section>
         <Section title={`原始素材 · ${(detail.media || []).length} 个`}><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(detail.media || []).map((x: any) => <Media key={x.id} item={x} />)}</div>{!detail.media?.length && <p className="text-sm text-muted-foreground">此请求没有参考素材。</p>}</Section>
-        <Fields value={Object.fromEntries(['model','mode','duration','seconds','ratio','resolution','generateAudio','referenceOrder'].filter(k => detail.input?.[k] !== undefined).map(k => [k, detail.input[k]]))} />
+        <Fields value={Object.fromEntries(['model','mode','duration','seconds','ratio','resolution','generateAudio','refresh_media_understanding','referenceOrder'].filter(k => detail.input?.[k] !== undefined).map(k => [k, detail.input[k]]))} />
         <JsonBlock title="原始 API 请求（媒体数据另行预览）" value={detail.input} /><JsonBlock title="规范化请求" value={detail.normalized} />
       </TabsContent>
       <TabsContent value="understanding" className="space-y-4">
-        <p className="text-sm text-muted-foreground">{report ? `状态：${report.status} · 已读取 ${report.completed ?? report.assets?.length ?? 0} / ${report.total ?? 0} 份素材` : detail.mode === 'context-ir' ? '素材理解尚未开始，或旧任务未记录理解结果。' : '直连模式使用用户完整提示词，不运行素材理解。'}</p>
+        <p className="text-sm text-muted-foreground">{report ? `状态：${report.status} · 已读取 ${report.completed ?? report.assets?.length ?? 0} / ${report.total ?? 0} 份素材${cacheSummary ? ` · ${cacheSummary}` : ''}` : detail.mode === 'context-ir' ? '素材理解尚未开始，或旧任务未记录理解结果。' : '直连模式使用用户完整提示词，不运行素材理解。'}</p>
         {report?.error && <p role="alert" className="text-sm text-destructive">{report.error}</p>}
-        {(report?.assets || []).map((asset: any) => <Card key={asset.id}><CardHeader><CardTitle className="text-base">{asset.name || asset.id}</CardTitle><p className="text-xs text-muted-foreground">{asset.id} · {asset.role} · {asset.status}</p></CardHeader><CardContent className="space-y-4">
+        {(report?.assets || []).map((asset: any) => <Card key={asset.id}><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-base">{asset.name || asset.id}</CardTitle>{asset.cache && <Badge variant="outline">{asset.cache.hit ? '缓存命中' : asset.cache.refreshed ? '已刷新缓存' : '首次理解'}</Badge>}</div><p className="text-xs text-muted-foreground">{asset.id} · {asset.role} · {asset.status}</p></CardHeader><CardContent className="space-y-4">
           {asset.dimensions && <Fields value={asset.dimensions} />}
           {asset.visual && <><p className="text-xs text-muted-foreground">视觉模型：{asset.visual.provider_id} / {asset.visual.model}</p>{asset.artifacts?.[0] && <img loading="lazy" alt="视觉模型实际读取的图片" src={artifact(asset.artifacts[0])} className="max-h-72 w-full rounded object-contain" />}<p className="whitespace-pre-wrap text-sm leading-7">{asset.visual.description}</p><JsonBlock title="图片观察和不确定项" value={asset.visual} /></>}
           {(asset.visual_pages || []).map((page: any, i: number) => <Section key={page.artifact || i} title={`视频抽帧 · 第 ${i + 1} 页`}><a href={artifact(page.artifact)} target="_blank" rel="noreferrer"><img loading="lazy" alt={`视频抽帧网格 ${i+1}`} src={artifact(page.artifact)} className="max-h-[520px] w-full rounded object-contain" /></a><p className="text-xs text-muted-foreground">取样时间：{page.timestamps?.join('、')} 秒 · {page.provider_id} / {page.model}</p><p className="whitespace-pre-wrap text-sm leading-7">{page.description}</p><JsonBlock title="本页观察与抽样信息" value={page} /></Section>)}
@@ -231,7 +252,7 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
   return <>
     <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。点击右侧缩略图可播放或下载原文件。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
       {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-      {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
+      {path ? (detail ? <RequestDetail detail={detail} onRetried={() => setRevision(x => x + 1)} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b px-1 py-2"><label className="inline-flex min-h-9 cursor-pointer items-center gap-2 pr-2 text-sm"><span className="inline-flex size-9 items-center justify-center"><Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="全选当前列表" /></span><span>全选当前列表</span>{selectedIds.length > 0 && <Badge variant="secondary" className="tabular-nums">已选 {selectedIds.length}</Badge>}</label>{selectedIds.length > 0 && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void downloadSelected()}><Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}</Button><Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void deleteSelected()}><Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}</Button></div>}</div>
         <div className="divide-y">{logs.map(log => {
           const status = log.task?.status || log.status

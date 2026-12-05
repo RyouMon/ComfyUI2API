@@ -77,17 +77,22 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+from .aspect_ratio import dimensions_for_aspect, nearest_named_ratio, parse_ratio
+
+
 def _align(value: float) -> int:
     return max(MIN_DIMENSION, int(round(float(value) / 32.0) * 32))
 
 
-def normalize_ratio(value: Any) -> str:
+def normalize_ratio(value: Any, *, allow_custom_ratio: bool = False) -> str:
     ratio = str(value or "16:9").strip()
     if ratio == "adaptive":
         raise WorkflowError("当前 MiniMax H3 图需要明确画面比例，暂不支持 adaptive")
-    if ratio not in ASPECT_RATIOS:
-        raise WorkflowError("画面比例只支持：" + "、".join(ASPECT_RATIOS))
-    return ratio
+    if ratio == "auto" or ratio in ASPECT_RATIOS:
+        return ratio
+    if allow_custom_ratio and parse_ratio(ratio) is not None:
+        return ratio
+    raise WorkflowError("画面比例只支持：" + "、".join(("auto", *ASPECT_RATIOS)))
 
 
 def normalize_resolution(value: Any) -> str:
@@ -99,10 +104,20 @@ def normalize_resolution(value: Any) -> str:
     return resolution
 
 
-def resolve_dimensions(resolution: Any, ratio: Any, width: Any = None, height: Any = None) -> tuple[str, str, int, int]:
+def resolve_dimensions(
+    resolution: Any,
+    ratio: Any,
+    width: Any = None,
+    height: Any = None,
+    *,
+    allow_custom_ratio: bool = False,
+    fallback_ratio: str = "16:9",
+) -> tuple[str, str, int, int]:
     normalized_resolution = normalize_resolution(resolution)
-    normalized_ratio = normalize_ratio(ratio)
-    ratio_w, ratio_h = ASPECT_RATIOS[normalized_ratio]
+    normalized_ratio = normalize_ratio(ratio, allow_custom_ratio=allow_custom_ratio)
+    effective_ratio = fallback_ratio if normalized_ratio == "auto" else normalized_ratio
+    ratio_pair = ASPECT_RATIOS.get(effective_ratio) or parse_ratio(effective_ratio) or ASPECT_RATIOS["16:9"]
+    ratio_w, ratio_h = ratio_pair
     if normalized_resolution == "custom":
         raw_width = 864 if width is None else width
         raw_height = 480 if height is None else height
@@ -114,9 +129,14 @@ def resolve_dimensions(resolution: Any, ratio: Any, width: Any = None, height: A
     else:
         megapixels = RESOLUTION_MEGAPIXELS[normalized_resolution]
         total_pixels = megapixels * 1024 * 1024
-        scale = math.sqrt(total_pixels / (ratio_w * ratio_h))
-        resolved_width = _align(ratio_w * scale)
-        resolved_height = _align(ratio_h * scale)
+        resolved_width, resolved_height = dimensions_for_aspect(
+            ratio_w,
+            ratio_h,
+            total_pixels,
+            min_dim=MIN_DIMENSION,
+            max_dim=MAX_DIMENSION,
+            step=32,
+        )
     if not MIN_DIMENSION <= resolved_width <= MAX_DIMENSION or not MIN_DIMENSION <= resolved_height <= MAX_DIMENSION:
         raise WorkflowError(f"输出尺寸必须在 {MIN_DIMENSION} 到 {MAX_DIMENSION} 像素之间")
     return normalized_resolution, normalized_ratio, resolved_width, resolved_height
@@ -422,11 +442,17 @@ def _apply_h3_compatibility(
     if isinstance(graph.get('2'), dict):
         graph['2']['inputs']['media_state'] = media_state
     if isinstance(graph.get('3'), dict):
+        # MiniMaxH3Easy validates aspect_ratio against its fixed combo list.
+        # Non-preset ratios (for example auto-matched from an arbitrary reference
+        # photo) execute via resolution='custom' with the exact aligned width/height
+        # while passing the nearest valid combo ratio label.
+        h3_ratio = ratio if ratio in ASPECT_RATIOS else nearest_named_ratio(width, height, ASPECT_RATIOS)
+        h3_resolution = resolution if (resolution == 'custom' or ratio in ASPECT_RATIOS) else 'custom'
         graph['3']['inputs'].update(
             {
                 'mode': generation_mode,
-                'resolution': resolution,
-                'aspect_ratio': ratio,
+                'resolution': h3_resolution,
+                'aspect_ratio': h3_ratio,
                 'width': width,
                 'height': height,
                 'seconds': seconds,
@@ -488,9 +514,23 @@ def build_graph(
         raise WorkflowError('提示词不能为空')
     profile = _sampling_profile(request.get('acceleration') or request.get('sampling_profile'))
     seconds = normalize_seconds(request.get('seconds'))
-    resolution, ratio, width, height = resolve_dimensions(
-        request.get('resolution'), request.get('ratio'), request.get('width'), request.get('height')
-    )
+    fallback_ratio = str(request.get('fallback_ratio') or '16:9')
+    if request.get('requested_ratio') == 'auto' and request.get('ratio_resolved') and request.get('width') and request.get('height'):
+        resolution = normalize_resolution(request.get('resolution'))
+        ratio = normalize_ratio(request.get('ratio'), allow_custom_ratio=True)
+        width = _align(float(request['width']))
+        height = _align(float(request['height']))
+    else:
+        resolution, ratio, width, height = resolve_dimensions(
+            request.get('resolution'),
+            request.get('ratio'),
+            request.get('width'),
+            request.get('height'),
+            allow_custom_ratio=bool(request.get('requested_ratio') == 'auto'),
+            fallback_ratio=fallback_ratio,
+        )
+        if ratio == 'auto':
+            ratio = fallback_ratio if fallback_ratio in ASPECT_RATIOS else '16:9'
     seed = normalize_seed(request.get('seed'))
     generation_mode = normalize_generation_mode(request.get('mode'), uploaded_media)
     media_state = _media_state(generation_mode, uploaded_media)

@@ -18,11 +18,11 @@ from fastapi import APIRouter, Request, Response, Header, HTTPException, Query, 
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
 from comfyui2api_contract.models import (ImageGenerationRequest, VideoGenerationRequest, Task, TaskList,
-    TaskDetails, ModelList, ModelDescriptor, CancelRequest, ErrorResponse)
+    TaskDetails, ModelList, ModelDescriptor, CancelRequest, RetryRequest, ErrorResponse)
 from .models import VideoRequest, normalize_video_request, workflow_summaries
 from .images import normalize_image_request, source_value
 from .capabilities import model_capabilities
-from .tasks import TERMINAL_STATUSES, reported_progress
+from .tasks import TERMINAL_STATUSES, TaskStateError, reported_progress
 from .audit import safe_json, read_json, task_outputs
 from .model_variants import variants, resolve_model, ir_snapshot
 from .auth import require_auth
@@ -89,7 +89,7 @@ def task_view(row):
             cancellation["error"] = {"code": remote.get("code", "CANCEL_FAILED"), "message": remote.get("message", "取消失败"), "retryable": True}
     return {"id": row["id"], "object": "generation.task", "type": row["object"], "model": row["model"], "status": "running" if row["status"] == "in_progress" else row["status"],
             "stage": stage, "progress": reported_progress(row), "version": row.get("version", 1), "created_at": row["created_at"], "updated_at": row["updated_at"], "started_at": row.get("started_at"), "finished_at": row.get("completed_at"),
-            "outputs": outputs, "error": {"code": row["error_code"] or "GENERATION_FAILED", "message": row["error_message"] or "生成失败", "retryable": False} if row["status"] == "failed" else None,
+            "outputs": outputs, "error": {"code": row["error_code"] or "GENERATION_FAILED", "message": row["error_message"] or "生成失败", "retryable": row.get("error_code") not in {"MEDIA_DURATION_LIMIT"}} if row["status"] == "failed" else None,
             "cancellation": cancellation, "metadata": request.get("metadata", {})}
 
 
@@ -97,7 +97,7 @@ def normalize_video(body, settings, profile):
     caps = public_model(profile, settings)["capabilities"]
     defaults = caps["defaults"]
     source = {"model": profile["id"], "prompt": next(c.text for c in body.content if c.type == "text"), "duration": body.duration or defaults["duration"], "ratio": body.ratio or defaults["ratio"], "resolution": body.resolution or defaults["resolution"], "width": body.width, "height": body.height, "seed": body.seed,
-              "generate_audio": body.generate_audio, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
+              "generate_audio": body.generate_audio, "refresh_media_understanding": body.refresh_media_understanding, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
               "other": {**body.parameters, "ref_image_size": body.ref_image_size or "match"}, "images": [], "videos": [], "audios": []}
     mode_map = {"text": "text", "first_frame": "endFrameOptional", "last_frame": "startFrameOptional", "first_last_frame": "startEndRequired", "reference": "reference"}
     source["mode"] = mode_map[body.inferred_mode()]
@@ -242,6 +242,30 @@ async def cancel_task(request: Request, task_id: str, body: CancelRequest | None
     return task_view(row)
 
 
+@router.post(
+    "/v1/tasks/{task_id}/retry",
+    tags=["任务管理"],
+    response_model=Task,
+    status_code=202,
+    summary="从失败断点重试任务",
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def retry_task(request: Request, response: Response, task_id: str, body: RetryRequest | None = None):
+    get_row(request, task_id)
+    try:
+        row = await request.app.state.manager.retry(
+            task_id,
+            refresh_media_understanding=bool(body.refresh_media_understanding) if body else False,
+        )
+    except TaskStateError as exc:
+        fail(409, exc.code, str(exc))
+    if row is None:
+        fail(404, "TASK_NOT_FOUND", "任务不存在或已删除")
+    response.headers["Location"] = f"/v1/tasks/{task_id}"
+    response.headers["Retry-After"] = "2"
+    return task_view(row)
+
+
 def input_assets(row):
     assets = []
     original = row["request"].get("original_request") or {}
@@ -277,9 +301,10 @@ def observation_view(report: dict) -> list[dict]:
         if audio_note:
             limitations.append(audio_note)
         status = item.get("status")
+        cache = item.get("cache") if isinstance(item.get("cache"), dict) else None
         observations.append({"input_id": str(item.get("id") or item.get("type", "image") + "-" + str(item.get("index", 1))),
             "status": "completed" if status in ("complete", "completed") else "skipped" if status == "skipped" else "failed",
-            "summary": summary, "limitations": limitations})
+            "summary": summary, "limitations": limitations, "cached": cache.get("hit") if cache is not None else None})
     if report.get("status") == "failed" and report.get("current_asset") and not any(o["input_id"] == report["current_asset"] for o in observations):
         observations.append({"input_id": report["current_asset"], "status": "failed", "summary": None, "limitations": [str(report.get("error") or "素材理解失败")]})
     return observations

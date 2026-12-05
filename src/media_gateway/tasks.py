@@ -1,10 +1,12 @@
 from __future__ import annotations
 import asyncio
+import copy
 import json
 import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from .aspect_ratio import resolve_auto_ratio_from_media
 from .comfy import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .admin_store import AdminStore
@@ -18,6 +20,34 @@ from .context_ir import run_context_ir, LLMError
 from .image_ir import run_image_ir
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+_DEFINITIVE_COMFY_FAILURES = {
+    "COMFYUI_JOB_FAILED",
+    "COMFYUI_VALIDATION",
+    "COMFYUI_HTTP",
+    "COMFYUI_AUTH",
+    "COMFYUI_NO_OUTPUT",
+    "OUTPUT_DIMENSION_MISMATCH",
+    "OUTPUT_COUNT_MISMATCH",
+}
+
+
+class TaskStateError(RuntimeError):
+    def __init__(self, message: str, code: str = "TASK_STATE_CONFLICT"):
+        super().__init__(message)
+        self.code = code
+
+
+def _original_prompt_of(request: dict[str, Any]) -> str:
+    if isinstance(request.get("original_prompt"), str) and request["original_prompt"].strip():
+        return request["original_prompt"].strip()
+    original = request.get("original_request")
+    if isinstance(original, dict):
+        if isinstance(original.get("prompt"), str) and original["prompt"].strip():
+            return original["prompt"].strip()
+        for item in original.get("content") or []:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str) and item["text"].strip():
+                return item["text"].strip()
+    return str(request.get("prompt") or "").strip()
 
 
 def reported_progress(row: dict[str, Any]) -> int | None:
@@ -150,6 +180,80 @@ class TaskManager:
         if self.admin and log_id:
             self.admin.update_request_log(log_id, status=row["status"], error_message=row.get("error_message"), output_json=row.get("output"))
 
+    def _refresh_instance_connection(self, request: dict[str, Any]) -> None:
+        instance_id = request.get("comfyui_instance_id")
+        if not instance_id or not self.admin:
+            return
+        instance = self.admin.get_with_secrets("comfyui_instances", str(instance_id))
+        if not instance:
+            return
+        if not instance.get("enabled"):
+            raise TaskStateError(
+                "ComfyUI 实例已停用：" + str(instance.get("name") or instance["id"]),
+                "COMFYUI_INSTANCE_DISABLED",
+            )
+        request["comfyui_instance_name"] = instance.get("name")
+        request["comfyui_url"] = str(instance.get("base_url") or request.get("comfyui_url") or "").rstrip("/")
+        request["comfyui_token"] = str(instance.get("comfyui_token") or "")
+        request["comfyui_auth_mode"] = str(instance.get("auth_mode") or "bearer").strip().lower()
+        request["comfyui_auth_username"] = str(instance.get("auth_username") or "comfyui").strip()
+        request["comfyui_proxy_url"] = str(instance.get("proxy_url") or "").strip()
+        request["comfyui_tls_verify"] = bool(instance.get("tls_verify", True))
+
+    async def retry(self, task_id: str, *, refresh_media_understanding: bool = False):
+        async with self._locks[task_id]:
+            row = self.get(task_id)
+            if not row or row.get("deleted"):
+                return None
+            if row["status"] != "failed":
+                raise TaskStateError("仅失败的任务可以从断点重试", "TASK_NOT_RETRYABLE")
+            request = copy.deepcopy(row["request"])
+            self._refresh_instance_connection(request)
+            request["refresh_media_understanding"] = bool(refresh_media_understanding)
+            if refresh_media_understanding:
+                request["context_ir_completed"] = False
+                request["prompt"] = _original_prompt_of(request)
+                if (
+                    request.get("requested_ratio") == "auto"
+                    and (request.get("auto_ratio_source") or {}).get("kind") == "context_ir"
+                ):
+                    request["ratio_resolved"] = False
+                    request["ratio"] = "auto"
+                next_comfy_prompt_id = None
+                request.pop("verify_comfy_prompt_id", None)
+            else:
+                existing_pid = row.get("comfy_prompt_id")
+                if existing_pid and row.get("error_code") not in _DEFINITIVE_COMFY_FAILURES:
+                    next_comfy_prompt_id = existing_pid
+                    request["verify_comfy_prompt_id"] = True
+                else:
+                    next_comfy_prompt_id = None
+                    request.pop("verify_comfy_prompt_id", None)
+            request["retry_count"] = int(request.get("retry_count") or 0) + 1
+            request["retried_at"] = utc_now()
+            kind = request.get("media_type", row["object"])
+            count = request.get("n", 1) if kind == "image" else 1
+            assets = (row.get("output") or {}).get("assets", [])
+            progress = int(len(assets) / max(1, count) * 100) if assets else 0
+            updated = self.store.retry_failed(
+                task_id,
+                request=request,
+                comfy_prompt_id=next_comfy_prompt_id,
+                progress=progress,
+            )
+            if updated is None:
+                raise TaskStateError("任务状态已变化，无法重试", "TASK_NOT_RETRYABLE")
+            log_id = request.get("request_log_id")
+            if self.admin and log_id:
+                self.admin.update_request_log(
+                    log_id,
+                    status="queued",
+                    error_message=None,
+                    normalized_json=safe_json(request),
+                )
+            await self.queue.put(task_id)
+            return updated
+
     async def cancel(self, task_id, reason="api_request"):
         async with self._locks[task_id]:
             row, changed = self.store.request_cancel(task_id, reason)
@@ -234,8 +338,10 @@ class TaskManager:
                 return
         request = row["request"]
         folder = self.settings.task_dir(task_id)
+        if not self._set(task_id, status="running", started_at=row.get("started_at") or utc_now()):
+            return
         if not request.get("inputs_prepared") and not row.get("comfy_prompt_id"):
-            if not self._set(task_id, status="running", stage="preparing_inputs", started_at=row.get("started_at") or utc_now()):
+            if not self._set(task_id, status="running", stage="preparing_inputs"):
                 return
             request = await materialize_request(
                 request,
@@ -245,8 +351,17 @@ class TaskManager:
                 chat_admin=self.admin,
             )
             request["inputs_prepared"] = True
+            request = await resolve_auto_ratio_from_media(request, folder)
             if not self._set(task_id, request_json=json.dumps(request, ensure_ascii=False)):
                 return
+            if self.admin and request.get("request_log_id"):
+                self.admin.update_request_log(request["request_log_id"], normalized_json=safe_json(request))
+        elif request.get("inputs_prepared") and request.get("requested_ratio") == "auto" and not request.get("ratio_resolved") and not row.get("comfy_prompt_id"):
+            request = await resolve_auto_ratio_from_media(request, folder)
+            if not self._set(task_id, request_json=json.dumps(request, ensure_ascii=False)):
+                return
+            if self.admin and request.get("request_log_id"):
+                self.admin.update_request_log(request["request_log_id"], normalized_json=safe_json(request))
         if request.get("context_ir_enabled") and not request.get("context_ir_completed") and not row.get("comfy_prompt_id"):
             profile = request.get("ir_model_snapshot") or (self.admin.get_with_secrets("video_models", request.get("base_model_id", request["model"])) if self.admin else None)
             if profile and request.get("ir_provider_id"):
@@ -271,8 +386,12 @@ class TaskManager:
             (folder / "context_ir.json").write_text(json.dumps(ir_result, ensure_ascii=False, indent=2), encoding="utf-8")
             if not self._set(task_id, prompt=request["prompt"], request_json=json.dumps(request, ensure_ascii=False)):
                 return
-            if request.get("request_log_id"):
-                self.admin.update_request_log(request["request_log_id"], ir_json=ir_result)
+            if self.admin and request.get("request_log_id"):
+                self.admin.update_request_log(
+                    request["request_log_id"],
+                    ir_json=ir_result,
+                    normalized_json=safe_json(request),
+                )
         if self.is_cancelled(task_id):
             return
         client = await self._client_for_request(request)
@@ -285,6 +404,27 @@ class TaskManager:
             if not current or current["status"] in TERMINAL_STATUSES:
                 return
             pid = current.get("comfy_prompt_id")
+            if pid and request.get("verify_comfy_prompt_id"):
+                self._set(task_id, stage="waiting_for_backend")
+                history = await client.history(pid)
+                if history:
+                    history_status = history.get("status") if isinstance(history.get("status"), dict) else {}
+                    if str(history_status.get("status_str") or "").lower() in {"error", "failed", "failure"}:
+                        pid = None
+                else:
+                    queue = await client.queue_status()
+                    active_ids = {
+                        str(item[1])
+                        for name in ("queue_running", "queue_pending")
+                        for item in queue.get(name, [])
+                        if isinstance(item, list) and len(item) > 1
+                    }
+                    if pid not in active_ids:
+                        pid = None
+                request.pop("verify_comfy_prompt_id", None)
+                if not self._set(task_id, comfy_prompt_id=pid, request_json=json.dumps(request, ensure_ascii=False)):
+                    return
+            submission_unknown = False
             if not pid:
                 if uploaded is None:
                     uploaded = {"images": [], "videos": [], "audios": []}
@@ -317,6 +457,7 @@ class TaskManager:
                     except ComfyUIError as exc:
                         if exc.code not in {"COMFYUI_TIMEOUT", "COMFYUI_UNAVAILABLE"}:
                             raise
+                        submission_unknown = True
                         self._set(task_id, stage="submission_unknown")
                         submission.update(status="submission_unknown", error=str(exc))
                     else:
@@ -324,6 +465,20 @@ class TaskManager:
                         self._set(task_id, comfy_prompt_id=pid, stage="generating")
                         submission.update(status="accepted", prompt_id=pid)
                     path.write_text(json.dumps(submission, ensure_ascii=False, indent=2), encoding="utf-8")
+            if submission_unknown:
+                # Verify whether ComfyUI actually accepted the prompt instead of polling forever
+                # when a connection drop prevented /prompt from reaching ComfyUI.
+                history = await client.history(pid)
+                if not history:
+                    queue = await client.queue_status()
+                    active_ids = {
+                        str(item[1])
+                        for name in ("queue_running", "queue_pending")
+                        for item in queue.get(name, [])
+                        if isinstance(item, list) and len(item) > 1
+                    }
+                    if pid not in active_ids:
+                        raise ComfyUIError("无法确认 ComfyUI 已接收任务，请恢复连接后重试生成", "COMFYUI_UNAVAILABLE")
             progress_base = len(assets)
 
             async def comfy_progress(value: int):

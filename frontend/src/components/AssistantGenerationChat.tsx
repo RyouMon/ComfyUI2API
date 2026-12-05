@@ -20,7 +20,8 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { GenerationControls } from '@/components/GenerationControls'
 import { ChatMedia } from '@/components/ChatMedia'
-import { AlertCircle, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertCircle, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, MessageSquare, Paperclip, Plus, RefreshCw, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { stateLabel, terminal, type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
@@ -239,12 +240,25 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
   const failed = meta.status === 'failed'
   const cancelled = meta.status === 'cancelled'
   const active = !terminal(meta.status) && meta.status !== 'unknown'
+  const [retrying, setRetrying] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [active])
+  const handleRetry = async () => {
+    if (retrying || !meta.taskId) return
+    setRetrying(true)
+    try {
+      await chatJobs.retry(threadId, messageId)
+      toast.success('已从失败断点重试生成', { description: '已复用之前的素材理解与提示词结果' })
+    } catch (error) {
+      toast.error('重试生成失败', { description: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setRetrying(false)
+    }
+  }
   const startedAt = parseTimestamp(meta.startedAt || meta.createdAt)
   const finishedAt = parseTimestamp(meta.finishedAt)
   const elapsedMs = startedAt && (active ? Math.max(0, now - startedAt) : finishedAt === undefined ? undefined : Math.max(0, finishedAt - startedAt))
@@ -265,6 +279,7 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
       {!active && meta.syncError && <p className="break-words text-sm text-warning">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
+        {failed && meta.taskId && <Button variant="outline" size="sm" disabled={retrying} title="从失败断点继续生成，复用已理解的素材与提示词" onClick={() => void handleRetry()}><RefreshCw className={cn('size-3.5', retrying && 'animate-spin')} />{retrying ? '正在重试…' : '重试生成'}</Button>}
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
         {!terminal(meta.status) && Boolean(meta.taskId || meta.requestConfig) && <Button variant="ghost" size="sm" disabled={meta.cancelRequested} onClick={() => void chatJobs.stop(threadId, messageId)}><CircleStop className="size-3.5" />停止</Button>}
         <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:regenerate', { detail: { threadId, messageId } }))}><RotateCcw className="size-3.5" />重新生成</Button>

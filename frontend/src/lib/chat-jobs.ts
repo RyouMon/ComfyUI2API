@@ -162,6 +162,20 @@ class ChatJobs {
     await chatStore.patchMessage(threadId, messageId, current => terminal(current.metadata.custom.status) ? undefined : ({ ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, cancelRequested: true, syncError: undefined } } }))
     void this.tick()
   }
+
+  async retry(threadId: string, messageId: string, options?: { refreshMediaUnderstanding?: boolean }) {
+    const message = chatStore.getMessage(threadId, messageId)
+    const taskId = message?.metadata.custom.taskId
+    if (!taskId) throw new Error('此消息没有可断点重试的任务 ID')
+    const body = options?.refreshMediaUnderstanding ? { refresh_media_understanding: true } : {}
+    const task = await api(`/v1/tasks/${encodeURIComponent(taskId)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+    await chatStore.updateTask(threadId, messageId, task)
+    void this.tick()
+    return task
+  }
 }
 
 export const chatJobs = new ChatJobs()

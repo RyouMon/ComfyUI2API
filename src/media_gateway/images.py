@@ -5,6 +5,7 @@ import math
 import secrets
 from pathlib import Path
 from typing import Any
+from .aspect_ratio import dimensions_for_aspect
 from .capabilities import model_capabilities
 from .models import _workflow_items
 from .workflow import WorkflowError
@@ -28,10 +29,17 @@ def normalize_image_request(body, settings, profile: dict) -> dict:
     if resolution not in caps["resolutions"] or (resolution != "custom" and ratio not in caps["ratios"]):
         raise ValueError("比例或分辨率不在模型声明范围内")
     dim = caps["custom_dimensions"]
+    concrete_ratios = [r for r in caps["ratios"] if r != "auto"]
+    fallback_ratio = concrete_ratios[0] if concrete_ratios else "1:1"
+    requested_ratio = None if resolution == "custom" else ratio
     if resolution == "custom":
         width, height = body.width, body.height
         if not width or not height:
             raise ValueError("自定义分辨率必须提供宽高")
+    elif ratio == "auto":
+        a, b = map(int, fallback_ratio.split(":"))
+        area = float(resolution[:-2]) * 1048576
+        width, height = dimensions_for_aspect(a, b, area, min_dim=dim["min"], max_dim=dim["max"], step=dim["step"])
     else:
         a, b = map(int, ratio.split(":"))
         area = float(resolution[:-2]) * 1048576
@@ -48,10 +56,13 @@ def normalize_image_request(body, settings, profile: dict) -> dict:
     if selected is None:
         raise ValueError("工作流不存在或已停用")
     result = {
-        "media_type": "image", "model": body.model, "prompt": body.prompt,
+        "media_type": "image", "model": body.model, "prompt": body.prompt, "original_prompt": body.prompt,
         "negative_prompt": body.negative_prompt or "", "mode": mode, "generation_mode": mode,
         "seconds": 0, "n": body.n, "output_format": output_format,
         "width": width, "height": height, "ratio": ratio, "resolution": resolution,
+        "requested_ratio": requested_ratio, "ratio_resolved": requested_ratio != "auto",
+        "fallback_ratio": fallback_ratio, "custom_dimensions": dim,
+        "refresh_media_understanding": bool(getattr(body, "refresh_media_understanding", False)),
         "seed": body.seed if body.seed is not None else secrets.randbelow(2**53),
         "images": [source_value(x.model_dump(exclude_none=True)) for x in body.images], "videos": [], "audios": [],
         "parameters": body.parameters, "metadata": body.metadata, "workflows": workflows,

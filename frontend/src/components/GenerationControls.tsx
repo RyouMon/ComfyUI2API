@@ -18,7 +18,7 @@ function useControlFit(models: GenerationModel[], config: ChatConfig) {
   const layoutKey = [
     config.modelId, config.irProviderId, config.modeId, config.ratio,
     config.resolution, config.duration, config.audio, config.n,
-    config.outputFormat, config.width, config.height,
+    config.outputFormat, config.width, config.height, config.refreshMediaUnderstanding,
   ].join('|')
   useLayoutEffect(() => {
     const strip = ref.current
@@ -60,6 +60,12 @@ const iconClass = 'composer-control-icon'
 const panelClass = 'z-50 w-[min(calc(100vw-24px),340px)] rounded-2xl border bg-popover p-2 text-popover-foreground shadow-xl outline-none'
 
 function RatioIcon({ value }: { value: string }) {
+  if (value === 'auto') {
+    return <svg className={iconClass} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-ratio="auto">
+      <path d="M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3" />
+      <path d="M12 8.2 13.1 10.9 15.8 12 13.1 13.1 12 15.8 10.9 13.1 8.2 12 10.9 10.9Z" />
+    </svg>
+  }
   const [a, b] = value.split(':').map(Number)
   const ratio = a > 0 && b > 0 ? a / b : 1
   const width = ratio >= 1 ? 20 : 20 * ratio
@@ -159,7 +165,7 @@ export function GenerationControls({ models, config, setConfig }: Props) {
       <CompactPicker label="生成模型" value={config.modelId} options={models.map(item => ({ value: item.id, label: item.name, description: item.id, badge: item.context_ir_enabled ? 'Context IR' : '直连' }))} onChange={modelId => setConfig({ modelId })} icon={isImage ? <ImageIcon className={iconClass} /> : <Film className={iconClass} />} priority={9} kind="model" />
       {model.context_ir_enabled && <CompactPicker label="IR 使用的 LLM" value={config.irProviderId || ''} options={(model.ir_llms || []).map(p => ({ value: p.id, label: p.name, description: p.model }))} onChange={irProviderId => setConfig({ irProviderId, apiModelId: undefined })} icon={<Cpu className={iconClass} />} priority={1} kind="provider" />}
       <CompactPicker label="生成模式" value={mode.id} options={caps.modes.map(item => ({ value: item.id, label: modeLabel(item), description: item.label }))} onChange={modeId => setConfig({ modeId })} icon={<ModeIcon mode={mode} />} optionIcon={value => <ModeIcon mode={caps.modes.find(m => m.id === value)!} />} priority={2} />
-      <CompactPicker label="画面比例" value={config.ratio} options={caps.ratios.map(value => ({ value, label: value }))} onChange={ratio => setConfig({ ratio })} icon={<RatioIcon value={config.ratio} />} optionIcon={value => <RatioIcon value={value} />} priority={7} />
+      <CompactPicker label="画面比例" value={config.ratio} options={caps.ratios.map(value => ({ value, label: value === 'auto' ? '自动' : value, description: value === 'auto' ? '优先保持参考图 / 视频原始比例；纯文本自动决定' : undefined }))} onChange={ratio => setConfig({ ratio })} icon={<RatioIcon value={config.ratio} />} optionIcon={value => <RatioIcon value={value} />} priority={7} />
       <CompactPicker label="分辨率" value={config.resolution} options={caps.resolutions.map(value => ({ value, label: value === 'custom' ? `自定义 ${config.width} × ${config.height}` : value }))} onChange={resolution => setConfig({ resolution })} icon={<ResolutionIcon value={config.resolution} />} optionIcon={value => <ResolutionIcon value={value} />} priority={4} keepOpenValue="custom">
         {config.resolution === 'custom' && <div className="grid grid-cols-2 gap-3"><NumberField label="宽度" value={config.width} {...caps.custom_dimensions} onChange={width => setConfig({ width })} /><NumberField label="高度" value={config.height} {...caps.custom_dimensions} onChange={height => setConfig({ height })} /></div>}
       </CompactPicker>
@@ -176,12 +182,13 @@ export function GenerationControls({ models, config, setConfig }: Props) {
       </>}
       <PopoverPrimitive.Root>
         <Tooltip><TooltipTrigger asChild><PopoverPrimitive.Trigger asChild>
-          <button type="button" data-active={String(Boolean(isImage && config.negativePrompt))} className="composer-control" data-composer-control="more" aria-label="更多参数"><Settings2 className={iconClass} /></button>
-        </PopoverPrimitive.Trigger></TooltipTrigger><TooltipContent side="top">更多参数与模型设置</TooltipContent></Tooltip>
+          <button type="button" data-active={String(Boolean((isImage && config.negativePrompt) || (config.contextIR !== false && config.refreshMediaUnderstanding)))} className="composer-control" data-composer-control="more" aria-label="更多参数"><Settings2 className={iconClass} /></button>
+        </PopoverPrimitive.Trigger></TooltipTrigger><TooltipContent side="top">{config.contextIR !== false && config.refreshMediaUnderstanding ? '更多参数与模型设置 · 已开启重新理解全部素材' : '更多参数与模型设置'}</TooltipContent></Tooltip>
         <PopoverPrimitive.Portal><PopoverPrimitive.Content align="end" side="top" sideOffset={8} collisionPadding={12} className={cn(panelClass, 'space-y-4 p-4')} aria-label="更多参数">
           <p className="text-sm font-medium">更多参数</p>
           {isImage && caps.negative_prompt && <label className="flex flex-col gap-2 text-xs text-muted-foreground">反向提示词<textarea aria-label="反向提示词" className="min-h-20 w-full resize-y rounded-xl border bg-background p-3 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" placeholder="描述不希望出现的内容…" value={config.negativePrompt || ''} onChange={event => setConfig({ negativePrompt: event.target.value })} /></label>}
           <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3"><div><p className="text-sm font-medium">Context IR</p><p className="mt-1 text-xs leading-5 text-muted-foreground">默认使用管理台配置的 LLM；关闭后直接提交原始提示词。</p></div><Switch aria-label="启用 Context IR" checked={config.contextIR !== false} onCheckedChange={contextIR => setConfig({ contextIR, apiModelId: undefined })} /></div>
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3"><div><p className="text-sm font-medium">重新理解全部素材</p><p className="mt-1 text-xs leading-5 text-muted-foreground">{config.contextIR === false ? '关闭 Context IR 时不会执行素材理解。' : '默认复用未变化素材的理解缓存；开启后忽略缓存并重新理解全部参考素材。'}</p></div><Switch aria-label="重新理解全部素材" disabled={config.contextIR === false} checked={Boolean(config.refreshMediaUnderstanding)} onCheckedChange={refreshMediaUnderstanding => setConfig({ refreshMediaUnderstanding })} /></div>
           {!isImage && <p className="text-xs leading-5 text-muted-foreground">{audioDescription}</p>}
           <PopoverPrimitive.Close asChild><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Settings2 className="size-4" />打开模型设置</button></PopoverPrimitive.Close>
         </PopoverPrimitive.Content></PopoverPrimitive.Portal>

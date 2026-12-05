@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Settings
-from .capabilities import validate_selection
+from .capabilities import model_capabilities, validate_selection
 from .workflow import (
     normalize_generation_mode,
     normalize_ratio,
@@ -38,6 +38,7 @@ class VideoRequest(BaseModel):
     reference_order: list[Any] = Field(default_factory=list, alias="referenceOrder")
     workflow_id: str | None = Field(default=None, alias="workflowId")
     generate_audio: bool | None = Field(default=None, alias="generateAudio")
+    refresh_media_understanding: bool | None = Field(default=None, alias="refreshMediaUnderstanding")
     watermark: bool | None = None
     other: dict[str, Any] = Field(default_factory=dict)
 
@@ -157,8 +158,14 @@ def normalize_video_request(
     if value.duration is not None and value.seconds is not None and abs(value.duration - value.seconds) > 0.001:
         raise ValueError("duration 与 seconds 同时提供时必须相同")
     seconds = normalize_seconds(value.duration if value.duration is not None else value.seconds)
+    caps = model_capabilities(profile)
+    concrete_ratios = [r for r in caps["ratios"] if r != "auto"]
+    fallback_ratio = "16:9" if "16:9" in concrete_ratios else (concrete_ratios[0] if concrete_ratios else "16:9")
     ratio = normalize_ratio(value.ratio)
-    resolution, _, width, height = resolve_dimensions(value.resolution, ratio, value.width, value.height)
+    resolution, _, width, height = resolve_dimensions(
+        value.resolution, ratio, value.width, value.height, fallback_ratio=fallback_ratio
+    )
+    requested_ratio = None if resolution == "custom" else ratio
     raw_mode = "reference" if isinstance(value.mode, list) else str(value.mode or "").strip()
     normalized_mode_name = raw_mode.lower()
     first_frame = value.first_frame
@@ -236,16 +243,21 @@ def normalize_video_request(
         "model": model,
         "model_profile_id": model,
         "prompt": prompt,
+        "original_prompt": prompt,
         "seconds": seconds,
         "duration": seconds,
         "mode": normalized_mode_name,
         "keyframe_role": keyframe_role,
         "generation_mode": selection_mode,
         "ratio": ratio,
+        "requested_ratio": requested_ratio,
+        "ratio_resolved": requested_ratio != "auto",
+        "fallback_ratio": fallback_ratio,
         "resolution": resolution,
         "width": width,
         "height": height,
         "seed": seed,
+        "refresh_media_understanding": bool(value.refresh_media_understanding),
         "acceleration": str(acceleration),
         "sampling_profile": str(acceleration),
         "ref_image_size": ref_image_size,
