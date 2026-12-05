@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useConfirm } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 
@@ -143,6 +144,7 @@ function OutputDialog({ log, detail, loading, error, onOpenChange }: { log: LogR
 }
 
 export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () => void }) {
+  const { confirm, dialog: confirmDialog } = useConfirm()
   const [logs, setLogs] = useState<LogRow[]>([]), [detail, setDetail] = useState<any>(null)
   const [selected, setSelected] = useState<string>('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -192,7 +194,13 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
   }
   const deleteSelected = async () => {
     if (!selectedIds.length || busy) return
-    if (!window.confirm(`确定永久删除选中的 ${selectedIds.length} 条请求日志吗？任务、输入素材和输出文件会继续保留。`)) return
+    const accepted = await confirm({
+      title: `永久删除 ${selectedIds.length} 条请求日志？`,
+      description: '请求日志将被永久删除，对应的任务、输入素材和输出文件会继续保留。',
+      confirmLabel: '确认删除',
+      destructive: true,
+    })
+    if (!accepted) return
     setBusy('delete'); setError('')
     try {
       const ids = [...selectedIds]
@@ -224,22 +232,26 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
     <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。点击右侧缩略图可播放或下载原文件。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
       {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {path ? (detail ? <RequestDetail detail={detail} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-1 py-3"><label className="flex items-center gap-2 text-sm"><Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="全选当前列表" /><span>全选当前列表</span>{selectedIds.length > 0 && <Badge variant="secondary">已选 {selectedIds.length}</Badge>}</label>{selectedIds.length > 0 && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void downloadSelected()}><Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}</Button><Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void deleteSelected()}><Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}</Button></div>}</div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-1 py-2"><label className="inline-flex min-h-9 cursor-pointer items-center gap-2 pr-2 text-sm"><span className="inline-flex size-9 items-center justify-center"><Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="全选当前列表" /></span><span>全选当前列表</span>{selectedIds.length > 0 && <Badge variant="secondary" className="tabular-nums">已选 {selectedIds.length}</Badge>}</label>{selectedIds.length > 0 && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void downloadSelected()}><Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}</Button><Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void deleteSelected()}><Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}</Button></div>}</div>
         <div className="divide-y">{logs.map(log => {
           const status = log.task?.status || log.status
-          return <div key={log.id} role="button" tabIndex={0} aria-label={`打开 ${log.model_id} 请求详情`} onClick={() => setSelected(log.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelected(log.id) } }} className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-1 py-3 text-left hover:bg-muted/50 sm:gap-4">
-            <span className="flex shrink-0 items-center" onClick={event => event.stopPropagation()}><Checkbox checked={selectedIds.includes(log.id)} onCheckedChange={() => toggleSelected(log.id)} aria-label={`选择 ${log.model_id} ${log.id}`} /></span>
-            <span className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
-            <span className="min-w-0 flex-1">
+          return <div key={log.id} className="relative flex w-full items-center gap-2 rounded-lg px-1 py-2.5 text-left transition-colors hover:bg-muted/50 sm:gap-3">
+            <label className="relative z-10 inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted">
+              <Checkbox checked={selectedIds.includes(log.id)} onCheckedChange={() => toggleSelected(log.id)} aria-label={`选择 ${log.model_id} ${log.id}`} />
+            </label>
+            <span aria-hidden="true" className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
+            <button type="button" onClick={() => setSelected(log.id)} aria-label={`打开 ${log.model_id} 请求详情`} className="min-w-0 flex-1 rounded-md py-0.5 text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring">
               <span className="flex flex-wrap items-center gap-2">
                 <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
                 <Badge variant={status === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(status)}</Badge>
                 <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
               </span>
-              <span className="mt-1 block truncate text-xs text-muted-foreground">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
+              <span className="mt-1 block truncate text-xs text-muted-foreground tabular-nums">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
               {log.error_message && <span className="mt-1 block truncate text-xs text-destructive">{log.error_message}</span>}
-            </span>
-            {log.preview ? <OutputPreview preview={log.preview} onClick={() => void openPreview(log)} /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+            </button>
+            <div className="relative z-10 shrink-0">
+              {log.preview ? <OutputPreview preview={log.preview} onClick={() => void openPreview(log)} /> : <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />}
+            </div>
           </div>
         })}</div>
         {!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}
@@ -247,5 +259,6 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
       </CardContent></Card>}
     </div>
     <OutputDialog log={previewLog} detail={previewDetail} loading={previewLoading} error={previewError} onOpenChange={open => { if (!open) { setPreviewLog(null); setPreviewDetail(null); setPreviewError('') } }} />
+    {confirmDialog}
   </>
 }

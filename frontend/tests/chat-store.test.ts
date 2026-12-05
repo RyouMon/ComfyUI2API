@@ -144,3 +144,24 @@ test('IR LLM choice and frozen API variant survive history restore and task upda
   assert.equal(config.irProviderId,'local')
   assert.equal(config.apiModelId,'model:ir:local')
 })
+
+
+test('remote reload skips redundant publishes when payload is unchanged', async () => {
+  const originalFetch = globalThis.fetch
+  const payload = JSON.stringify({ threads: [{ id: 'T1', title: 'demo', status: 'regular', createdAt: '2026-11-24T00:00:00Z', updatedAt: '2026-11-24T00:00:00Z', messageIds: [] }], messages: [] })
+  globalThis.fetch = (async () => new Response(payload, { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
+  try {
+    const store = new ChatStore('remote-dedupe-test', { remote: true })
+    stores.push(store)
+    let notifications = 0
+    store.subscribe(() => { notifications += 1 })
+    await store.open()
+    const firstSnapshot = store.getSnapshot()
+    assert.equal(notifications, 1)
+    await store.reload()
+    assert.equal(notifications, 1)
+    assert.equal(store.getSnapshot(), firstSnapshot)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

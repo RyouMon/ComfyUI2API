@@ -15,14 +15,20 @@ type PickerOption = { value: string; label: string; description?: string; badge?
 // Hidden labels stay measurable so resizing back restores them without oscillation.
 function useControlFit(models: GenerationModel[], config: ChatConfig) {
   const ref = useRef<HTMLDivElement>(null)
+  const layoutKey = [
+    config.modelId, config.irProviderId, config.modeId, config.ratio,
+    config.resolution, config.duration, config.audio, config.n,
+    config.outputFormat, config.width, config.height,
+  ].join('|')
   useLayoutEffect(() => {
     const strip = ref.current
     if (!strip) return
     const controls = Array.from(strip.querySelectorAll<HTMLButtonElement>('[data-composer-control]'))
     const fit = () => {
-      if (!strip.clientWidth) return
+      const stripWidth = strip.clientWidth
+      if (!stripWidth) return
       const style = getComputedStyle(strip)
-      const size = Number.parseFloat(style.getPropertyValue('--control-size'))
+      const size = Number.parseFloat(style.getPropertyValue('--control-size')) || 36
       const gap = Number.parseFloat(style.columnGap) || 0
       const entries = controls.map(button => ({
         button,
@@ -33,17 +39,20 @@ function useControlFit(models: GenerationModel[], config: ChatConfig) {
       for (const entry of entries) if (entry.extra) width += entry.extra + 6
       const compact = new Set<HTMLButtonElement>()
       for (const entry of [...entries].sort((a, b) => a.priority - b.priority)) {
-        if (width <= strip.clientWidth - 1) break
+        if (width <= stripWidth - 1) break
         if (entry.extra) { compact.add(entry.button); width -= entry.extra + 6 }
       }
-      for (const { button } of entries) button.dataset.compact = String(compact.has(button))
+      for (const { button } of entries) {
+        const next = String(compact.has(button))
+        if (button.dataset.compact !== next) button.dataset.compact = next
+      }
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(strip)
     for (const element of strip.querySelectorAll('[data-control-copy]')) observer.observe(element)
     return () => observer.disconnect()
-  }, [models, config])
+  }, [models, layoutKey])
   return ref
 }
 
@@ -156,7 +165,7 @@ export function GenerationControls({ models, config, setConfig }: Props) {
       </CompactPicker>
       {!isImage && <CompactPicker label="时长" value={String(config.duration)} options={durationValues.map(item => ({ value: String(item), label: `${item}s` }))} onChange={value => setConfig({ duration: Number(value) })} icon={<DurationIcon value={String(config.duration)} />} optionIcon={value => <DurationIcon value={value} />} priority={6} />}
       {!isImage && <Tooltip><TooltipTrigger asChild>
-        <button type="button" aria-label={caps.audio.toggle ? '生成音频' : '固定音频'} aria-description={audioDescription} aria-disabled={!caps.audio.toggle} aria-pressed={config.audio} onClick={() => caps.audio.toggle && setConfig({ audio: !config.audio })} className={cn('composer-control', !caps.audio.toggle && 'text-muted-foreground/60', config.audio && caps.audio.toggle && 'text-primary')} data-composer-control="audio" data-collapse-priority="0">
+        <button type="button" aria-label={caps.audio.toggle ? '生成音频' : '固定音频'} aria-description={audioDescription} aria-disabled={!caps.audio.toggle} aria-pressed={config.audio} data-active={String(Boolean(config.audio && caps.audio.toggle))} onClick={() => caps.audio.toggle && setConfig({ audio: !config.audio })} className="composer-control" data-composer-control="audio" data-collapse-priority="0">
           {(caps.audio.toggle ? config.audio : caps.audio.default) ? <AudioLines className={iconClass} /> : <VolumeX className={iconClass} />}
           <span data-control-copy className="composer-control-copy" aria-hidden="true"><span className="composer-control-label">{audioLabel}</span></span>
         </button>
@@ -167,14 +176,14 @@ export function GenerationControls({ models, config, setConfig }: Props) {
       </>}
       <PopoverPrimitive.Root>
         <Tooltip><TooltipTrigger asChild><PopoverPrimitive.Trigger asChild>
-          <button type="button" className={cn('composer-control', isImage && config.negativePrompt && 'text-primary')} data-composer-control="more" aria-label="更多参数"><Settings2 className={iconClass} /></button>
+          <button type="button" data-active={String(Boolean(isImage && config.negativePrompt))} className="composer-control" data-composer-control="more" aria-label="更多参数"><Settings2 className={iconClass} /></button>
         </PopoverPrimitive.Trigger></TooltipTrigger><TooltipContent side="top">更多参数与模型设置</TooltipContent></Tooltip>
         <PopoverPrimitive.Portal><PopoverPrimitive.Content align="end" side="top" sideOffset={8} collisionPadding={12} className={cn(panelClass, 'space-y-4 p-4')} aria-label="更多参数">
           <p className="text-sm font-medium">更多参数</p>
-          {isImage && caps.negative_prompt && <label className="flex flex-col gap-2 text-xs text-muted-foreground">反向提示词<textarea aria-label="反向提示词" className="min-h-20 w-full resize-y rounded-xl border bg-background p-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30" placeholder="描述不希望出现的内容…" value={config.negativePrompt || ''} onChange={event => setConfig({ negativePrompt: event.target.value })} /></label>}
+          {isImage && caps.negative_prompt && <label className="flex flex-col gap-2 text-xs text-muted-foreground">反向提示词<textarea aria-label="反向提示词" className="min-h-20 w-full resize-y rounded-xl border bg-background p-3 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" placeholder="描述不希望出现的内容…" value={config.negativePrompt || ''} onChange={event => setConfig({ negativePrompt: event.target.value })} /></label>}
           <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3"><div><p className="text-sm font-medium">Context IR</p><p className="mt-1 text-xs leading-5 text-muted-foreground">默认使用管理台配置的 LLM；关闭后直接提交原始提示词。</p></div><Switch aria-label="启用 Context IR" checked={config.contextIR !== false} onCheckedChange={contextIR => setConfig({ contextIR, apiModelId: undefined })} /></div>
           {!isImage && <p className="text-xs leading-5 text-muted-foreground">{audioDescription}</p>}
-          <PopoverPrimitive.Close asChild><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"><Settings2 className="size-4" />打开模型设置</button></PopoverPrimitive.Close>
+          <PopoverPrimitive.Close asChild><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Settings2 className="size-4" />打开模型设置</button></PopoverPrimitive.Close>
         </PopoverPrimitive.Content></PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
     </div>
@@ -182,5 +191,5 @@ export function GenerationControls({ models, config, setConfig }: Props) {
 }
 
 function NumberField({ label, value, min, max, step, onChange }: { label: string; value: number; min?: number; max?: number; step?: number; onChange: (value: number) => void }) {
-  return <label className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">{label}<input aria-label={label} type="number" value={value} min={min} max={max} step={step} onChange={event => onChange(Number(event.target.value))} className="h-9 w-full min-w-0 rounded-lg border bg-background px-3 text-sm text-foreground" /></label>
+  return <label className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">{label}<input aria-label={label} type="number" value={value} min={min} max={max} step={step} onChange={event => onChange(Number(event.target.value))} className="h-9 w-full min-w-0 rounded-lg border bg-background px-3 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" /></label>
 }

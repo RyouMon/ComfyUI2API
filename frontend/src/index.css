@@ -15,26 +15,23 @@
   }
   body {
     @apply bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar min-h-svh w-full;
+    text-underline-offset: 0.2em;
   }
 
-  /* Override Radix scroll locking for sticky headers */
-  body[data-scroll-locked] {
-    overflow: unset !important;
+  ::selection {
+    background-color: color-mix(in oklab, var(--ring) 22%, transparent);
+    color: var(--foreground);
   }
 
-  /* Cursor pointer for buttons */
+  input,
+  textarea {
+    caret-color: var(--primary);
+  }
+
+  /* Cursor pointer for interactive buttons */
   button:not(:disabled),
   [role='button']:not(:disabled) {
     cursor: pointer;
-  }
-
-  /* Prevent focus zoom on mobile devices */
-  @media screen and (max-width: 767px) {
-    input,
-    select,
-    textarea {
-      font-size: 16px !important;
-    }
   }
 }
 
@@ -48,81 +45,31 @@
 }
 
 @utility no-scrollbar {
-  /* Hide scrollbar for Chrome, Safari and Opera */
   &::-webkit-scrollbar {
     display: none;
   }
-  /* Hide scrollbar for IE, Edge and Firefox */
-  -ms-overflow-style: none; /* IE and Edge */
-  scrollbar-width: none; /* Firefox */
-}
-
-@utility faded-bottom {
-  @apply after:pointer-events-none after:absolute after:start-0 after:bottom-0 after:hidden after:h-32 after:w-full after:rounded-b-2xl after:bg-[linear-gradient(180deg,_transparent_10%,_var(--background)_70%)] md:after:block;
-}
-
-/* styles.css */
-.CollapsibleContent {
-  overflow: hidden;
-}
-.CollapsibleContent[data-state='open'] {
-  animation: slideDown 300ms ease-out;
-}
-.CollapsibleContent[data-state='closed'] {
-  animation: slideUp 300ms ease-out;
-}
-
-@keyframes slideDown {
-  from {
-    height: 0;
-  }
-  to {
-    height: var(--radix-collapsible-content-height);
-  }
-}
-
-@keyframes slideUp {
-  from {
-    height: var(--radix-collapsible-content-height);
-  }
-  to {
-    height: 0;
-  }
-}
-
-.creation-composer {
-  background: #1e292e;
-  border-color: #354248;
-  box-shadow: 0 12px 36px -18px rgb(12 29 32 / .35);
-  color-scheme: dark;
-}
-.creation-composer:focus-within { border-color: #76aca6; }
-.creation-composer.composer-dragging { border-color: #99f6e4; }
-.upload-tile { transform: rotate(-7deg); }
-.upload-tile:hover { transform: rotate(0); }
-.composer-tool {
-  display: inline-flex; align-items: center; gap: .45rem;
-  padding: .55rem .65rem; border-radius: .65rem;
-  color: #cad2d5; font-size: .75rem; white-space: nowrap;
-  transition: background .15s;
-}
-.composer-tool:hover, .composer-tool[data-state='open'] { background: rgb(255 255 255 / .07); }
-.composer-tool:focus-visible { outline: 2px solid #99f6e4; outline-offset: 1px; }
-.composer-tool-accent { color: #99e1d7; }
-@media (prefers-reduced-motion: reduce) { .upload-tile, .composer-tool { transition: none; } }
-
-/* Keep long ComfyUI API JSON inside the form field instead of widening the page. */
-.json-editor {
-  field-sizing: fixed;
-  min-width: 0;
-  width: 100%;
-  max-width: 100%;
-  overflow: auto;
-  resize: vertical;
-  white-space: pre;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @keyframes progress-indeterminate {
   from { transform: translateX(-110%); }
   to { transform: translateX(280%); }
+}
+
+/* Respect reduced motion by removing spatial slides/zooms while keeping state changes clear */
+@media (prefers-reduced-motion: reduce) {
+  .composer-control,
+  [data-sidebar='sidebar'],
+  [data-radix-dialog-content],
+  [data-radix-popper-content-wrapper] * {
+    transition-duration: 1ms !important;
+  }
+
+  [role='dialog'],
+  [role='menu'],
+  [role='listbox'],
+  [role='tooltip'] {
+    animation-duration: 1ms !important;
+  }
 }

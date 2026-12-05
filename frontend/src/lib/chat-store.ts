@@ -31,6 +31,8 @@ export class ChatStore {
   private remoteQueue: Promise<void> = Promise.resolve()
   private remoteWrites = 0
   private syncTimer?: ReturnType<typeof setInterval>
+  private visibilityHandler?: () => void
+  private lastRemoteSignature = ''
   constructor(private readonly databaseName = 'media-gateway-chat-v2', options: { remote?: boolean } = {}) {
     this.remoteMode = Boolean(options.remote)
   }
@@ -110,7 +112,10 @@ export class ChatStore {
     tx.objectStore('meta').put(true, 'legacy-status-v2')
     await done
   }
-  private applyRemoteState(payload: any) {
+  private applyRemoteState(payload: any, rawSignature?: string) {
+    const signature = rawSignature ?? JSON.stringify(payload ?? {})
+    if (this.state.loaded && !this.state.error && signature === this.lastRemoteSignature) return
+    this.lastRemoteSignature = signature
     const threads = Array.isArray(payload?.threads) ? payload.threads as ChatThread[] : []
     const allMessages = Array.isArray(payload?.messages) ? payload.messages as ChatMessage[] : []
     const grouped: Record<string, ChatMessage[]> = {}
@@ -119,7 +124,7 @@ export class ChatStore {
     for (const thread of threads) grouped[thread.id] = thread.messageIds.map(id => byKey.get(messageKey(thread.id, id))).filter((message): message is ChatMessage => !!message)
     this.publish(threads, grouped)
   }
-  private async remoteRequest<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  private async remoteRequestWithText<T = any>(path: string, init: RequestInit = {}): Promise<{ payload: T; text: string }> {
     const response = await fetch(path, {
       ...init,
       credentials: 'same-origin',
@@ -132,7 +137,11 @@ export class ChatStore {
       const detail = payload?.detail || payload?.error
       throw new Error(typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail || `HTTP ${response.status}`)
     }
-    return payload as T
+    return { payload: payload as T, text }
+  }
+  private async remoteRequest<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+    const { payload } = await this.remoteRequestWithText<T>(path, init)
+    return payload
   }
   private queueRemote<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.remoteQueue.then(async () => {
@@ -145,15 +154,22 @@ export class ChatStore {
   startSync(intervalMs = 3000) {
     if (!this.remoteMode || this.syncTimer) return
     this.syncTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       if (this.remoteWrites === 0) void this.reload().catch(() => undefined)
     }, intervalMs)
+    if (typeof document !== 'undefined' && !this.visibilityHandler) {
+      this.visibilityHandler = () => {
+        if (document.visibilityState === 'visible' && this.remoteWrites === 0) void this.reload().catch(() => undefined)
+      }
+      document.addEventListener('visibilitychange', this.visibilityHandler)
+    }
   }
   async reload(force = false) {
     if (this.remoteMode) {
       if (this.remoteWrites > 0 && !force) return
       try {
-        const payload = await this.remoteRequest('/admin/chat/state')
-        this.applyRemoteState(payload)
+        const { payload, text } = await this.remoteRequestWithText('/admin/chat/state')
+        this.applyRemoteState(payload, text)
         if (this.state.error) {
           this.state = { ...this.state, error: undefined }
           this.listeners.forEach(listener => listener())
@@ -276,6 +292,11 @@ export class ChatStore {
   }
   close() {
     if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = undefined }
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler)
+      this.visibilityHandler = undefined
+    }
+    this.lastRemoteSignature = ''
     this.db?.close(); this.db = undefined; this.opening = undefined
   }
 }

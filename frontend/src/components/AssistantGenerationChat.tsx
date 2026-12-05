@@ -20,7 +20,7 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { GenerationControls } from '@/components/GenerationControls'
 import { ChatMedia } from '@/components/ChatMedia'
-import { AlertCircle, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, Menu, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertCircle, AudioLines, CircleStop, Film, FolderCog, ImageIcon, Loader2, MessageSquare, Paperclip, Plus, RotateCcw, Send, Settings2, Sparkles, Trash2, X } from 'lucide-react'
 import { stateLabel, terminal, type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
@@ -177,16 +177,16 @@ function AttachmentPreview({ attachment, removable = false, variant = 'composer'
   }
 
   const card = (
-    <AttachmentPrimitive.Root className={cn("group relative flex min-w-0 items-center gap-2 rounded-2xl border border-border/80 bg-muted/30 p-1.5 pr-2.5 transition-colors hover:bg-muted/60", incompatible && "border-destructive/70 bg-destructive/[0.04] ring-1 ring-destructive/15")} aria-label={incompatible ? `${attachment.name} · 当前模式不支持` : detail}>
+    <AttachmentPrimitive.Root className={cn("group relative flex min-w-0 items-center gap-2 rounded-2xl border border-border/80 bg-muted/30 p-1.5 pr-2.5 transition-colors hover:bg-muted/60", incompatible && "border-destructive-border bg-destructive-surface ring-1 ring-destructive/15")} aria-label={incompatible ? `${attachment.name} · 当前模式不支持` : detail}>
       <div className="relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted text-muted-foreground">
-        {url && kind === 'image' ? <img src={url} alt="" className="size-full object-cover" /> : url && kind === 'video' ? <video src={url} muted preload="metadata" className="size-full object-cover" /> : <Icon className="size-5" />}
+        {url && kind === 'image' ? <img src={url} alt="" loading="lazy" decoding="async" className="size-full object-cover" /> : url && kind === 'video' ? <video src={url} muted preload="metadata" className="size-full object-cover" /> : <Icon className="size-5" />}
         {attachment.status.type === 'running' && <div className="absolute inset-0 flex items-center justify-center bg-background/70"><Loader2 className="size-4 animate-spin text-primary" /></div>}
       </div>
       <div className="min-w-0 max-w-40 leading-tight">
         <p className="truncate text-xs font-medium">{attachment.name}</p>
         <p className="mt-1 text-[11px] text-muted-foreground">{kind ? labelForKind(kind) : '素材'}</p>
       </div>
-      {removable && <AttachmentPrimitive.Remove asChild><button type="button" aria-label={`移除 ${attachment.name}`} title={`移除 ${attachment.name}`} className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:text-foreground"><X className="size-3" /></button></AttachmentPrimitive.Remove>}
+      {removable && <AttachmentPrimitive.Remove asChild><button type="button" aria-label={`移除 ${attachment.name}`} title={`移除 ${attachment.name}`} className="relative -right-1 -top-1 ml-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors after:absolute after:-inset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-3.5" aria-hidden="true" /></button></AttachmentPrimitive.Remove>}
     </AttachmentPrimitive.Root>
   )
 
@@ -256,13 +256,13 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
         <h3 className="font-medium text-foreground">{done ? '生成结果' : failed ? '生成失败' : cancelled ? '任务已停止' : meta.status === 'unknown' ? '历史状态未记录' : '正在生成'}</h3>
         <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
       </div>
-      {active && <div className="space-y-2"><div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span>{hasProgress ? `${Math.round(meta.progress!)}%` : '进度待同步'} · 已等待 {elapsedLabel}</span></div>{hasProgress ? <progress aria-label="生成进度" className="h-1.5 w-full accent-primary" max={100} value={meta.progress!} /> : <div role="progressbar" aria-label="生成进度" aria-valuetext={`${stateLabel(meta.stage)}，进度待同步`} className="h-1.5 w-full overflow-hidden rounded-full bg-muted"><span className="block h-full w-2/5 rounded-full bg-primary/70 motion-safe:animate-[progress-indeterminate_1.8s_ease-in-out_infinite]" /></div>}<div className="flex flex-wrap gap-x-3 text-[11px] text-muted-foreground/80"><span>{meta.updatedAt ? `最近更新 ${formatClock(meta.updatedAt)}` : '最近更新时间待同步'}</span>{meta.syncError && <span role="status" className="text-destructive">{meta.syncError}</span>}</div></div>}
-      {!active && <p className="text-xs text-muted-foreground">总耗时 {elapsedMs === undefined ? '待同步' : elapsedLabel}{meta.updatedAt ? ` · 最近更新 ${formatClock(meta.updatedAt)}` : ''}</p>}
+      {active && <div className="space-y-2"><div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>{stateLabel(meta.stage)}</span><span className="tabular-nums">{hasProgress ? `${Math.round(meta.progress!)}%` : '进度待同步'} · 已等待 {elapsedLabel}</span></div>{hasProgress ? <progress aria-label="生成进度" className="h-1.5 w-full accent-primary" max={100} value={meta.progress!} /> : <div role="progressbar" aria-label="生成进度" aria-valuetext={`${stateLabel(meta.stage)}，进度待同步`} className="h-1.5 w-full overflow-hidden rounded-full bg-muted"><span className="block h-full w-2/5 rounded-full bg-primary/70 motion-safe:animate-[progress-indeterminate_1.8s_ease-in-out_infinite]" /></div>}<div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums"><span>{meta.updatedAt ? `最近更新 ${formatClock(meta.updatedAt)}` : '最近更新时间待同步'}</span>{meta.syncError && <span role="status" className="text-destructive">{meta.syncError}</span>}</div></div>}
+      {!active && <p className="text-xs text-muted-foreground tabular-nums">总耗时 {elapsedMs === undefined ? '待同步' : elapsedLabel}{meta.updatedAt ? ` · 最近更新 ${formatClock(meta.updatedAt)}` : ''}</p>}
       {failed && <p role="alert" className="break-words rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{meta.error || '生成任务失败，未返回具体错误。'}</p>}
       {meta.outputs?.some(o => o.type === 'image') && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{meta.outputs.filter(o => o.type === 'image').map(output => <ChatMedia key={output.id} source={{ kind: 'image', name: output.filename, url: output.url }} />)}</div>}
       {meta.videoUrl && <ChatMedia source={{ kind: 'video', name: meta.outputs?.find(output => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`, url: meta.videoUrl }} />}
       {meta.outputs?.filter(output => output.type === 'audio').map(output => <ChatMedia key={output.id} source={{ kind: 'audio', name: output.filename, url: output.url }} />)}
-      {!active && meta.syncError && <p className="break-words text-sm text-amber-700 dark:text-amber-300">{meta.syncError}</p>}
+      {!active && meta.syncError && <p className="break-words text-sm text-warning">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
@@ -272,7 +272,6 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
     </div>
   )
 }
-
 
 function parseTimestamp(value?: string): number | undefined {
   if (!value) return undefined
@@ -295,17 +294,16 @@ function formatClock(value: string): string {
 function ChatEmptyState({ onSelect }: { onSelect: () => void }) {
   return (
     <ThreadPrimitive.Empty>
-      <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pb-8 pt-[clamp(4rem,16vh,10rem)] text-center sm:pb-12">
-        <p className="mb-4 text-[11px] font-medium uppercase tracking-[0.28em] text-muted-foreground">ComfyUI2API</p>
-        <h2 className="text-3xl font-semibold tracking-[-0.04em] text-foreground sm:text-5xl">你想创作什么？</h2>
-        <div className="mt-8 flex flex-wrap justify-center gap-2"><Suggestion text="雨夜街角的固定镜头" onSelect={onSelect} /><Suggestion text="橘猫回头看向镜头" onSelect={onSelect} /><Suggestion text="柔和光线下的产品展示" onSelect={onSelect} /></div>
+      <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pb-8 pt-[clamp(4.5rem,17vh,10.5rem)] text-center sm:pb-12">
+        <h2 className="text-balance text-3xl font-semibold tracking-[-0.03em] text-foreground sm:text-5xl">你想创作什么？</h2>
+        <div className="mt-7 flex flex-wrap justify-center gap-2"><Suggestion text="雨夜街角的固定镜头" onSelect={onSelect} /><Suggestion text="橘猫回头看向镜头" onSelect={onSelect} /><Suggestion text="柔和光线下的产品展示" onSelect={onSelect} /></div>
       </div>
     </ThreadPrimitive.Empty>
   )
 }
 
 function Suggestion({ text, onSelect }: { text: string; onSelect: () => void }) {
-  return <ThreadPrimitive.Suggestion prompt={text} send={false} onClick={onSelect} className="cursor-pointer rounded-full border border-border/80 bg-background px-3.5 py-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:pointer-events-none disabled:opacity-50">{text}</ThreadPrimitive.Suggestion>
+  return <ThreadPrimitive.Suggestion prompt={text} send={false} onClick={onSelect} className="min-h-9 cursor-pointer rounded-full border border-border bg-card px-4 py-2 text-xs font-medium text-foreground/85 shadow-2xs transition-colors hover:border-ring/60 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50">{text}</ThreadPrimitive.Suggestion>
 }
 
 function ConversationSidebar() {
@@ -314,14 +312,14 @@ function ConversationSidebar() {
   return <Sidebar className="absolute inset-y-0 h-full" collapsible="offcanvas">
     <ThreadListPrimitive.Root className="flex h-full min-h-0 flex-col">
       <SidebarHeader className="gap-3 p-3">
-        <div className="flex items-center justify-between px-2 pt-1"><span className="text-sm font-semibold tracking-tight">创作空间</span><Button variant="ghost" size="icon" className="size-7 md:hidden" aria-label="关闭会话列表" onClick={()=>setOpenMobile(false)}><X className="size-4"/></Button></div>
-        <SidebarMenu><SidebarMenuItem><ThreadListPrimitive.New asChild><SidebarMenuButton onClick={()=>setOpenMobile(false)} className="h-10 border bg-background shadow-sm" tooltip="新会话"><Plus className="size-4"/><span>新会话</span></SidebarMenuButton></ThreadListPrimitive.New></SidebarMenuItem></SidebarMenu>
+        <div className="flex items-center justify-between px-2 pt-1"><span className="text-sm font-semibold tracking-tight">创作空间</span><Button variant="ghost" size="icon" className="size-9 lg:hidden" aria-label="关闭会话列表" onClick={() => setOpenMobile(false)}><X className="size-4" /></Button></div>
+        <SidebarMenu><SidebarMenuItem><ThreadListPrimitive.New asChild><SidebarMenuButton onClick={() => setOpenMobile(false)} className="h-10 border bg-background shadow-sm" tooltip="新会话"><Plus className="size-4" /><span>新会话</span></SidebarMenuButton></ThreadListPrimitive.New></SidebarMenuItem></SidebarMenu>
       </SidebarHeader>
       <SidebarContent><SidebarGroup><SidebarGroupLabel>最近会话</SidebarGroupLabel><SidebarMenu>
-        {hasThreads ? <ThreadListPrimitive.Items>{()=> <SidebarMenuItem>
+        {hasThreads ? <ThreadListPrimitive.Items>{() => <SidebarMenuItem>
           <ThreadListItemPrimitive.Root className="group/thread relative rounded-md data-[active=true]:bg-sidebar-accent">
-            <ThreadListItemPrimitive.Trigger asChild><SidebarMenuButton onClick={()=>setOpenMobile(false)} className="h-10 pr-9"><MessageSquare className="size-4 opacity-60"/><span className="truncate"><ThreadListItemPrimitive.Title fallback="新会话"/></span></SidebarMenuButton></ThreadListItemPrimitive.Trigger>
-            <ThreadListItemPrimitive.Delete asChild><SidebarMenuAction showOnHover aria-label="删除会话" title="删除会话" className="top-2.5 hover:bg-destructive/10 hover:text-destructive"><Trash2 className="size-3.5"/></SidebarMenuAction></ThreadListItemPrimitive.Delete>
+            <ThreadListItemPrimitive.Trigger asChild><SidebarMenuButton onClick={() => setOpenMobile(false)} className="h-10 pr-10"><MessageSquare className="size-4 opacity-70" /><span className="truncate"><ThreadListItemPrimitive.Title fallback="新会话" /></span></SidebarMenuButton></ThreadListItemPrimitive.Trigger>
+            <ThreadListItemPrimitive.Delete asChild><SidebarMenuAction showOnHover aria-label="删除会话" title="删除会话" className="top-1.5 hover:bg-destructive/15 hover:text-destructive"><Trash2 className="size-3.5" /></SidebarMenuAction></ThreadListItemPrimitive.Delete>
           </ThreadListItemPrimitive.Root>
         </SidebarMenuItem>}</ThreadListPrimitive.Items> : <p className="px-2 py-6 text-xs text-muted-foreground">新创作会保存在这里</p>}
       </SidebarMenu></SidebarGroup></SidebarContent>
@@ -414,23 +412,23 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
       <h2 className="sr-only">生成输入</h2>
       {isDragging && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[28px] border-2 border-dashed border-primary/70 bg-primary/[0.06] text-sm font-medium text-primary"><span className="rounded-full bg-background/90 px-4 py-2 shadow-sm">释放以上传素材</span></div>}
       <div className="flex min-h-16 items-center gap-2 px-3 pt-3 sm:px-4">
-        <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
+        <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1"><ComposerPrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} removable incompatible={unsupported.some(item => item.id === attachment.id)} incompatibleReason={attachmentIssue(attachment)} />}</ComposerPrimitive.Attachments></div>
       </div>
-      <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder="输入想法、剧本或上传参考素材…" className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-[15px] leading-7 outline-none placeholder:text-muted-foreground/70 sm:px-6" />
-      {dropError && <div role="alert" className="mx-4 mb-3 rounded-2xl border border-destructive/20 bg-destructive/[0.04] px-3 py-2 text-xs leading-5 text-destructive">{dropError}</div>}
-      {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-destructive/20 bg-destructive/[0.04] px-3 py-2.5 text-xs">
-        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"><AlertCircle className="size-3.5" /></span>
+      <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder="输入想法、剧本或上传参考素材…" className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-base leading-7 outline-none placeholder:text-muted-foreground/80 sm:px-6 sm:text-[15px]" />
+      {dropError && <div role="alert" className="mx-4 mb-3 rounded-2xl border border-destructive-border bg-destructive-surface px-3 py-2 text-xs leading-5 text-destructive-soft">{dropError}</div>}
+      {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-destructive-border bg-destructive-surface px-3 py-2.5 text-xs">
+        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive-soft"><AlertCircle className="size-3.5" /></span>
         <div className="min-w-0 flex-1"><p className="break-words leading-5 text-foreground/90">{issue}</p><div className="mt-2 flex flex-wrap gap-1.5">
-          {alternative && <button type="button" className="inline-flex h-7 items-center rounded-lg border border-border/80 bg-background px-2.5 font-medium text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30" onClick={() => setConfig({ modeId: alternative.id })}>切换到{alternative.label}</button>}
-          {unsupported.length > 0 && <button type="button" className="inline-flex h-7 items-center rounded-lg border border-destructive/25 bg-background px-2.5 font-medium text-destructive shadow-sm transition-colors hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/30" onClick={removeUnsupported}>移除不支持的素材</button>}
+          {alternative && <button type="button" className="inline-flex h-8 items-center rounded-lg border border-border/80 bg-background px-2.5 font-medium text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setConfig({ modeId: alternative.id })}>切换到{alternative.label}</button>}
+          {unsupported.length > 0 && <button type="button" className="inline-flex h-8 items-center rounded-lg border border-destructive-border bg-background px-2.5 font-medium text-destructive-soft shadow-sm transition-colors hover:bg-destructive-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40" onClick={removeUnsupported}>移除不支持的素材</button>}
         </div></div>
       </div>}
       <div className="composer-toolbar-shell px-3 pb-3 sm:px-4">
         <div className="composer-toolbar flex min-w-0 flex-nowrap items-center gap-1 border-t border-border/70 pt-2.5">
           <GenerationControls models={models} config={config} setConfig={setConfig} />
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <ComposerPrimitive.Send disabled={Boolean(issue)} asChild><button type="button" aria-label="生成" title="生成" className="composer-send disabled:cursor-not-allowed disabled:opacity-40 flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"><Send className="size-3.5" /><span className="composer-send-label">生成</span></button></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send disabled={Boolean(issue)} asChild><button type="button" aria-label="生成" title="生成" className="composer-send flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"><Send className="size-3.5" aria-hidden="true" /><span className="composer-send-label">生成</span></button></ComposerPrimitive.Send>
           </div>
         </div>
         <p className="mt-2 hidden text-[11px] text-muted-foreground sm:block">Enter 换行 · Ctrl/⌘ + Enter 发送</p>
@@ -510,10 +508,6 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot)
   const [threadId, setThreadId] = useState(readActiveThreadId)
   const initializedThread = useRef(false)
-  // A new assistant-ui thread is a local draft until its first message is
-  // saved remotely. Keep its ID stable while the shared thread list still has
-  // no row for it; otherwise the reconciliation effect below would immediately
-  // select the most recent persisted conversation again.
   const draftThreadIds = useRef(new Set<string>())
   const [regenerateNotice, setRegenerateNotice] = useState('')
   const switchThread = useCallback((id: string) => {
@@ -566,7 +560,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
     },
     onNew: async message => {
       const currentConfig = { ...configRef.current, apiModelId: undefined as string | undefined }
-      const currentModel = models.find(model=>model.id===currentConfig.modelId)
+      const currentModel = models.find(model => model.id === currentConfig.modelId)
       if (currentModel) currentConfig.apiModelId = apiModelId(currentConfig, currentModel)
       const now = new Date().toISOString()
       const userId = createId(), responseId = createId()
@@ -578,7 +572,7 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
         setRegenerateNotice(`未提交生成：${error instanceof Error ? error.message : String(error)}`)
         throw error
       }
-      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', createdAt: now, userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p=>p.id===currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
+      const assistant: ChatMessage = { id: responseId, threadId, role: 'assistant', createdAt: now, content: [{ type: 'text', text: '正在提交生成请求…' }], status: { type: 'complete', reason: 'stop' }, metadata: { custom: { status: 'creating', stage: 'creating', createdAt: now, userMessageId: userId, requestConfig: currentConfig, modelName: [currentModel?.name, currentModel?.ir_llms?.find(p => p.id === currentConfig.irProviderId)?.name].filter(Boolean).join(' · ') } } }
       try {
         setRegenerateNotice('')
         await chatStore.appendPair(threadId, user, assistant)
@@ -602,18 +596,17 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
     return () => { window.removeEventListener('media-gateway:open-task', open); window.removeEventListener('media-gateway:open-settings', settings) }
   }, [onOpenSettings])
 
-
-  if (!models.length) return <div className="mx-auto w-full max-w-3xl"><Card><CardHeader><CardTitle>还没有可用的生成模型</CardTitle><CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
+  if (!models.length) return <div className="mx-auto w-full max-w-3xl py-8"><Card><CardHeader><CardTitle>还没有可用的生成模型</CardTitle><CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatRuntimeBridge models={models} setConfig={setConfig} onNotice={setRegenerateNotice} />
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {(regenerateNotice || state.error) && <div className="shrink-0 border-b border-primary/15 bg-primary/5 px-4 py-2 text-xs text-primary" role="status">{regenerateNotice || state.error}</div>}
-        <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{'--sidebar-width':'15rem'} as React.CSSProperties}>
+        <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{ '--sidebar-width': '15rem' } as React.CSSProperties}>
           <ConversationSidebar />
           <ThreadPrimitive.Root className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex h-12 shrink-0 items-center gap-2 px-3"><SidebarTrigger aria-label="切换会话列表" title="切换会话列表"/><h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">{state.threads.find(t=>t.id===threadId)?.title || '新会话'}</h2></div>
+            <div className="flex h-12 shrink-0 items-center gap-2 px-3"><SidebarTrigger aria-label="切换会话列表" title="切换会话列表" /><h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">{state.threads.find(t => t.id === threadId)?.title || '新会话'}</h2></div>
             <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 sm:px-4">
               <ChatEmptyState onSelect={focusComposer} />
               <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />

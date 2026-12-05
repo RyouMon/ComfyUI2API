@@ -1,14 +1,16 @@
 import { AdminSelect } from '@/components/ui/admin-select'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Check, Copy, Plus, Save, Search, Trash2, Upload, WandSparkles } from 'lucide-react'
 import { Button } from './ui/button'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from './ui/card'
 import { Input } from './ui/input'
+import { Label } from './ui/label'
 import { Textarea } from './ui/textarea'
 import { Switch } from './ui/switch'
 import { Badge } from './ui/badge'
+import { useConfirm } from './ui/confirm-dialog'
 
-const fieldClass = 'h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm'
+const fieldClass = 'h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-base md:text-sm'
 const videoFields = ['prompt', 'seed', 'duration', 'seconds', 'ratio', 'resolution', 'width', 'height', 'mode', 'media_state', 'filename_prefix', 'keyframe_role', 'ref_image_size', 'generate_audio', 'sampling_profile']
 const imageFields = ['prompt', 'negative_prompt', 'seed', 'images', 'image_count', 'n', 'width', 'height', 'ratio', 'resolution', 'filename_prefix']
 const imageGeneration = { modes: ['text'], ratios: ['1:1', '16:9', '9:16', '4:3', '3:4'], resolutions: ['1MP', 'custom'], max_images: 0, max_outputs: 4, negative_prompt: true, output_formats: ['png', 'jpeg', 'webp'], custom_dimensions: { min: 512, max: 4096, step: 16 }, defaults: { mode: 'text', ratio: '1:1', resolution: '1MP', output_format: 'png' } }
@@ -149,12 +151,14 @@ function JsonConfig({ value, rawText, onTextChange, onError }: any) {
 }
 
 export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange, onNavigate, onRefresh }: any) {
+  const { confirm, dialog: confirmDialog } = useConfirm()
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [bulkSaving, setBulkSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const initialDraft = readDraft(value?.id || newDraftId)
+  const [draftRevision, setDraftRevision] = useState(0)
+  const initialDraft = useMemo(() => readDraft(value?.id || newDraftId), [])
   const [draftId, setDraftId] = useState(() => value?.id || newDraftId)
   const [draftSavedAt, setDraftSavedAt] = useState<string | undefined>(() => initialDraft?.savedAt)
   const [rawConfigText, setRawConfigText] = useState(() => initialDraft?.rawConfigText ?? serializeConfig(value?.config_json))
@@ -165,8 +169,9 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
   const image = config.media_type === 'image'
   const instances = data.comfyuiInstances || []
   const workflows = current?.workflows || current?.workflows_json || []
-  const drafts = listDrafts()
-  const newDraft = drafts.find(entry => entry.id === newDraftId)
+  const drafts = useMemo(() => listDrafts(), [draftRevision])
+  const draftsById = useMemo(() => new Map(drafts.map(entry => [entry.id, entry])), [drafts])
+  const newDraft = draftsById.get(newDraftId)
   const serverIds = new Set(data.videoModels.map((model: any) => model.id))
   const localOnlyDrafts = drafts.filter(entry => entry.id !== newDraftId && entry.model?.id && !serverIds.has(entry.model.id))
   const modelRows = [
@@ -193,9 +198,18 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [isDirty])
 
-  const selectModel = (model: any) => {
-    if (isDirty && !window.confirm('当前模型有未保存修改，确定切换吗？')) return
-    const draft = readDraft(model.id)
+  const confirmLeaveDirty = async (actionText: string) => {
+    if (!isDirty) return true
+    return confirm({
+      title: '有未保存的模型修改',
+      description: `当前模型有未保存修改，确定${actionText}吗？本地草稿仍会保留。`,
+      confirmLabel: '继续切换',
+    })
+  }
+
+  const selectModel = async (model: any) => {
+    if (!(await confirmLeaveDirty('切换模型'))) return
+    const draft = draftsById.get(model.id) || readDraft(model.id)
     const nextModel = draft?.model || model
     setDraftId(model.id)
     setSourceModel(clone(model))
@@ -206,9 +220,9 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     setError('')
   }
 
-  const selectDraft = (id: string) => {
-    if (isDirty && !window.confirm('当前模型有未保存修改，确定切换到草稿吗？')) return
-    const draft = readDraft(id)
+  const selectDraft = async (id: string) => {
+    if (!(await confirmLeaveDirty('切换到草稿'))) return
+    const draft = draftsById.get(id) || readDraft(id)
     if (!draft?.model) return
     const sourceId = draft.sourceId || (id === newDraftId ? '' : draft.model.id)
     const source = sourceId ? data.videoModels.find((model: any) => model.id === sourceId) : undefined
@@ -221,9 +235,9 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     setError('')
   }
 
-  const selectNewModel = () => {
-    if (isDirty && !window.confirm('当前模型有未保存修改，确定新建模型吗？')) return
-    const draft = readDraft(newDraftId)
+  const selectNewModel = async () => {
+    if (!(await confirmLeaveDirty('新建模型'))) return
+    const draft = draftsById.get(newDraftId) || readDraft(newDraftId)
     const next = draft?.model || newModel(instances)
     setDraftId(newDraftId)
     setSourceModel(null)
@@ -241,6 +255,7 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     setValue(next)
     setRawConfigText(nextRawConfigText)
     const result = saveDraft(draftId, next, sourceModel?.id, nextRawConfigText)
+    setDraftRevision(rev => rev + 1)
     setDraftSavedAt(result.savedAt)
     setDraftError(result.error || '')
   }
@@ -253,6 +268,7 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
       setError('')
     } catch {
       const result = saveDraft(draftId, current, sourceModel?.id, nextText)
+      setDraftRevision(rev => rev + 1)
       setDraftSavedAt(result.savedAt)
       setDraftError(result.error || '')
     }
@@ -296,6 +312,7 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
       const ok = await save('/admin/video-models', editingExisting ? 'PATCH' : 'POST', payload, editingExisting ? sourceModel.id : undefined)
       if (ok) {
         removeDraft(draftId)
+        setDraftRevision(rev => rev + 1)
         setDraftSavedAt(undefined)
         setDraftError('')
         setSourceModel(null)
@@ -308,6 +325,7 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
 
   const clearDraft = () => {
     removeDraft(draftId)
+    setDraftRevision(rev => rev + 1)
     setDraftSavedAt(undefined)
     setDraftError('')
     if (sourceModel) {
@@ -320,8 +338,8 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     setError('')
   }
 
-  const duplicate = (model: any) => {
-    if (isDirty && !window.confirm('当前模型有未保存修改，确定切换到副本吗？')) return
+  const duplicate = async (model: any) => {
+    if (!(await confirmLeaveDirty('切换到副本'))) return
     const usedIds = new Set([...data.videoModels.map((item: any) => item.id), ...drafts.map(entry => entry.id)])
     const baseId = String(model.id || 'model') + '-copy'
     let id = baseId
@@ -336,6 +354,7 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     setValue(copy)
     setRawConfigText(serializeConfig(copy.config_json))
     const result = saveDraft(id, copy, null, serializeConfig(copy.config_json))
+    setDraftRevision(rev => rev + 1)
     setDraftSavedAt(result.savedAt)
     setDraftError(result.error || '')
     setError('')
@@ -363,33 +382,33 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
     }
   }
 
-  return <div className="grid min-w-0 gap-5 2xl:grid-cols-[280px_minmax(0,1fr)]">
+  return <><div className="grid min-w-0 gap-5 2xl:grid-cols-[280px_minmax(0,1fr)]">
     <Card className="h-fit min-w-0">
       <CardHeader className="space-y-3">
-        <div className="flex items-center justify-between gap-3"><CardTitle>生成模型</CardTitle><Button variant="outline" size="icon" aria-label="新增模型" onClick={selectNewModel}><Plus className="size-4" /></Button></div>
+        <div className="flex items-center justify-between gap-3"><CardTitle>生成模型</CardTitle><Button variant="outline" size="icon" aria-label="新增模型" onClick={() => void selectNewModel()}><Plus className="size-4" /></Button></div>
         <CardDescription>图片与视频共用任务队列。工作流使用 ComfyUI 导出的 API JSON。</CardDescription>
         <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="搜索生成模型" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索名称或模型 ID" className="pl-9" /></div>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>已选 {selectedIds.length} 个</span><Button size="sm" variant="outline" disabled={!selectedIds.length || bulkSaving} onClick={() => void updateSelected(true)}>{bulkSaving ? '更新中…' : '批量启用'}</Button><Button size="sm" variant="outline" disabled={!selectedIds.length || bulkSaving} onClick={() => void updateSelected(false)}>批量停用</Button></div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span className="tabular-nums">已选 {selectedIds.length} 个</span><Button size="sm" variant="outline" disabled={!selectedIds.length || bulkSaving} onClick={() => void updateSelected(true)}>{bulkSaving ? '更新中…' : '批量启用'}</Button><Button size="sm" variant="outline" disabled={!selectedIds.length || bulkSaving} onClick={() => void updateSelected(false)}>批量停用</Button></div>
       </CardHeader>
       <CardContent className="grid min-w-0 gap-2 sm:grid-cols-2 2xl:grid-cols-1">
         {newDraft && <div className={'flex min-w-0 items-start gap-2 rounded-xl p-2 transition ' + (draftId === newDraftId ? 'bg-muted' : 'hover:bg-muted/60')}>
-          <button type="button" onClick={() => selectDraft(newDraftId)} className="flex min-w-0 flex-1 items-start gap-2 p-1 text-left"><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{newDraft.model.name || '新模型草稿'}</p><p className="mt-1 break-all text-xs text-muted-foreground">尚未保存到服务端</p><div className="mt-1 flex flex-wrap gap-1"><Badge variant="outline" className="text-[10px]">草稿 {formatDraftTime(newDraft.savedAt)}</Badge></div></div><Badge variant="secondary">{newDraft.model.config_json?.media_type === 'image' ? '图片' : '视频'}</Badge></button>
+          <button type="button" onClick={() => void selectDraft(newDraftId)} className="flex min-w-0 flex-1 items-start gap-2 rounded-lg p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{newDraft.model.name || '新模型草稿'}</p><p className="mt-1 break-all text-xs text-muted-foreground">尚未保存到服务端</p><div className="mt-1 flex flex-wrap gap-1"><Badge variant="outline" className="text-[10px]">草稿 {formatDraftTime(newDraft.savedAt)}</Badge></div></div><Badge variant="secondary">{newDraft.model.config_json?.media_type === 'image' ? '图片' : '视频'}</Badge></button>
         </div>}
         {modelRows.length ? modelRows.map(({ model, draftId: rowDraftId, localOnly }) => {
-          const draft = readDraft(rowDraftId)
-          return <div key={rowDraftId} className={'flex min-w-0 items-start gap-2 rounded-xl p-2 transition ' + (current?.id === model.id && draftId === rowDraftId ? 'bg-muted' : 'hover:bg-muted/60')}>
-            {localOnly ? <span className="mt-3 size-4 shrink-0" aria-hidden="true" /> : <input type="checkbox" aria-label={'选择模型 ' + model.name} checked={selectedIds.includes(model.id)} onChange={() => toggleSelected(model.id)} className="mt-3 size-4 shrink-0 accent-primary" />}
-            <button type="button" onClick={() => localOnly ? selectDraft(rowDraftId) : selectModel(model)} className="flex min-w-0 flex-1 items-start gap-2 p-1 text-left"><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{model.name}</p><p className="mt-1 break-all text-xs text-muted-foreground">{model.id}</p><div className="mt-1 flex flex-wrap gap-1">{draft && <Badge variant="outline" className="text-[10px]">草稿 {formatDraftTime(draft.savedAt)}</Badge>}{localOnly && <Badge variant="outline" className="text-[10px]">未保存</Badge>}{model.enabled === false && <Badge variant="secondary" className="text-[10px]">已停用</Badge>}</div></div><Badge variant="secondary">{model.config_json?.media_type === 'image' ? '图片' : '视频'}</Badge></button>
-            <Button type="button" variant="ghost" size="icon" aria-label={'复制模型 ' + model.name} title="复制模型" onClick={() => duplicate(model)}><Copy className="size-4" /></Button>
+          const draft = draftsById.get(rowDraftId)
+          return <div key={rowDraftId} className={'flex min-w-0 items-start gap-1 rounded-xl p-1.5 transition ' + (current?.id === model.id && draftId === rowDraftId ? 'bg-muted' : 'hover:bg-muted/60')}>
+            {localOnly ? <span className="size-9 shrink-0" aria-hidden="true" /> : <label className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-muted"><input type="checkbox" aria-label={'选择模型 ' + model.name} checked={selectedIds.includes(model.id)} onChange={() => toggleSelected(model.id)} className="size-4 accent-primary" /></label>}
+            <button type="button" onClick={() => void (localOnly ? selectDraft(rowDraftId) : selectModel(model))} className="flex min-w-0 flex-1 items-start gap-2 rounded-lg p-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{model.name}</p><p className="mt-1 break-all text-xs text-muted-foreground">{model.id}</p><div className="mt-1 flex flex-wrap gap-1">{draft && <Badge variant="outline" className="text-[10px]">草稿 {formatDraftTime(draft.savedAt)}</Badge>}{localOnly && <Badge variant="outline" className="text-[10px]">未保存</Badge>}{model.enabled === false && <Badge variant="secondary" className="text-[10px]">已停用</Badge>}</div></div><Badge variant="secondary">{model.config_json?.media_type === 'image' ? '图片' : '视频'}</Badge></button>
+            <Button type="button" variant="ghost" size="icon" aria-label={'复制模型 ' + model.name} title="复制模型" onClick={() => void duplicate(model)}><Copy className="size-4" /></Button>
           </div>
         }) : !newDraft && <p className="px-2 py-6 text-sm text-muted-foreground">没有匹配的生成模型。</p>}
       </CardContent>
     </Card>
 
-    <Card className="min-w-0"><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>{current ? '编辑生成模型' : '选择或新增模型'}</CardTitle><CardDescription>API JSON 定义执行方式，模型指南定义提示词规则。导入后检查建议绑定即可。</CardDescription></div>{draftSavedAt && <div className="flex items-center gap-2 text-xs text-muted-foreground"><Check className="size-3.5 text-emerald-600" />草稿已保存 {formatDraftTime(draftSavedAt)}</div>}</div></CardHeader><CardContent className="min-w-0">
+    <Card className="min-w-0"><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>{current ? '编辑生成模型' : '选择或新增模型'}</CardTitle><CardDescription>API JSON 定义执行方式，模型指南定义提示词规则。导入后检查建议绑定即可。</CardDescription></div>{draftSavedAt && <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><Check className="size-3.5 text-success" />草稿已保存 {formatDraftTime(draftSavedAt)}</div>}</div></CardHeader><CardContent className="min-w-0">
       {current ? <fieldset disabled={saving} className="min-w-0 space-y-6">
         <div className="grid min-w-0 gap-4 sm:grid-cols-2"><Field label="模型 ID"><Input aria-label="模型 ID" value={current.id} onChange={event => update({ id: event.target.value })} /></Field><Field label="显示名称"><Input aria-label="显示名称" value={current.name} onChange={event => update({ name: event.target.value })} /></Field><Field label="媒体类型"><AdminSelect aria-label="媒体类型" className={fieldClass} value={image ? 'image' : 'video'} onChange={event => setConfig({ media_type: event.target.value, generation: event.target.value === 'image' ? imageGeneration : undefined })}><option value="image">图片</option><option value="video">视频</option></AdminSelect></Field><Field label="模型指南"><AdminSelect aria-label="模型指南" className={fieldClass} value={config.guide_id || ''} onChange={event => setConfig({ guide_id: event.target.value })}><option value="">选择模型指南</option>{(data.modelGuides || []).filter((guide: any) => guide.enabled).map((guide: any) => <option key={guide.id} value={guide.id}>{guide.name}</option>)}</AdminSelect></Field></div>
-        <div className="min-w-0 space-y-2"><div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">ComfyUI 实例</span><Button type="button" variant="link" size="sm" onClick={() => onNavigate?.('instances')}>管理实例</Button></div><AdminSelect aria-label="ComfyUI 实例" value={current.comfyui_instance_id || ''} onChange={event => update({ comfyui_instance_id: event.target.value })}><option value="">选择 ComfyUI 实例</option>{instances.map((item: any) => <option key={item.id} value={item.id} disabled={!item.enabled && item.id !== current.comfyui_instance_id}>{item.name}{item.enabled ? '' : '（已停用）'}</option>)}</AdminSelect><p className="text-xs text-muted-foreground">地址与 Token 在实例中集中维护。工作流默认使用此实例。</p></div>
+        <div className="min-w-0 space-y-2"><div className="flex items-center justify-between gap-2"><Label htmlFor="model-comfyui-instance">ComfyUI 实例</Label><Button type="button" variant="link" size="sm" onClick={() => onNavigate?.('instances')}>管理实例</Button></div><AdminSelect id="model-comfyui-instance" aria-label="ComfyUI 实例" value={current.comfyui_instance_id || ''} onChange={event => update({ comfyui_instance_id: event.target.value })}><option value="">选择 ComfyUI 实例</option>{instances.map((item: any) => <option key={item.id} value={item.id} disabled={!item.enabled && item.id !== current.comfyui_instance_id}>{item.name}{item.enabled ? '' : '（已停用）'}</option>)}</AdminSelect><p className="text-xs text-muted-foreground">地址与 Token 在实例中集中维护。工作流默认使用此实例。</p></div>
         <Field label="说明"><Textarea aria-label="模型说明" rows={2} value={current.description || ''} onChange={event => update({ description: event.target.value })} /></Field>
         <div className="rounded-xl bg-muted/40 p-4"><p className="font-medium">Context IR</p><p className="mt-1 text-xs leading-5 text-muted-foreground">所有图片和视频模型默认使用管理台已配置的 LLM 进行 Context IR。发送请求时可传 context_ir=false 关闭，此处只配置模型指南和工作流。</p></div>
         {image && <section className="space-y-4 rounded-xl border p-4"><h3 className="font-medium">图片能力</h3><div className="grid min-w-0 gap-4 sm:grid-cols-2"><Field label="生成模式"><div className="flex flex-wrap gap-3">{[['text', '文本生成'], ['reference', '参考图生成']].map(([mode, label]) => <label key={mode} className="flex items-center gap-2"><input type="checkbox" checked={(config.generation?.modes || ['text']).includes(mode)} onChange={event => { const modes = config.generation?.modes || ['text']; setGeneration({ modes: event.target.checked ? [...modes, mode] : modes.filter((item: string) => item !== mode) }) }} />{label}</label>)}</div></Field><Field label="最大参考图数量"><Input aria-label="最大参考图数量" type="number" min={0} max={16} value={config.generation?.max_images ?? 0} onChange={event => setGeneration({ max_images: Number(event.target.value) })} /></Field><Field label="分辨率档位（逗号分隔）"><Input aria-label="分辨率档位" value={(config.generation?.resolutions || ['1MP', 'custom']).join(', ')} onChange={event => { const resolutions = event.target.value.split(',').map(item => item.trim()).filter(Boolean); setGeneration({ resolutions, defaults: { ...config.generation?.defaults, resolution: resolutions[0] } }) }} /></Field><Field label="最小边长"><Input aria-label="最小边长" type="number" value={config.generation?.custom_dimensions?.min ?? 512} onChange={event => setGeneration({ custom_dimensions: { min: Number(event.target.value), max: config.generation?.custom_dimensions?.max || 4096, step: config.generation?.custom_dimensions?.step || 16 } })} /></Field><Field label="最大边长"><Input aria-label="最大边长" type="number" value={config.generation?.custom_dimensions?.max ?? 4096} onChange={event => setGeneration({ custom_dimensions: { ...config.generation?.custom_dimensions, max: Number(event.target.value) } })} /></Field><Field label="尺寸步长"><AdminSelect aria-label="尺寸步长" className={fieldClass} value={config.generation?.custom_dimensions?.step ?? 16} onChange={event => setGeneration({ custom_dimensions: { ...config.generation?.custom_dimensions, step: Number(event.target.value) } })}>{[8, 16, 32, 64].map(size => <option key={size} value={size}>{size} 像素</option>)}</AdminSelect></Field><Field label="反向提示词"><Switch aria-label="支持反向提示词" checked={Boolean(config.generation?.negative_prompt)} onCheckedChange={enabled => setGeneration({ negative_prompt: enabled })} /></Field><Field label="最多输出张数"><Input aria-label="最多输出张数" type="number" min={1} max={16} value={config.generation?.max_outputs ?? 4} onChange={event => setGeneration({ max_outputs: Number(event.target.value) })} /></Field></div></section>}
@@ -406,5 +425,5 @@ export function ModelEditor({ data, value, setValue, save, remove, onDirtyChange
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><label className="flex items-center gap-2 text-sm"><Switch aria-label="启用模型" checked={current.enabled !== false} onCheckedChange={enabled => update({ enabled })} />启用模型</label><div className="flex flex-wrap gap-2">{draftSavedAt && <Button type="button" variant="ghost" onClick={clearDraft}>清除草稿</Button>}{editingExisting && <Button type="button" variant="outline" onClick={() => void remove('/admin/video-models', sourceModel.id)}><Trash2 className="size-4" />删除</Button>}<Button type="button" disabled={saving} onClick={() => void submit()}><Save className="size-4" />{saving ? '保存中…' : '保存模型'}</Button></div></div>
       </fieldset> : <p className="py-12 text-center text-sm text-muted-foreground">从左侧选择模型，或新建一个模型开始配置。</p>}
     </CardContent></Card>
-  </div>
+  </div>{confirmDialog}</>
 }

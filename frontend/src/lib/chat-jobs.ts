@@ -9,31 +9,96 @@ class ChatJobs {
   private inFlight = new Set<string>()
   private models: GenerationModel[] = []
   private maxBytes = 100 * 1024 * 1024
-  configure(models: GenerationModel[], maxBytes: number) { this.models = models; this.maxBytes = maxBytes }
-  start() {
-    if (this.started) return
-    this.started = true
-    void this.tick()
-    window.setInterval(() => { void this.tick() }, 2000)
-    window.addEventListener('online', () => { void this.tick() })
-    window.addEventListener('focus', () => { void this.tick() })
+  private timer?: ReturnType<typeof setTimeout>
+  private unsubscribeStore?: () => void
+  private wakeHandler?: () => void
+  private visibilityHandler?: () => void
+
+  configure(models: GenerationModel[], maxBytes: number) {
+    this.models = models
+    this.maxBytes = maxBytes
   }
-  async tick() {
+
+  private pendingMessages(): ChatMessage[] {
     const state = chatStore.getSnapshot()
-    if (!state.loaded) return
+    if (!state.loaded) return []
+    const items: ChatMessage[] = []
     for (const message of Object.values(state.messages).flat()) {
-      const meta = message.metadata.custom
       if (message.role !== 'assistant') continue
+      const meta = message.metadata.custom
       if (!meta.taskId && (!meta.requestConfig || terminal(meta.status))) continue
       if (meta.taskId && terminal(meta.status) && !meta.recoveryParentId && !meta.legacy) continue
+      items.push(message)
+    }
+    return items
+  }
+
+  private schedule() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    if (!this.started) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (this.pendingMessages().length === 0 && this.inFlight.size === 0) return
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      void this.tick()
+    }, 2000)
+  }
+
+  start() {
+    if (this.started) {
+      void this.tick()
+      return
+    }
+    this.started = true
+    this.wakeHandler = () => { void this.tick() }
+    this.visibilityHandler = () => {
+      if (document.visibilityState === 'visible') void this.tick()
+      else if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    }
+    this.unsubscribeStore = chatStore.subscribe(() => {
+      if (this.pendingMessages().length > 0 && !this.timer) this.schedule()
+    })
+    window.addEventListener('online', this.wakeHandler)
+    window.addEventListener('focus', this.wakeHandler)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.visibilityHandler)
+    void this.tick()
+  }
+
+  stopAll() {
+    this.started = false
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    this.unsubscribeStore?.()
+    this.unsubscribeStore = undefined
+    if (this.wakeHandler) {
+      window.removeEventListener('online', this.wakeHandler)
+      window.removeEventListener('focus', this.wakeHandler)
+      this.wakeHandler = undefined
+    }
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler)
+      this.visibilityHandler = undefined
+    }
+    this.inFlight.clear()
+  }
+
+  async tick() {
+    if (!this.started) return
+    const pending = this.pendingMessages()
+    for (const message of pending) {
       const key = `${message.threadId}:${message.id}`
       if (this.inFlight.has(key)) continue
       this.inFlight.add(key)
       void this.process(message).catch(async error => {
+        if (!this.started) return
         await chatStore.patchMessage(message.threadId, message.id, current => ({ ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, syncError: `状态同步暂时失败，将自动重试：${error instanceof Error ? error.message : String(error)}` } } })).catch(console.error)
-      }).finally(() => { this.inFlight.delete(key) })
+      }).finally(() => {
+        this.inFlight.delete(key)
+        this.schedule()
+      })
     }
+    this.schedule()
   }
+
   private async process(message: ChatMessage) {
     let meta = message.metadata.custom
     if (meta.taskId && (meta.recoveryParentId || meta.legacy && !meta.requestConfig)) {
@@ -88,12 +153,15 @@ class ChatJobs {
     }
     await chatStore.patchMessage(message.threadId, message.id, current => current.metadata.custom.legacy ? { ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, legacy: false } } } : undefined)
   }
+
   private async fail(message: ChatMessage, error: string, status = 'failed') {
     await chatStore.patchMessage(message.threadId, message.id, current => { const finishedAt = new Date().toISOString(); return { ...current, status: { type: 'complete', reason: 'stop' }, content: [{ type: 'text', text: error }], metadata: { ...current.metadata, custom: { ...current.metadata.custom, status, stage: status, finishedAt, updatedAt: finishedAt, error: status === 'failed' ? error : undefined, syncError: undefined } } } })
   }
+
   async stop(threadId: string, messageId: string) {
     await chatStore.patchMessage(threadId, messageId, current => terminal(current.metadata.custom.status) ? undefined : ({ ...current, metadata: { ...current.metadata, custom: { ...current.metadata.custom, cancelRequested: true, syncError: undefined } } }))
     void this.tick()
   }
 }
+
 export const chatJobs = new ChatJobs()

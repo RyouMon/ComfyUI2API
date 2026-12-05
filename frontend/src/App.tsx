@@ -1,66 +1,55 @@
+import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { WorkspaceHeader } from '@/components/WorkspaceHeader'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { ComfyUIInstances, type ComfyUIInstance } from '@/components/ComfyUIInstances'
-import { useEffect, useState, type FormEvent } from 'react'
-import { AssistantGenerationChat } from '@/components/AssistantGenerationChat'
-import { ModelEditor } from '@/components/ModelEditor'
-import { GuideEditor } from '@/components/GuideEditor'
-import { RequestLogs } from '@/components/RequestLogs'
-import type { Capabilities } from '@/lib/api'
-import { normalizeProviderModels, providerModelsForSave, type ProviderModel } from '@/lib/provider-models'
+import { useConfirm } from '@/components/ui/confirm-dialog'
+import type { ComfyUIInstance } from '@/components/ComfyUIInstances'
+import { api, type Capabilities } from '@/lib/api'
+import { chatJobs } from '@/lib/chat-jobs'
+import { chatStore } from '@/lib/chat-store'
+import { buildProviderSaveRequest, buildProviderTestPayload, normalizeProviderModels, providerModelsForSave, type ProviderModel } from '@/lib/provider-models'
 import {
   Activity,
   Bot,
   Boxes,
-  Braces,
-  Check,
-  ChevronRight,
-  CircleAlert,
   Code2,
   Download,
   Eye,
   EyeOff,
   ExternalLink,
   FileJson,
-  FileVideo,
-  ImagePlus,
-  KeyRound,
-  Loader2,
-  Music2,
-  Menu,
-  Play,
-  Square,
-  Upload,
   Gauge,
+  KeyRound,
   LayoutDashboard,
+  Loader2,
+  Menu,
   Plus,
   RefreshCw,
   Save,
-  ScrollText,
   Server,
   ShieldCheck,
   Trash2,
   Wrench,
 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
-type InputBinding = { key: string; label: string; node_id: string; field: string }
-type WorkflowNode = { class_type?: string; inputs?: Record<string, unknown> }
-type WorkflowGraph = Record<string, WorkflowNode>
+const AssistantGenerationChat = lazy(() => import('@/components/AssistantGenerationChat').then(m => ({ default: m.AssistantGenerationChat })))
+const ComfyUIInstances = lazy(() => import('@/components/ComfyUIInstances').then(m => ({ default: m.ComfyUIInstances })))
+const ModelEditor = lazy(() => import('@/components/ModelEditor').then(m => ({ default: m.ModelEditor })))
+const GuideEditor = lazy(() => import('@/components/GuideEditor').then(m => ({ default: m.GuideEditor })))
+const RequestLogs = lazy(() => import('@/components/RequestLogs').then(m => ({ default: m.RequestLogs })))
+
 type Workflow = {
   id: string
   name: string
   path?: string
   api_json?: string
-  input_bindings?: InputBinding[]
+  input_bindings?: { key: string; label: string; node_id: string; field: string }[]
   comfyui_instance_id?: string | null
   output_node_id: string
   enabled: boolean
@@ -99,33 +88,6 @@ type SaveOptions = { refresh?: boolean }
 type SaveFunction = (path: string, method: string, payload: any, id?: string, options?: SaveOptions) => Promise<boolean>
 type RemoveFunction = (path: string, id: string) => Promise<void>
 
-function emptyWorkflow(): Workflow {
-  return {
-    id: 'workflow-' + Math.random().toString(36).slice(2, 8),
-    name: '新工作流',
-    api_json: '',
-    input_bindings: [],
-    comfyui_instance_id: null,
-    output_node_id: '',
-    enabled: true,
-  }
-}
-
-function emptyModel(): VideoModel {
-  return { id: '', name: '', description: '', context_ir_enabled: false, ir_provider_id: null, system_prompt_id: null, enabled: true, workflows: [emptyWorkflow()] }
-}
-
-async function api(path: string, init?: RequestInit): Promise<any> {
-  const response = await fetch(path, { headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init?.headers || {}) }, ...init })
-  const text = await response.text()
-  let payload: any = {}
-  if (text) {
-    try { payload = JSON.parse(text) } catch { payload = { raw: text } }
-  }
-  if (!response.ok) throw new Error(typeof payload?.detail === 'object' ? payload.detail.message : payload?.detail || payload?.message || '请求失败')
-  return payload
-}
-
 async function downloadFile(path: string, filename: string): Promise<void> {
   const response = await fetch(path)
   if (!response.ok) {
@@ -145,46 +107,8 @@ async function downloadFile(path: string, filename: string): Promise<void> {
   URL.revokeObjectURL(url)
 }
 
-function parseGraph(text: string): WorkflowGraph | null {
-  if (!text.trim()) return null
-  try {
-    const value = JSON.parse(text)
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-    const graph = value as WorkflowGraph
-    if (!Object.keys(graph).length) return null
-    if (Object.values(graph).some((node) => !node || typeof node !== 'object' || !node.class_type || !node.inputs || typeof node.inputs !== 'object')) return null
-    return graph
-  } catch { return null }
-}
-
-function inferredBindings(graph: WorkflowGraph): InputBinding[] {
-  const candidates: InputBinding[] = [
-    { key: 'prompt', label: '提示词', node_id: '8', field: 'value' },
-    { key: 'seed', label: '随机种子', node_id: '60', field: 'noise_seed' },
-    { key: 'media_state', label: '媒体引用状态', node_id: '2', field: 'media_state' },
-    { key: 'mode', label: '生成模式', node_id: '3', field: 'mode' },
-    { key: 'resolution', label: '分辨率', node_id: '3', field: 'resolution' },
-    { key: 'ratio', label: '画面比例', node_id: '3', field: 'aspect_ratio' },
-    { key: 'width', label: '画面宽度', node_id: '3', field: 'width' },
-    { key: 'height', label: '画面高度', node_id: '3', field: 'height' },
-    { key: 'seconds', label: '时长（秒）', node_id: '3', field: 'seconds' },
-    { key: 'keyframe_role', label: '首尾帧角色', node_id: '3', field: 'keyframe_role' },
-    { key: 'ref_image_size', label: '参考图尺寸', node_id: '3', field: 'ref_image_size' },
-    { key: 'filename_prefix', label: '输出文件前缀', node_id: '7', field: 'filename_prefix' },
-  ]
-  return candidates.filter((binding) => Boolean(graph[binding.node_id]?.inputs && Object.prototype.hasOwnProperty.call(graph[binding.node_id].inputs, binding.field)))
-}
-
-function guessOutputNode(graph: WorkflowGraph): string {
-  const preferred = Object.entries(graph).find(([, node]) => {
-    const classType = String(node.class_type || '').toLowerCase()
-    return classType.includes('savevideo') || (classType.includes('video') && classType.includes('output')) || classType.includes('output')
-  })
-  return preferred?.[0] || Object.keys(graph)[0] || ''
-}
-
-function MetricCard({ icon: Icon, label, value, hint }: { icon: typeof Activity; label: string; value: string | number; hint: string }) {
-  return <Card className="overflow-hidden"><CardContent className="flex items-start justify-between p-5"><div><p className="text-muted-foreground text-sm">{label}</p><p className="mt-2 text-3xl font-semibold tracking-tight">{value}</p><p className="text-muted-foreground mt-1 text-xs">{hint}</p></div><div className="bg-primary/10 text-primary rounded-xl p-3"><Icon className="size-5" /></div></CardContent></Card>
+function PanelFallback() {
+  return <div className="flex min-h-48 w-full flex-1 items-center justify-center"><RefreshCw aria-label="正在加载页面" className="size-5 animate-spin text-muted-foreground" /></div>
 }
 
 function EmptyState({ title, text }: { title: string; text: string }) {
@@ -192,7 +116,8 @@ function EmptyState({ title, text }: { title: string; text: string }) {
 }
 
 function TextField({ label, value, onChange, placeholder, type = 'text' }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string }) {
-  return <div className="min-w-0 space-y-2"><Label>{label}</Label><Input type={type} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /></div>
+  const id = useId()
+  return <div className="min-w-0 space-y-2"><Label htmlFor={id}>{label}</Label><Input id={id} type={type} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /></div>
 }
 
 function positiveInteger(value: string): number | undefined {
@@ -201,7 +126,8 @@ function positiveInteger(value: string): number | undefined {
 }
 
 function SecretField({ label, value, onChange, visible, setVisible, placeholder }: { label: string; value: string; onChange: (value: string) => void; visible: boolean; setVisible: (visible: boolean) => void; placeholder?: string }) {
-  return <div className="min-w-0 space-y-2"><Label>{label}</Label><div className="relative min-w-0"><Input className="pr-10" type={visible ? 'text' : 'password'} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密钥' : '显示密钥'} title={visible ? '隐藏密钥' : '显示密钥'}>{visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</button></div></div>
+  const id = useId()
+  return <div className="min-w-0 space-y-2"><Label htmlFor={id}>{label}</Label><div className="relative min-w-0"><Input id={id} className="pr-10" type={visible ? 'text' : 'password'} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密钥' : '显示密钥'} title={visible ? '隐藏密钥' : '显示密钥'}>{visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</button></div></div>
 }
 
 function generateApiKey(): string {
@@ -254,17 +180,22 @@ function LoginScreen({ onLogin }: { onLogin: (password: string) => Promise<strin
 
 function App() {
   const initialRoute = readRoute()
+  const { confirm, dialog: confirmDialog } = useConfirm()
   const [data, setData] = useState<Bootstrap | null>(null)
   const [active, setActive] = useState<RouteState['page']>(initialRoute.page)
+  const [chatMounted, setChatMounted] = useState(initialRoute.page === 'chat')
   const [logTask, setLogTask] = useState(initialRoute.taskId)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [authState, setAuthState] = useState<'checking' | 'required' | 'authenticated'>('checking')
   const openTask = (id: string) => { setLogTask(id); setActive('logs'); setMobileNavOpen(false); location.hash = 'logs/' + encodeURIComponent(id) }
-  const [busy, setBusy] = useState(false)
   const setNotice = (notice: Notice | null) => { if (notice) (notice.kind === 'ok' ? toast.success : toast.error)(notice.text) }
   const [selectedModel, setSelectedModel] = useState<VideoModel | null>(null)
   const [selectedProvider, setSelectedProvider] = useState<any | null>(null)
   const [modelEditorDirty, setModelEditorDirty] = useState(false)
+
+  useEffect(() => {
+    if (active === 'chat') setChatMounted(true)
+  }, [active])
 
   useEffect(() => {
     if (!mobileNavOpen) return
@@ -278,11 +209,20 @@ function App() {
     const sync = () => {
       const route = readRoute()
       if (active === 'models' && route.page !== 'models' && modelEditorDirty) {
-        if (!window.confirm('当前模型有未保存修改，确定离开吗？')) {
-          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#models`)
-          return
-        }
-        setModelEditorDirty(false)
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#models`)
+        void confirm({
+          title: '离开模型配置？',
+          description: '当前模型有未保存修改，确定离开吗？本地草稿仍会保留。',
+          confirmLabel: '离开',
+        }).then((accepted) => {
+          if (!accepted) return
+          setModelEditorDirty(false)
+          setActive(route.page)
+          setLogTask(route.taskId)
+          setMobileNavOpen(false)
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${route.page === 'logs' && route.taskId ? 'logs/' + encodeURIComponent(route.taskId) : route.page}`)
+        })
+        return
       }
       setActive(route.page)
       setLogTask(route.taskId)
@@ -290,7 +230,7 @@ function App() {
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [active, modelEditorDirty])
+  }, [active, confirm, modelEditorDirty])
 
   const login = async (password: string): Promise<string | null> => {
     try {
@@ -302,12 +242,28 @@ function App() {
     } catch { return '无法连接到服务，请稍后重试' }
   }
 
+  const stopBackgroundSessions = () => {
+    chatJobs.stopAll()
+    chatStore.close()
+    setChatMounted(false)
+  }
+
   const logout = async () => {
-    if (active === 'models' && modelEditorDirty && !window.confirm('当前模型有未保存修改，确定退出吗？')) return
+    if (active === 'models' && modelEditorDirty) {
+      const accepted = await confirm({
+        title: '确定退出登录？',
+        description: '当前模型有未保存修改，确定退出吗？',
+        confirmLabel: '退出登录',
+        destructive: true,
+      })
+      if (!accepted) return
+    }
+    stopBackgroundSessions()
     try { await fetch('/auth/logout', { method: 'POST', headers: { Accept: 'application/json' } }) } finally { setData(null); setAuthState('required') }
   }
 
   const handlePasswordChanged = () => {
+    stopBackgroundSessions()
     setData(null)
     setAuthState('required')
     setActive('overview')
@@ -315,15 +271,19 @@ function App() {
     location.hash = 'overview'
   }
 
-  const refresh = async () => {
-    setBusy(true)
+  const refresh = async (preferredProviderId?: string) => {
     try {
       const next = await api('/admin/bootstrap') as Bootstrap
       setData(next)
       setSelectedModel((current) => current && !modelEditorDirty ? next.videoModels.find((item) => item.id === current.id) || null : current)
-      setSelectedProvider((current: any) => current ? next.llmProviders.find((item) => item.id === current.id) || null : current)
+      setSelectedProvider((current: any) => {
+        const lookupId = preferredProviderId || current?._savedId || current?.id
+        if (!lookupId) return current
+        const matched = next.llmProviders.find((item) => item.id === lookupId)
+        return matched ? { ...matched, _savedId: matched.id } : null
+      })
       setNotice(null)
-    } catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : '读取配置失败' }) } finally { setBusy(false) }
+    } catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : '读取配置失败' }) }
   }
   useEffect(() => {
     let activeRequest = true
@@ -337,21 +297,44 @@ function App() {
   useEffect(() => { if (authState === 'authenticated') void refresh() }, [authState])
 
   const save: SaveFunction = async (path, method, payload, id, options = {}) => {
-    setBusy(true)
     const notification = toast.loading(method === 'DELETE' ? '正在删除…' : '正在保存…')
     try {
-      await api(path + (id ? '/' + encodeURIComponent(id) : ''), { method, body: JSON.stringify(payload) })
-      if (options.refresh !== false) await refresh()
+      const saved = await api(path + (id ? '/' + encodeURIComponent(id) : ''), { method, body: JSON.stringify(payload) })
+      const nextProviderId = path === '/admin/llm-providers' && method !== 'DELETE' && typeof saved?.id === 'string' ? saved.id : undefined
+      if (options.refresh !== false) await refresh(nextProviderId)
       toast.success(method === 'DELETE' ? '已删除' : '保存成功', { id: notification, description: payload.name || undefined })
       return true
     } catch (error) {
       toast.error('保存失败', { id: notification, description: error instanceof Error ? error.message : '请稍后重试' })
       return false
-    } finally { setBusy(false) }
+    }
   }
-  const remove: RemoveFunction = async (path, id) => { if (!window.confirm('确定删除这项配置吗？')) return; await save(path, 'DELETE', {}, id) }
+  const remove: RemoveFunction = async (path, id) => {
+    const accepted = await confirm({
+      title: '删除配置？',
+      description: '确定删除这项配置吗？删除后无法自动恢复。',
+      confirmLabel: '确认删除',
+      destructive: true,
+    })
+    if (!accepted) return
+    await save(path, 'DELETE', {}, id)
+  }
   const navigate = (id: RouteState['page']) => {
-    if (active === 'models' && id !== 'models' && modelEditorDirty && !window.confirm('当前模型有未保存修改，确定离开吗？')) return
+    if (active === 'models' && id !== 'models' && modelEditorDirty) {
+      void confirm({
+        title: '离开模型配置？',
+        description: '当前模型有未保存修改，确定离开吗？本地草稿仍会保留。',
+        confirmLabel: '离开',
+      }).then((accepted) => {
+        if (!accepted) return
+        setModelEditorDirty(false)
+        setActive(id)
+        setLogTask('')
+        setMobileNavOpen(false)
+        location.hash = id
+      })
+      return
+    }
     if (id !== 'models') setModelEditorDirty(false)
     setActive(id)
     setLogTask('')
@@ -368,9 +351,9 @@ function App() {
     { id: 'security', label: '安全设置', icon: ShieldCheck },
     { id: 'developer', label: '开发者', icon: Code2 },
   ]
-  if (authState === 'checking') return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw className="text-primary size-6 animate-spin" /></div>
+  if (authState === 'checking') return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw aria-label="正在检查登录状态" className="text-primary size-6 animate-spin" /></div>
   if (authState === 'required') return <LoginScreen onLogin={login} />
-  if (!data) return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw className="text-primary size-6 animate-spin" /></div>
+  if (!data) return <div className="bg-background flex min-h-screen items-center justify-center"><RefreshCw aria-label="正在加载配置" className="text-primary size-6 animate-spin" /></div>
   const isChat = active === 'chat'
   const title = isChat ? '对话式媒体创作' : nav.find(item => item.id === active)!.label
   const settingsNavigation = <>
@@ -378,30 +361,34 @@ function App() {
       {nav.map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" aria-current={active === id ? 'page' : undefined}
           onClick={() => navigate(id)}
-          className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-ring', active === id && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground')}>
+          className={cn('flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring', active === id && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground')}>
           <Icon aria-hidden="true" className="size-4" />{label}
         </button>
       ))}
     </nav>
     <div className="mt-8 rounded-xl border border-sidebar-border bg-sidebar-accent/40 p-4">
       <p className="flex items-center gap-2 text-sm font-medium"><Gauge className="size-4" />运行状态</p>
-      <p className="mt-3 flex items-center gap-2 text-xs"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</p>
-      <p className="mt-2 text-xs text-sidebar-foreground/60">版本 {data.version}</p>
+      <p className="mt-3 flex items-center gap-2 text-xs"><span className="size-2 rounded-full bg-success" aria-hidden="true" />配置中心在线</p>
+      <p className="mt-2 text-xs text-muted-foreground tabular-nums">版本 {data.version}</p>
     </div>
   </>
 
   return (
     <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-muted/20">
       <WorkspaceHeader title={title} isChat={isChat}
-        onSwitchWorkspace={() => navigate(isChat ? 'overview' : 'chat')} onLogout={logout} />
-      {/* Keep the conversation and its composer mounted when opening settings. */}
-      <main aria-labelledby="workspace-title" className={cn('workspace-frame min-h-0 flex-1 overflow-hidden', isChat ? 'flex' : 'hidden')}>
-        <AssistantGenerationChat models={data.videoModels} maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024}
-          onOpenTask={openTask} onOpenSettings={() => navigate('overview')} />
-      </main>
+        onSwitchWorkspace={() => navigate(isChat ? 'overview' : 'chat')} onLogout={() => void logout()} />
+      {/* Keep the conversation and its composer mounted once visited so drafts survive hopping to settings. */}
+      {chatMounted && (
+        <main aria-labelledby="workspace-title" className={cn('workspace-frame min-h-0 flex-1 overflow-hidden', isChat ? 'flex' : 'hidden')}>
+          <Suspense fallback={<PanelFallback />}>
+            <AssistantGenerationChat models={data.videoModels} maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024}
+              onOpenTask={openTask} onOpenSettings={() => navigate('overview')} />
+          </Suspense>
+        </main>
+      )}
       {!isChat && (
         <div className="workspace-frame flex min-h-0 flex-1">
-          <aside className="hidden w-64 shrink-0 overflow-y-auto border-r bg-sidebar px-3 py-4 text-sidebar-foreground lg:block">
+          <aside className="hidden w-64 shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar px-3 py-4 text-sidebar-foreground lg:block">
             {settingsNavigation}
           </aside>
           <main aria-labelledby="workspace-title" className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -419,19 +406,22 @@ function App() {
             </div>
             <div key={active} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="min-w-0 pb-6 lg:py-6 lg:pl-6">
-                {active === 'overview' && <Overview data={data} onNavigate={navigate} />}
-                {active === 'models' && <ModelEditor data={data} value={selectedModel} setValue={setSelectedModel} save={save} remove={remove} onDirtyChange={setModelEditorDirty} onNavigate={navigate} onRefresh={refresh} />}
-                {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} onRefresh={refresh} />}
-                {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
-                {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
-                {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}
-                {active === 'security' && <SecurityPanel onPasswordChanged={handlePasswordChanged} />}
-                {active === 'developer' && <DeveloperPanel setNotice={setNotice} />}
+                <Suspense fallback={<PanelFallback />}>
+                  {active === 'overview' && <Overview data={data} onNavigate={navigate} />}
+                  {active === 'models' && <ModelEditor data={data} value={selectedModel} setValue={setSelectedModel} save={save} remove={remove} onDirtyChange={setModelEditorDirty} onNavigate={navigate} onRefresh={refresh} />}
+                  {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} onRefresh={refresh} />}
+                  {active === 'providers' && <ProviderPanel data={data} value={selectedProvider} setValue={setSelectedProvider} save={save} remove={remove} />}
+                  {active === 'guides' && <GuideEditor items={data.modelGuides || []} save={save} remove={remove} />}
+                  {active === 'logs' && <RequestLogs taskId={logTask} onBack={() => { setLogTask(''); location.hash = 'logs' }} />}
+                  {active === 'security' && <SecurityPanel onPasswordChanged={handlePasswordChanged} />}
+                  {active === 'developer' && <DeveloperPanel setNotice={setNotice} />}
+                </Suspense>
               </div>
             </div>
           </main>
         </div>
       )}
+      {confirmDialog}
     </div>
   )
 }
@@ -443,7 +433,7 @@ function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Rout
     { label: '模型指南', value: data.modelGuides.filter((item) => item.enabled !== false).length, hint: '提示词与编排技能', page: 'guides' },
     { label: '请求记录', value: data.counts.requests || 0, hint: '可查看完整链路', page: 'logs' },
   ]
-  return <div className="space-y-6"><Card><CardHeader><CardTitle>设置概览</CardTitle><CardDescription>生成从对话入口开始，设置页用于管理模型、工作流、模型指南和请求记录。</CardDescription></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <button key={card.page} type="button" onClick={() => onNavigate(card.page)} className="rounded-xl border bg-muted/20 p-4 text-left transition hover:border-primary/50 hover:bg-muted/40"><p className="text-sm font-medium">{card.label}</p><p className="mt-2 text-2xl font-semibold">{card.value}</p><p className="mt-1 text-xs text-muted-foreground">{card.hint}</p></button>)}</div></CardContent></Card><div className="grid gap-4 lg:grid-cols-2"><Card><CardHeader><CardTitle>常用设置</CardTitle><CardDescription>配置完成后返回对话入口开始生成。</CardDescription></CardHeader><CardContent className="flex flex-wrap gap-2"><Button onClick={() => onNavigate('models')}><FileJson className="size-4" />生成模型</Button><Button variant="outline" onClick={() => onNavigate('providers')}><Bot className="size-4" />LLM 提供商</Button><Button variant="outline" onClick={() => onNavigate('guides')}><Wrench className="size-4" />模型指南</Button><Button variant="outline" onClick={() => onNavigate('security')}><ShieldCheck className="size-4" />安全设置</Button></CardContent></Card><Card><CardHeader><CardTitle>运行状态</CardTitle><CardDescription>统一 API 和 ComfyUI 任务状态由后端记录。</CardDescription></CardHeader><CardContent className="space-y-2 text-sm"><p className="flex items-center gap-2"><span className="size-2 rounded-full bg-emerald-500" />配置中心在线</p><p className="text-xs text-muted-foreground">版本 {data.version} · {data.counts.requests || 0} 条请求记录</p></CardContent></Card></div></div>
+  return <div className="space-y-6"><Card><CardHeader><CardTitle>设置概览</CardTitle><CardDescription>生成从对话入口开始，设置页用于管理模型、工作流、模型指南和请求记录。</CardDescription></CardHeader><CardContent><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <button key={card.page} type="button" onClick={() => onNavigate(card.page)} className="rounded-xl border bg-muted/20 p-4 text-left transition-colors hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><p className="text-sm font-medium">{card.label}</p><p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums">{card.value}</p><p className="mt-1 text-xs text-muted-foreground">{card.hint}</p></button>)}</div></CardContent></Card><div className="grid gap-4 lg:grid-cols-2"><Card><CardHeader><CardTitle>常用设置</CardTitle><CardDescription>配置完成后返回对话入口开始生成。</CardDescription></CardHeader><CardContent className="flex flex-wrap gap-2"><Button onClick={() => onNavigate('models')}><FileJson className="size-4" />生成模型</Button><Button variant="outline" onClick={() => onNavigate('providers')}><Bot className="size-4" />LLM 提供商</Button><Button variant="outline" onClick={() => onNavigate('guides')}><Wrench className="size-4" />模型指南</Button><Button variant="outline" onClick={() => onNavigate('security')}><ShieldCheck className="size-4" />安全设置</Button></CardContent></Card><Card><CardHeader><CardTitle>运行状态</CardTitle><CardDescription>统一 API 和 ComfyUI 任务状态由后端记录。</CardDescription></CardHeader><CardContent className="space-y-2 text-sm"><p className="flex items-center gap-2"><span className="size-2 rounded-full bg-success" aria-hidden="true" />配置中心在线</p><p className="text-xs text-muted-foreground tabular-nums">版本 {data.version} · {data.counts.requests || 0} 条请求记录</p></CardContent></Card></div></div>
 }
 
 function SecurityPanel({ onPasswordChanged }: { onPasswordChanged: () => void }) {
@@ -529,7 +519,7 @@ function SecurityPanel({ onPasswordChanged }: { onPasswordChanged: () => void })
       <Label htmlFor={id}>{label}</Label>
       <div className="relative">
         <Input id={id} className="pr-10" type={visible ? 'text' : 'password'} value={value} autoComplete={autoComplete} disabled={busy} onChange={(event) => onChange(event.target.value)} />
-        <button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密码' : '显示密码'} title={visible ? '隐藏密码' : '显示密码'}>
+        <button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密码' : '显示密码'} title={visible ? '隐藏密码' : '显示密码'}>
           {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
         </button>
       </div>
@@ -541,6 +531,7 @@ function SecurityPanel({ onPasswordChanged }: { onPasswordChanged: () => void })
 
 function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstrap; value: any | null; setValue: (value: any | null) => void; save: SaveFunction; remove: RemoveFunction }) {
   const current = value
+  const savedId = typeof current?._savedId === 'string' ? current._savedId : ''
   const [visible, setVisible] = useState(false)
   const [testing, setTesting] = useState(false)
   const update = (patch: any) => setValue(current ? { ...current, ...patch } : current)
@@ -562,9 +553,8 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
       toast.error('请至少填写一个模型 ID')
       return
     }
-    const payload = { ...current, models, model: models[0].model, config_json: { ...providerConfig, models } }
-    if (!payload.api_key && payload.api_key_configured) delete payload.api_key
-    void save('/admin/llm-providers', current.id ? 'PATCH' : 'POST', payload, current.id || undefined)
+    const request = buildProviderSaveRequest(current, models)
+    void save('/admin/llm-providers', request.method, request.payload, request.targetId)
   }
   const testProvider = async () => {
     if (!current || testing) return
@@ -578,38 +568,42 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
     try {
       const result = await api('/admin/llm-providers/test', {
         method: 'POST',
-        body: JSON.stringify({ ...current, models, model: models[0].model, config_json: { ...providerConfig, models } }),
+        body: JSON.stringify(buildProviderTestPayload(current, models)),
       })
       toast.success('连接成功', { id: notification, description: `${result.model} · ${result.latency_ms} ms` })
     } catch (error) {
       toast.error('连接失败', { id: notification, description: error instanceof Error ? error.message : '请检查接口地址、模型和 API Key' })
     } finally { setTesting(false) }
   }
+  const pendingRename = Boolean(savedId && String(current?.id || '').trim() && String(current?.id || '').trim() !== savedId)
   return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-[300px_1fr]">
     <Card className="h-fit">
       <CardHeader>
         <div className="flex items-center justify-between">
           <div><CardTitle>LLM 提供商</CardTitle><CardDescription className="mt-1">OpenAI 兼容接口与模型目录</CardDescription></div>
-          <Button size="icon" variant="outline" onClick={() => { setVisible(false); setValue({ id: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button>
+          <Button type="button" size="icon" variant="outline" aria-label="新增 LLM 提供商" onClick={() => { setVisible(false); setValue({ id: '', _savedId: '', name: '', kind: 'openai_compatible', base_url: 'http://host.docker.internal:14000/v1', chat_path: '/chat/completions', model: '', models: [{ model: '', name: '' }], api_key: '', config_json: {}, enabled: true }) }}><Plus className="size-4" /></Button>
         </div>
       </CardHeader>
       <CardContent className="space-y-2">
-        {data.llmProviders.map((item) => <button key={item.id} onClick={() => { setVisible(false); setValue(item) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left', current?.id === item.id && 'bg-muted')}>
+        {data.llmProviders.map((item) => <button key={item.id} type="button" onClick={() => { setVisible(false); setValue({ ...item, _savedId: item.id }) }} className={cn('hover:bg-muted flex w-full items-start rounded-lg p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', (savedId || current?.id) === item.id && 'bg-muted')}>
           <div className="min-w-0"><p className="break-words text-sm font-medium">{item.name}</p><p className="text-muted-foreground mt-1 break-all text-xs">{(item.models || [{ model: item.model }]).map((model: any) => model.model).join('、')}</p></div>
         </button>)}
       </CardContent>
     </Card>
     <Card>
-      <CardHeader><CardTitle>{current?.id ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型。输出额度和上下文长度按模型分别保存。API Key 仅保存于网关，不会返回给页面。</CardDescription></CardHeader>
+      <CardHeader><CardTitle>{savedId ? '编辑 LLM 提供商' : '新增 LLM 提供商'}</CardTitle><CardDescription>一个供应商可以维护多个 API 模型。输出额度和上下文长度按模型分别保存。API Key 仅保存于网关，不会返回给页面。</CardDescription></CardHeader>
       <CardContent>
         {!current ? <EmptyState title="选择一个提供商" text="左侧选择现有提供商，或点击加号创建配置。" /> : <div className="space-y-5">
           <div className="grid min-w-0 gap-4 md:grid-cols-2">
-            <TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} />
+            <div className="min-w-0 space-y-1.5">
+              <TextField label="提供商 ID" value={current.id || ''} onChange={(id) => update({ id })} />
+              {pendingRename && <p className="text-muted-foreground text-xs leading-relaxed">保存后将把 ID 从 {savedId} 重命名为 {String(current.id || '').trim()}，并保留原 API Key 与模型关联。</p>}
+            </div>
             <TextField label="名称" value={current.name || ''} onChange={(name) => update({ name })} />
             <TextField label="接口地址" value={current.base_url || ''} onChange={(base_url) => update({ base_url })} />
             <TextField label="Chat 路径" value={current.chat_path || ''} onChange={(chat_path) => update({ chat_path })} />
             <SecretField label="API Key（留空保留原值）" value={current.api_key || ''} onChange={(api_key) => update({ api_key })} visible={visible} setVisible={setVisible} placeholder={current.api_key_configured ? '已配置，输入新值可替换' : '请输入 API Key'} />
-            <div className="min-w-0 space-y-2"><Label>网关代理（可选）</Label><Input type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div>
+            <div className="min-w-0 space-y-2"><Label htmlFor="provider-proxy-url">网关代理（可选）</Label><Input id="provider-proxy-url" type="url" value={String(providerConfig.proxy_url || '')} placeholder="http://host.docker.internal:7890" onChange={(event) => updateProviderConfig({ proxy_url: event.target.value })} /><p className="text-muted-foreground text-xs leading-relaxed">Docker 无法直连远程局域网 LLM 时，填写网关容器可访问的 HTTP / HTTPS 代理地址。</p></div>
           </div>
           <div className="space-y-3 rounded-xl border p-4">
             <div className="flex items-center justify-between gap-3"><div><p className="font-medium">模型目录</p><p className="text-muted-foreground mt-1 text-xs">第一个模型为默认模型。未填写输出额度的模型使用 4096 tokens。</p></div><Button type="button" size="sm" variant="outline" onClick={() => updateModels([...providerModels, { model: '', name: '' }])}><Plus className="size-4" />添加模型</Button></div>
@@ -623,9 +617,9 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
             </div>)}
             <p className="text-muted-foreground text-xs leading-5">输出额度用于请求的 max_tokens。上下文长度会记录到调用统计，具体上下文窗口由上游模型服务决定。</p>
           </div>
-          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">验证 HTTPS 证书</p><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div>
-          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><p className="text-sm font-medium">启用</p><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div>
-          <div className="flex justify-end gap-2 border-t pt-5"><Button variant="destructive" disabled={testing} onClick={() => current.id && void remove('/admin/llm-providers', current.id)}><Trash2 className="size-4" />删除</Button><Button variant="outline" disabled={testing} onClick={() => void testProvider()}><Activity className={cn('size-4', testing && 'animate-pulse')} />{testing ? '测试中…' : '测试连接'}</Button><Button disabled={testing} onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div>
+          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><Label htmlFor="provider-tls-verify" className="text-sm font-medium">验证 HTTPS 证书</Label><p className="text-muted-foreground mt-1 text-xs">仅影响 HTTPS LLM 地址；HTTP 地址不受影响。</p></div><Switch id="provider-tls-verify" checked={providerConfig.tls_verify !== false} onCheckedChange={(tls_verify) => updateProviderConfig({ tls_verify })} /></div>
+          <div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div><Label htmlFor="provider-enabled" className="text-sm font-medium">启用</Label><p className="text-muted-foreground mt-1 text-xs">禁用后 Context IR 不会调用它。</p></div><Switch id="provider-enabled" checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} /></div>
+          <div className="flex justify-end gap-2 border-t pt-5"><Button type="button" variant="destructive" disabled={testing || !savedId} onClick={() => savedId && void remove('/admin/llm-providers', savedId)}><Trash2 className="size-4" />删除</Button><Button type="button" variant="outline" disabled={testing} onClick={() => void testProvider()}><Activity className={cn('size-4', testing && 'animate-pulse')} />{testing ? '测试中…' : '测试连接'}</Button><Button type="button" disabled={testing} onClick={saveProvider}><Save className="size-4" />保存提供商</Button></div>
         </div>}
       </CardContent>
     </Card>
@@ -639,4 +633,3 @@ function DeveloperPanel({ setNotice }: { setNotice: (notice: Notice | null) => v
 }
 
 export default App
-

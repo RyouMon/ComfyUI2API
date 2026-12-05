@@ -16,7 +16,7 @@ export function WorkspaceHeader({ title, isChat, onSwitchWorkspace, onLogout }: 
   const SwitchIcon = isChat ? Settings : MessageCircle
 
   return (
-    <header className="relative z-40 h-16 shrink-0 border-b bg-background">
+    <header className="relative z-40 h-16 shrink-0 border-b bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/75">
       <div className="workspace-frame flex h-full items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <AppMark className="size-8 sm:size-9" />
