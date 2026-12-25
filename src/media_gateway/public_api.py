@@ -222,7 +222,7 @@ def _fingerprint_matches(existing_request: dict[str, Any], canonical_fp: str, ra
     return False
 
 
-async def accept(request, response, body, kind, key):
+async def accept(request, response, body, kind, key, *, scope_path: str | None = None):
     authenticate(request)
     if not key or not key.strip() or len(key) > 200:
         fail(422, "IDEMPOTENCY_KEY_REQUIRED", "必须提供 1–200 字符的 Idempotency-Key")
@@ -232,7 +232,7 @@ async def accept(request, response, body, kind, key):
     raw_fingerprint = _json_sha256(raw)
     fingerprint = _request_fingerprint(raw, gateway_origins)
     # This deployment has one authenticated gateway identity. Client metadata is never an authorization scope.
-    scope = "gateway:POST:" + request.url.path + ":" + key
+    scope = "gateway:POST:" + (scope_path or request.url.path) + ":" + key
     task_id = "tsk_" + hashlib.sha256(scope.encode()).hexdigest()[:32]
     manager, admin = request.app.state.manager, request.app.state.admin
     async with manager.creation_lock:

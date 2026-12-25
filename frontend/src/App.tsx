@@ -12,7 +12,9 @@ import {
   Activity,
   Bot,
   Boxes,
+  Check,
   Code2,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -628,8 +630,37 @@ function ProviderPanel({ data, value, setValue, save, remove }: { data: Bootstra
 
 function DeveloperPanel({ setNotice }: { setNotice: (notice: Notice | null) => void }) {
   const [busy, setBusy] = useState(false)
+  const [copiedTarget, setCopiedTarget] = useState<'url' | 'json' | null>(null)
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:18888'
+  const mcpUrl = origin + '/mcp'
+  const mcpSseUrl = origin + '/mcp/sse'
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        comfyui2api: {
+          type: 'http',
+          url: mcpUrl,
+          headers: {
+            Authorization: 'Bearer <YOUR_API_KEY>',
+          },
+        },
+      },
+    },
+    null,
+    2,
+  )
+  const copyText = async (target: 'url' | 'json', value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedTarget(target)
+      setNotice({ kind: 'ok', text: label + ' 已复制到剪贴板' })
+      window.setTimeout(() => setCopiedTarget((current) => (current === target ? null : current)), 2000)
+    } catch {
+      setNotice({ kind: 'error', text: '复制失败，请手动选择文本复制' })
+    }
+  }
   const runDownload = async (path: string, filename: string) => { setBusy(true); try { await downloadFile(path, filename); setNotice({ kind: 'ok', text: filename + ' 已开始下载' }) } catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : '下载失败' }) } finally { setBusy(false) } }
-  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-2"><Card><CardHeader><CardTitle>API 文档</CardTitle><CardDescription>查看统一媒体生成接口的 Swagger UI，或下载当前服务生成的 OpenAPI 规范。</CardDescription></CardHeader><CardContent className="space-y-4"><div className="flex flex-wrap gap-2"><Button asChild><a href="/docs" target="_blank" rel="noreferrer"><ExternalLink className="size-4" />打开 Swagger UI</a></Button><Button variant="outline" onClick={() => void runDownload('/openapi.json', 'openapi.json')} disabled={busy}><Download className="size-4" />下载 openapi.json</Button></div><div className="bg-muted/40 rounded-lg p-4 font-mono text-xs"><p>Swagger UI：/docs</p><p className="mt-1">OpenAPI：/openapi.json</p><p className="mt-1">ReDoc：/redoc</p></div></CardContent></Card><Card><CardHeader><CardTitle>Toonflow 适配器</CardTitle><CardDescription>导出配套的 TypeScript 供应商文件，导入 Toonflow 后配置服务地址；只有网关开启鉴权时才需要填写 Gateway Token。</CardDescription></CardHeader><CardContent className="space-y-4"><Button onClick={() => void runDownload('/admin/export/toonflow.ts', 'mediaGateway.ts')} disabled={busy}><Download className="size-4" />导出 Toonflow TS</Button><div className="bg-muted/40 rounded-lg p-4 text-xs"><p className="font-medium">供应商 ID：mediaGateway</p><p className="text-muted-foreground mt-1">包含 4 个图片模型与 3 个 H3 视频配置，使用统一任务接口查询、取消和下载结果。</p></div></CardContent></Card></div>
+  return <div className="grid min-w-0 gap-4 sm:gap-6 xl:grid-cols-2"><Card><CardHeader><CardTitle>API 文档</CardTitle><CardDescription>查看统一媒体生成接口的 Swagger UI，或下载当前服务生成的 OpenAPI 规范。</CardDescription></CardHeader><CardContent className="space-y-4"><div className="flex flex-wrap gap-2"><Button asChild><a href="/docs" target="_blank" rel="noreferrer"><ExternalLink className="size-4" />打开 Swagger UI</a></Button><Button variant="outline" onClick={() => void runDownload('/openapi.json', 'openapi.json')} disabled={busy}><Download className="size-4" />下载 openapi.json</Button></div><div className="bg-muted/40 rounded-lg p-4 font-mono text-xs"><p>Swagger UI：/docs</p><p className="mt-1">OpenAPI：/openapi.json</p><p className="mt-1">ReDoc：/redoc</p></div></CardContent></Card><Card><CardHeader><CardTitle>Toonflow 适配器</CardTitle><CardDescription>导出配套的 TypeScript 供应商文件，导入 Toonflow 后配置服务地址；只有网关开启鉴权时才需要填写 Gateway Token。</CardDescription></CardHeader><CardContent className="space-y-4"><Button onClick={() => void runDownload('/admin/export/toonflow.ts', 'mediaGateway.ts')} disabled={busy}><Download className="size-4" />导出 Toonflow TS</Button><div className="bg-muted/40 rounded-lg p-4 text-xs"><p className="font-medium">供应商 ID：mediaGateway</p><p className="text-muted-foreground mt-1">包含 4 个图片模型与 3 个 H3 视频配置，使用统一任务接口查询、取消和下载结果。</p></div></CardContent></Card><Card className="xl:col-span-2"><CardHeader><CardTitle>MCP 服务（Model Context Protocol）</CardTitle><CardDescription>网关内置远程 Streamable HTTP MCP 服务端（同时兼容旧版 HTTP+SSE），复用「安全设置」中的长期 API Key 鉴权，供 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 直接调用图像与视频生成能力。</CardDescription></CardHeader><CardContent className="space-y-4"><div className="flex flex-wrap gap-2"><Button type="button" onClick={() => void copyText('json', mcpConfigJson, 'MCP 配置 JSON')}>{copiedTarget === 'json' ? <Check className="size-4" /> : <Copy className="size-4" />}复制 MCP 配置 JSON</Button><Button type="button" variant="outline" onClick={() => void copyText('url', mcpUrl, 'MCP 端点地址')}>{copiedTarget === 'url' ? <Check className="size-4" /> : <Copy className="size-4" />}复制 /mcp 地址</Button></div><div className="grid min-w-0 gap-4 lg:grid-cols-2"><div className="space-y-3"><div className="bg-muted/40 rounded-lg p-4 font-mono text-xs"><p className="break-all">Streamable HTTP：{mcpUrl}</p><p className="text-muted-foreground mt-1 break-all">Legacy SSE：{mcpSseUrl}</p><p className="text-muted-foreground mt-1 break-all">Header：Authorization: Bearer &lt;API Key&gt;（或 X-API-Key）</p></div><div className="bg-muted/40 rounded-lg p-4 text-xs"><p className="font-medium">内置工具（11 项）</p><p className="text-muted-foreground mt-1 leading-relaxed">check_health、list_models、get_model、generate_image、generate_video、get_task、wait_for_task、get_task_details、list_tasks、cancel_task、retry_task；支持同步等待、进度通知与产物缩略图内联预览。</p></div></div><pre className="bg-muted/40 overflow-x-auto rounded-lg p-4 font-mono text-xs leading-relaxed">{mcpConfigJson}</pre></div></CardContent></Card></div>
 }
 
 export default App

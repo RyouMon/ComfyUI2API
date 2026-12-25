@@ -74,6 +74,7 @@ ComfyUI 拥有强大的节点生态，但将其直接交付给创作者、业务
 - **生产级统一任务 API**：`/v1/images/generations` 与 `/v1/videos/generations` 清晰分离创建，`/v1/tasks` 统一查询、详情追踪、产物预览/下载（支持 HTTP Range）与精准取消；强制 `Idempotency-Key` 幂等保护，自带 Swagger UI（`/docs`）、ReDoc（`/redoc`）与 OpenAPI 规范导出（`/openapi.json`）。
 - **多 ComfyUI 实例集中调度**：统一维护多台本地、局域网或远程 ComfyUI 实例，支持 Bearer Token / HTTP Basic / 无认证、网关 HTTP(S) 代理、自签名 HTTPS 跳过校验，并提供实时健康检查（延迟、队列运行/排队数、ComfyUI 版本与 GPU 显存探测）。
 - **全链路请求审计与安全管控**：每条请求完整留痕（原始输入、视觉理解观察、最终提示词、实际写入的节点字段、ComfyUI Prompt ID、阶段时间线与产物文件），支持批量 ZIP 导出；内置 Argon2 单密码登录与可在网页轮换的长期 API Key。
+- **内置远程 MCP 服务端**：原生挂载 `/mcp`（Streamable HTTP）与 `/mcp/sse`（旧版 HTTP+SSE 兼容），复用长期 API Key 鉴权，向 Claude Code、Codex、Cursor、Antigravity 等 AI Agent 暴露模型能力查询、图片/视频生成、同步等待或异步追踪、Context IR 详情、断点重试、取消与产物缩略图内联预览。
 - **无限画布生态兼容**：一键导出 **Toonflow** 配套 TypeScript 适配器（`/admin/export/toonflow.ts`，内置 [toonflow/mediaGateway.ts](toonflow/mediaGateway.ts)，Provider ID `mediaGateway`），开箱兼容已有画布客户端配置。
 
 ---
@@ -376,6 +377,7 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 | **任务管理** | `GET` | `/v1/tasks/{task_id}/outputs/{output_id}` | 预览或下载生成产物（`?download=true` 触发附件下载） |
 | **任务管理** | `POST` | `/v1/tasks/{task_id}/cancel` | 显式取消指定排队中或运行中的图片/视频任务 |
 | **任务管理** | `DELETE` | `/v1/tasks/{task_id}` | 隐藏已结束任务历史（运行中需先取消，底层产物文件安全保留） |
+| **AI Agent / MCP** | `POST` · `DELETE` | `/mcp`（兼容 `GET /mcp/sse`） | 内置远程 Streamable HTTP MCP 服务端（11 项生成与任务工具 + 资源读取） |
 | **文档与集成** | `GET` | `/docs` · `/redoc` · `/openapi.json` | Swagger UI、ReDoc 与 OpenAPI 3.1 规范 |
 | **文档与集成** | `GET` | `/admin/export/toonflow.ts` | 一键导出 Toonflow 适配器（Provider ID：`mediaGateway`） |
 | **运维探针** | `GET` | `/healthz` · `/readyz` | 存活检查与就绪检查（未开启鉴权限制，便于容器编排探活） |
@@ -458,6 +460,29 @@ AUTH_COOKIE_SECURE=false
 ---
 
 ## 生态集成与定位
+
+### 内置 MCP 服务端（Model Context Protocol）
+
+网关原生内置远程 HTTP MCP 服务端，无需额外部署桥接进程，复用同一套长期 API Key（`Authorization: Bearer <API Key>` 或 `X-API-Key`）：
+
+- **Streamable HTTP（推荐）**：`POST /mcp`（支持 MCP `2025-11-25` / `2025-06-18` / `2025-03-26`）
+- **Legacy HTTP+SSE 兼容**：`GET /mcp/sse` + `POST /mcp/messages`（兼容 `2024-11-05` 客户端）
+
+```json
+{
+  "mcpServers": {
+    "comfyui2api": {
+      "type": "http",
+      "url": "http://127.0.0.1:18888/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY"
+      }
+    }
+  }
+}
+```
+
+内置 11 项 MCP 工具：`check_health`、`list_models`、`get_model`、`generate_image`、`generate_video`、`get_task`、`wait_for_task`、`get_task_details`、`list_tasks`、`cancel_task`、`retry_task`。`generate_image` 与 `generate_video` 默认支持同步等待完成、可选返回 MCP `ImageContent` 缩略图/原图内联预览，并可直接引用前序任务的产物路径（如 `/v1/tasks/tsk_xxx/outputs/output-1`）免二次上传串联图生视频或视频超分。
 
 ### Toonflow 无缝集成
 

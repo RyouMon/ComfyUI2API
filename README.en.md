@@ -74,6 +74,7 @@ ComfyUI has an unmatched open-source node ecosystem, but calling it directly fro
 - **Production-Grade Unified Task API**: Clean separation between `POST /v1/images/generations` and `POST /v1/videos/generations`, unified `/v1/tasks` polling, audit details, Range-capable output downloads, and targeted cancellation. Enforces `Idempotency-Key` protection and ships with Swagger UI (`/docs`), ReDoc (`/redoc`), and OpenAPI 3.1 (`/openapi.json`).
 - **Multi-Instance ComfyUI Management**: Centrally configure local, LAN, and remote ComfyUI instances with Bearer Token / HTTP Basic / No-Auth support, per-instance HTTP(S) proxy, self-signed TLS bypass, and live health checks (latency, running/pending queue counts, ComfyUI version, and GPU VRAM telemetry).
 - **Full-Chain Request Auditing & Security**: Every request records raw inputs, visual observations, final rewritten prompts, bound ComfyUI node fields, ComfyUI `prompt_id`, stage timelines, and output previews, with bulk ZIP archive export. Includes optional Argon2 single-password browser login and UI-rotatable long-lived API keys.
+- **Built-in Remote MCP Server**: Native `/mcp` (Streamable HTTP) and `/mcp/sse` (legacy HTTP+SSE) endpoints authenticated by the same long-lived API key, exposing model discovery, image/video generation, sync/async waiting, Context IR inspection, breakpoint retry, cancellation, and optional inline `ImageContent` previews to Claude Code, Codex, Cursor, Antigravity, and other MCP hosts.
 - **Infinite Canvas Ecosystem Integration**: One-click TypeScript adapter export for **Toonflow** (`/admin/export/toonflow.ts`, built-in [toonflow/mediaGateway.ts](toonflow/mediaGateway.ts), preserving the `mediaGateway` Provider ID).
 
 ---
@@ -376,6 +377,7 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 | **Task Lifecycle** | `GET` | `/v1/tasks/{task_id}/outputs/{output_id}` | Stream or download generated media (`?download=true` forces download) |
 | **Task Lifecycle** | `POST` | `/v1/tasks/{task_id}/cancel` | Explicitly cancel a queued or running image/video task |
 | **Task Lifecycle** | `DELETE` | `/v1/tasks/{task_id}` | Hide a terminal task from history while preserving underlying media files |
+| **AI Agent / MCP** | `POST` · `DELETE` | `/mcp` (plus `GET /mcp/sse`) | Built-in Streamable HTTP MCP server (11 generation & task tools + resources) |
 | **Docs & Export** | `GET` | `/docs` · `/redoc` · `/openapi.json` | Swagger UI, ReDoc, and OpenAPI 3.1 schema |
 | **Docs & Export** | `GET` | `/admin/export/toonflow.ts` | Export ready-to-import Toonflow adapter (`Provider ID: mediaGateway`) |
 | **Health Probes** | `GET` | `/healthz` · `/readyz` | Liveness and readiness probes (remain accessible when auth is enabled) |
@@ -458,6 +460,29 @@ Once logged in, open **Settings → Security** to update your password or rotate
 ---
 
 ## Ecosystem and Positioning
+
+### Built-in MCP Server (Model Context Protocol)
+
+ComfyUI2API includes a native remote MCP server sharing the gateway's long-lived API key (`Authorization: Bearer <API Key>` or `X-API-Key`):
+
+- **Streamable HTTP (Recommended)**: `POST /mcp` (supports MCP `2025-11-25`, `2025-06-18`, and `2025-03-26`)
+- **Legacy HTTP+SSE**: `GET /mcp/sse` + `POST /mcp/messages` (for `2024-11-05` clients)
+
+```json
+{
+  "mcpServers": {
+    "comfyui2api": {
+      "type": "http",
+      "url": "http://127.0.0.1:18888/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY"
+      }
+    }
+  }
+}
+```
+
+Exposes 11 tools (`check_health`, `list_models`, `get_model`, `generate_image`, `generate_video`, `get_task`, `wait_for_task`, `get_task_details`, `list_tasks`, `cancel_task`, `retry_task`) with optional `ImageContent` thumbnail/full previews and zero-loopback chaining of prior gateway task outputs (`/v1/tasks/tsk_xxx/outputs/output-1`).
 
 ### Toonflow Integration
 

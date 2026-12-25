@@ -243,24 +243,36 @@ def externalize_inline_media(request: dict[str, Any], settings: Settings, task_i
 
 
 def local_output(url: str, origin: str, settings: Settings, store):
-    """Resolve this gateway's own outputs without forwarding credentials or HTTP loopback."""
+    """Resolve this gateway's own outputs or persisted inputs without HTTP loopback."""
     parsed, gateway = urlparse(url), urlparse(origin)
     if not store or (parsed.scheme, parsed.netloc) != (gateway.scheme, gateway.netloc):
         return None
     match = re.fullmatch(r"/v1/tasks/([A-Za-z0-9_-]+)/outputs/([A-Za-z0-9_-]+)", parsed.path)
-    if not match:
-        return None
-    row = store.get(match[1])
-    if not row or row.get("deleted"):
-        raise MediaInputError("引用的任务不存在或已删除")
-    asset = next((a for a in (row.get("output") or {}).get("assets", []) if a.get("id") == match[2]), None)
-    if not asset:
-        raise MediaInputError("引用的任务产物尚未完成或不存在")
-    folder = settings.task_dir(row["id"])
-    path = (folder / asset["path"]).resolve()
-    if not _inside(path, folder) or not path.is_file():
-        raise MediaInputError("引用的任务产物文件不存在")
-    return path.read_bytes(), asset["mime_type"]
+    if match:
+        row = store.get(match[1])
+        if not row or row.get("deleted"):
+            raise MediaInputError("引用的任务不存在或已删除")
+        asset = next((a for a in (row.get("output") or {}).get("assets", []) if a.get("id") == match[2]), None)
+        if not asset:
+            raise MediaInputError("引用的任务产物尚未完成或不存在")
+        folder = settings.task_dir(row["id"])
+        path = (folder / asset["path"]).resolve()
+        if not _inside(path, folder) or not path.is_file():
+            raise MediaInputError("引用的任务产物文件不存在")
+        return path.read_bytes(), asset["mime_type"]
+    input_match = re.fullmatch(r"/v1/tasks/([A-Za-z0-9_-]+)/inputs/(image|video|audio)-([1-9][0-9]*)", parsed.path)
+    if input_match:
+        row = store.get(input_match[1])
+        if not row or row.get("deleted"):
+            raise MediaInputError("引用的任务不存在或已删除")
+        entries = (row.get("request") or {}).get(input_match[2] + "s") or []
+        idx = int(input_match[3]) - 1
+        if idx >= len(entries) or not isinstance(entries[idx], dict) or entries[idx].get("type") != "file":
+            raise MediaInputError("引用的任务输入素材不存在")
+        folder = settings.task_dir(row["id"])
+        path = task_input_path(folder, entries[idx])
+        return path.read_bytes(), str(entries[idx].get("mime_type") or _DEFAULT_MIME[input_match[2] + "s"])
+    return None
 
 
 def local_chat_media(url: str, origin: str, settings: Settings, admin):

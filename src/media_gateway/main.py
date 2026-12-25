@@ -1016,11 +1016,13 @@ def create_app(
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", delete_config, methods=["DELETE"], name=f"delete_{route_name}", operation_id=f"delete_{route_name}")
 
     from .public_api import router
+    from .mcp_server import mcp_router
     app.router.routes = [r for r in app.router.routes if getattr(r, "path", "") not in {"/v1/models", "/v1/tasks/{task_id}", "/v1/tasks/{task_id}/cancel", "/v1/videos", "/v1/tasks/{task_id}/events", "/v1/videos/{task_id}/events"}]
     for route in app.routes:
         if getattr(route, "path", "").startswith("/admin/") or getattr(route, "path", "").startswith("/v1/videos/"):
             route.include_in_schema = False
     app.include_router(router)
+    app.include_router(mcp_router)
     app.version = "1.0.0"
     app.description = "ComfyUI2API：图片与视频创建独立，任务队列、取消、详情和产物统一管理。Context IR 按模型指南执行。"
 
@@ -1038,9 +1040,9 @@ def create_app(
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         if not request.url.path.startswith("/v1/"):
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
         detail = exc.detail if isinstance(exc.detail, dict) else {"code": "HTTP_" + str(exc.status_code), "message": str(exc.detail)}
-        return JSONResponse(status_code=exc.status_code, content={"error": {**detail, "retryable": exc.status_code >= 500}, "request_id": getattr(request.state, "request_id", "")})
+        return JSONResponse(status_code=exc.status_code, content={"error": {**detail, "retryable": exc.status_code >= 500}, "request_id": getattr(request.state, "request_id", "")}, headers=exc.headers)
 
     @app.middleware("http")
     async def request_identity(request: Request, call_next):
