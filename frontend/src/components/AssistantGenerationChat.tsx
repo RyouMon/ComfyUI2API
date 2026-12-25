@@ -26,7 +26,7 @@ import { stateLabel, terminal, type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
 import { apiModelId, attachmentFile, generationBody, legacySubmission, promptText } from '@/lib/chat-generation'
-import { compatibleMediaMode, mediaLimit, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '@/lib/generation-input'
+import { compatibleMediaMode, configDefaults, mediaLimit, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '@/lib/generation-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -112,21 +112,6 @@ function readDataUrl(file: File, signal?: AbortSignal) {
   })
 }
 
-function configDefaults(model?: GenerationModel): ChatConfig {
-  const caps = model?.capabilities
-  return {
-    modelId: model?.id || '',
-    irProviderId: model?.ir_llms?.[0]?.id,
-    contextIR: true,
-    modeId: caps?.defaults.mode || caps?.modes[0]?.id || '',
-    ratio: caps?.defaults.ratio || caps?.ratios[0] || '',
-    resolution: caps?.defaults.resolution || caps?.resolutions[0] || '',
-    duration: caps?.defaults.duration || caps?.duration.min || 1,
-    width: 864,
-    height: 480,
-    audio: caps?.audio.default ?? true,
-  }
-}
 
 const MarkdownText = () => <MarkdownTextPrimitive />
 

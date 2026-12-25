@@ -1,4 +1,4 @@
-import type { GenerationModel, Mode } from './api'
+import type { Capabilities, GenerationModel, Mode } from './api'
 import type { ChatConfig } from './chat-store'
 
 export type MediaKind = 'image' | 'video' | 'audio'
@@ -9,6 +9,28 @@ export const mediaLimit = (mode: Mode, kind: MediaKind) => mode[`${kind}s` as 'i
 
 export function modelMediaAccept(model?: GenerationModel) {
   return kinds.filter(kind => model?.capabilities?.modes.some(mode => mediaLimit(mode, kind) > 0)).map(kind => `${kind}/*`).join(',')
+}
+
+export function defaultGenerationRatio(caps?: Pick<Capabilities, 'ratios' | 'defaults'>): string {
+  if (!caps) return 'auto'
+  if (caps.ratios.includes('auto')) return 'auto'
+  return caps.defaults.ratio || caps.ratios[0] || ''
+}
+
+export function configDefaults(model?: GenerationModel): ChatConfig {
+  const caps = model?.capabilities
+  return {
+    modelId: model?.id || '',
+    irProviderId: model?.ir_llms?.[0]?.id,
+    contextIR: true,
+    modeId: caps?.defaults.mode || caps?.modes[0]?.id || '',
+    ratio: defaultGenerationRatio(caps),
+    resolution: caps?.defaults.resolution || caps?.resolutions[0] || '',
+    duration: caps?.defaults.duration || caps?.duration.min || 1,
+    width: 864,
+    height: 480,
+    audio: caps?.audio.default ?? true,
+  }
 }
 
 // Keep compatible choices, but commit the model and its dependent fields together.
@@ -31,7 +53,7 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
     irProviderId: providerId,
     apiModelId: config.modelId !== model.id || (previousModel && previousModel.id !== model.id) || providerId !== config.irProviderId ? undefined : config.apiModelId,
     modeId: mode?.id || '',
-    ratio: caps.ratios.includes(config.ratio) ? config.ratio : caps.defaults.ratio || caps.ratios[0],
+    ratio: caps.ratios.includes(config.ratio) ? config.ratio : defaultGenerationRatio(caps),
     resolution: caps.resolutions.includes(config.resolution) ? config.resolution : caps.defaults.resolution || caps.resolutions[0],
     duration: config.duration >= caps.duration.min && config.duration <= caps.duration.max && (config.duration - caps.duration.min) % caps.duration.step === 0 ? config.duration : caps.defaults.duration || caps.duration.min,
     audio: caps.audio.toggle ? config.audio : caps.audio.default,

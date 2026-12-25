@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { GenerationModel, Mode } from '../src/lib/api.ts'
 import type { ChatConfig, ChatMessage } from '../src/lib/chat-store.ts'
 import { generationBody } from '../src/lib/chat-generation.ts'
-import { compatibleMediaMode, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
+import { compatibleMediaMode, configDefaults, defaultGenerationRatio, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
 
 const text: Mode = { id: 'text', label: '文本生成', request_mode: 'text', images: 0, videos: 0, audios: 0 }
 const reference: Mode = { id: 'reference', label: '全能参考', request_mode: 'reference', images: 9, videos: 3, audios: 3, requires_visual: true }
@@ -119,4 +119,31 @@ test('auto ratio and refresh media understanding toggle survive reconciliation a
   const directMode = generationBody(message, { ...reconciled, modeId: 'reference', contextIR: false, refreshMediaUnderstanding: true }, [autoImage], 10_000_000) as any
   assert.equal(directMode.context_ir, false)
   assert.equal('refresh_media_understanding' in directMode, false)
+})
+
+test('frontend defaults both image and video ratio to auto even when backend capability default is concrete', () => {
+  const autoVideo: GenerationModel = {
+    ...video,
+    capabilities: { ...video.capabilities!, ratios: ['auto', '16:9', '9:16', '3:4'], defaults: { ...video.capabilities!.defaults, ratio: '16:9' } },
+  }
+  const autoImage: GenerationModel = {
+    ...image,
+    capabilities: { ...image.capabilities!, ratios: ['auto', '1:1', '16:9', '3:4'], defaults: { ...image.capabilities!.defaults, ratio: '1:1' } },
+  }
+
+  assert.equal(defaultGenerationRatio(autoVideo.capabilities), 'auto')
+  assert.equal(defaultGenerationRatio(autoImage.capabilities), 'auto')
+  assert.equal(configDefaults(autoVideo).ratio, 'auto')
+  assert.equal(configDefaults(autoImage).ratio, 'auto')
+  assert.equal(configDefaults(undefined).ratio, 'auto')
+
+  // Initial mount before models arrive -> reconcile onto video or image keeps auto
+  const fromEmptyToVideo = reconcileGenerationConfig(configDefaults(undefined), autoVideo)
+  assert.equal(fromEmptyToVideo.ratio, 'auto')
+  const fromVideoToImage = reconcileGenerationConfig({ ...fromEmptyToVideo, modelId: autoImage.id }, autoImage, autoVideo)
+  assert.equal(fromVideoToImage.ratio, 'auto')
+
+  // Switching from an unsupported concrete ratio falls back to auto rather than 1:1
+  const fallbackToAuto = reconcileGenerationConfig({ ...fromEmptyToVideo, ratio: '21:9', modelId: autoImage.id }, autoImage, autoVideo)
+  assert.equal(fallbackToAuto.ratio, 'auto')
 })
