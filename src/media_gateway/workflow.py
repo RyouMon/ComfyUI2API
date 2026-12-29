@@ -36,6 +36,20 @@ EXPECTED_NODE_TYPES = {
     "66": "H3AdaLNLoRAFix",
 }
 
+DEFAULT_VIDEO_RESOLUTIONS = (
+    "360P",
+    "416P",
+    "480P",
+    "540P",
+    "640P",
+    "720P",
+    "768P",
+    "832P",
+    "928P",
+    "1024P",
+    "1080P",
+)
+
 RESOLUTION_MEGAPIXELS = {
     "360P": 0.2,
     "416P": 0.3,
@@ -48,6 +62,7 @@ RESOLUTION_MEGAPIXELS = {
     "928P": 1.5,
     "1024P": 1.8,
     "1080P": 2.0,
+    "2K": 3.5,
 }
 ASPECT_RATIOS = {
     "1:1": (1, 1),
@@ -285,7 +300,32 @@ def order_custom_combo_inputs(graph: dict[str, Any]) -> None:
                     inputs[key] = inputs.pop(key)
 
 
+def _uploaded_filename(item: dict[str, str]) -> str:
+    filename = str(item.get('filename') or '').strip()
+    if filename:
+        return filename
+    subfolder = str(item.get('subfolder') or '').strip().strip('/')
+    name = str(item.get('name') or '').strip()
+    return f'{subfolder}/{name}' if subfolder and name else name
+
+
 def _default_bindings_for_graph(graph: dict[str, Any]) -> list[dict[str, str]]:
+    annotated: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
+    for node_id, node in graph.items():
+        if not isinstance(node, dict) or not isinstance(node.get('inputs'), dict):
+            continue
+        meta = node.get('_meta')
+        annotations = meta.get('comfyui2api') if isinstance(meta, dict) else None
+        if not isinstance(annotations, dict):
+            continue
+        for field, key in annotations.items():
+            key_name = str(key or '').strip()
+            if key_name and field in node['inputs'] and key_name not in seen_keys:
+                seen_keys.add(key_name)
+                annotated.append({'key': key_name, 'node_id': str(node_id), 'field': str(field)})
+    if annotated:
+        return annotated
     candidates = [
         ('prompt', '8', 'value'),
         ('seed', '60', 'noise_seed'),
@@ -322,7 +362,41 @@ def _binding_value(
     media_state: str,
     keyframe_role: str,
     task_id: str,
+    uploaded_media: dict[str, list[dict[str, str]]] | None = None,
 ) -> Any:
+    media = uploaded_media or {}
+    videos = [_uploaded_filename(item) for item in media.get('videos', []) if isinstance(item, dict) and _uploaded_filename(item)]
+    images = [_uploaded_filename(item) for item in media.get('images', []) if isinstance(item, dict) and _uploaded_filename(item)]
+    audios = [_uploaded_filename(item) for item in media.get('audios', []) if isinstance(item, dict) and _uploaded_filename(item)]
+
+    if key in {'video_1', 'input_video'}:
+        if not videos:
+            raise WorkflowError('当前工作流需要输入视频（video_1）')
+        return videos[0]
+    if key.startswith('video_') and key[6:].isdigit():
+        idx = int(key[6:]) - 1
+        return videos[idx] if 0 <= idx < len(videos) else None
+    if key in {'image_1', 'input_image'}:
+        return images[0] if images else None
+    if key.startswith('image_') and key[6:].isdigit():
+        idx = int(key[6:]) - 1
+        return images[idx] if 0 <= idx < len(images) else None
+    if key in {'audio_1', 'input_audio'}:
+        return audios[0] if audios else None
+    if key.startswith('audio_') and key[6:].isdigit():
+        idx = int(key[6:]) - 1
+        return audios[idx] if 0 <= idx < len(audios) else None
+
+    if key.startswith('parameters.'):
+        param_key = key.removeprefix('parameters.')
+        params = request.get('parameters')
+        if isinstance(params, dict) and param_key in params:
+            return params[param_key]
+        other = request.get('other')
+        if isinstance(other, dict) and param_key in other:
+            return other[param_key]
+        return None
+
     values: dict[str, Any] = {
         'prompt': prompt,
         'seed': seed,
@@ -345,6 +419,9 @@ def _binding_value(
     }
     if key in values:
         return values[key]
+    params = request.get('parameters')
+    if isinstance(params, dict) and key in params:
+        return params[key]
     if key in request:
         return request[key]
     other = request.get('other')
@@ -369,6 +446,7 @@ def _apply_input_bindings(
     media_state: str,
     keyframe_role: str,
     task_id: str,
+    uploaded_media: dict[str, list[dict[str, str]]] | None = None,
 ) -> None:
     if isinstance(bindings, str):
         try:
@@ -406,9 +484,41 @@ def _apply_input_bindings(
             media_state=media_state,
             keyframe_role=keyframe_role,
             task_id=task_id,
+            uploaded_media=uploaded_media,
         )
         if value is not None:
             node['inputs'][field] = value
+
+
+def _normalize_h3_easy_nodes(
+    graph: dict[str, Any],
+    *,
+    resolution: str,
+    ratio: str,
+    width: int,
+    height: int,
+) -> None:
+    """Keep MiniMaxH3Easy combo inputs valid when auto-ratio resolves a non-preset aspect."""
+    h3_ratio = ratio if ratio in ASPECT_RATIOS else nearest_named_ratio(width, height, ASPECT_RATIOS)
+    h3_resolution = (
+        resolution
+        if (resolution == 'custom' or (ratio in ASPECT_RATIOS and resolution in DEFAULT_VIDEO_RESOLUTIONS))
+        else 'custom'
+    )
+    for node in graph.values():
+        if not isinstance(node, dict) or node.get('class_type') != 'MiniMaxH3Easy':
+            continue
+        inputs = node.get('inputs')
+        if not isinstance(inputs, dict):
+            continue
+        if 'aspect_ratio' in inputs:
+            inputs['aspect_ratio'] = h3_ratio
+        if 'resolution' in inputs:
+            inputs['resolution'] = h3_resolution
+        if 'width' in inputs:
+            inputs['width'] = width
+        if 'height' in inputs:
+            inputs['height'] = height
 
 
 def _is_h3_graph(graph: dict[str, Any]) -> bool:
@@ -442,17 +552,9 @@ def _apply_h3_compatibility(
     if isinstance(graph.get('2'), dict):
         graph['2']['inputs']['media_state'] = media_state
     if isinstance(graph.get('3'), dict):
-        # MiniMaxH3Easy validates aspect_ratio against its fixed combo list.
-        # Non-preset ratios (for example auto-matched from an arbitrary reference
-        # photo) execute via resolution='custom' with the exact aligned width/height
-        # while passing the nearest valid combo ratio label.
-        h3_ratio = ratio if ratio in ASPECT_RATIOS else nearest_named_ratio(width, height, ASPECT_RATIOS)
-        h3_resolution = resolution if (resolution == 'custom' or ratio in ASPECT_RATIOS) else 'custom'
         graph['3']['inputs'].update(
             {
                 'mode': generation_mode,
-                'resolution': h3_resolution,
-                'aspect_ratio': h3_ratio,
                 'width': width,
                 'height': height,
                 'seconds': seconds,
@@ -465,6 +567,7 @@ def _apply_h3_compatibility(
                 'prompt_optimizer_scene_guide': 'none',
             }
         )
+        _normalize_h3_easy_nodes(graph, resolution=resolution, ratio=ratio, width=width, height=height)
     if isinstance(graph.get('8'), dict):
         graph['8']['inputs']['value'] = prompt
     if isinstance(graph.get('60'), dict):
@@ -554,6 +657,14 @@ def build_graph(
             media_state=media_state,
             keyframe_role=keyframe_role,
             task_id=task_id,
+            uploaded_media=uploaded_media,
+        )
+        _normalize_h3_easy_nodes(
+            graph,
+            resolution=resolution,
+            ratio=ratio,
+            width=width,
+            height=height,
         )
     if _is_h3_graph(graph):
         _apply_h3_compatibility(

@@ -437,6 +437,121 @@ def test_auto_ratio_video_follows_input_image_and_uses_valid_h3_combo(env):
     assert abs((graph2["3"]["inputs"]["width"] / graph2["3"]["inputs"]["height"]) - 0.8) < 0.04
 
 
+def test_custom_api_json_h3_easy_without_node_8_normalizes_auto_ratio_and_reports_node_errors(env, tmp_path):
+    from media_gateway.comfy import ComfyUIClient, ComfyUIError
+    from media_gateway.workflow import ASPECT_RATIOS
+    import asyncio
+    import httpx
+
+    client, backend, _, app = env
+    # Subgraph-exported MiniMaxH3Easy workflow (like minimaxh3-dasiwa-context-ir) binds prompt directly on Node 3 without Node 8
+    dasiwa_graph = {
+        "2": {"class_type": "MiniMaxH3EasyMediaLoader", "inputs": {"media_state": "{}"}},
+        "3": {
+            "class_type": "MiniMaxH3Easy",
+            "inputs": {
+                "mode": "image",
+                "prompt": "",
+                "resolution": "720P",
+                "aspect_ratio": "16:9",
+                "width": 1280,
+                "height": 720,
+                "seconds": 5,
+                "keyframe_role": "first",
+                "ref_image_size": "match",
+            },
+        },
+        "7": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "media-gateway/test"}},
+    }
+    bindings = [
+        {"key": "media_state", "label": "media_state", "node_id": "2", "field": "media_state"},
+        {"key": "mode", "label": "mode", "node_id": "3", "field": "mode"},
+        {"key": "resolution", "label": "resolution", "node_id": "3", "field": "resolution"},
+        {"key": "ratio", "label": "ratio", "node_id": "3", "field": "aspect_ratio"},
+        {"key": "width", "label": "width", "node_id": "3", "field": "width"},
+        {"key": "height", "label": "height", "node_id": "3", "field": "height"},
+        {"key": "seconds", "label": "seconds", "node_id": "3", "field": "seconds"},
+        {"key": "keyframe_role", "label": "keyframe_role", "node_id": "3", "field": "keyframe_role"},
+        {"key": "ref_image_size", "label": "ref_image_size", "node_id": "3", "field": "ref_image_size"},
+        {"key": "filename_prefix", "label": "filename_prefix", "node_id": "7", "field": "filename_prefix"},
+        {"key": "prompt", "label": "prompt", "node_id": "3", "field": "prompt"},
+    ]
+    app.state.admin.upsert(
+        "video_models",
+        {
+            "id": "dasiwa-custom-h3",
+            "name": "Dasiwa Custom H3",
+            "enabled": True,
+            "context_ir_enabled": False,
+            "workflows": [
+                {
+                    "id": "default",
+                    "name": "default",
+                    "api_json": dasiwa_graph,
+                    "input_bindings": bindings,
+                    "comfyui_url": "http://mock-comfy",
+                    "output_node_id": "7",
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+
+    # 832x1152 (13:18) reference photo with ratio="auto", resolution="720P"
+    res = client.post(
+        "/v1/videos/generations",
+        json={
+            "model": "dasiwa-custom-h3",
+            "context_ir": False,
+            "ratio": "auto",
+            "resolution": "720P",
+            "duration": 5,
+            "content": [
+                {"type": "text", "text": "2D anime scene"},
+                {"type": "image_url", "image_url": {"url": png_data_url(832, 1152), "name": "13x18.png"}, "role": "first_frame"},
+            ],
+        },
+        headers={"Idempotency-Key": "dasiwa-auto-13-18"},
+    )
+    assert res.status_code == 202, res.text
+    task = wait_task(client, res.json()["id"])
+    assert task["status"] == "completed", task
+    submitted = list(backend.jobs.values())[-1]
+    assert submitted["3"]["inputs"]["resolution"] == "custom"
+    assert submitted["3"]["inputs"]["aspect_ratio"] in ASPECT_RATIOS
+    assert submitted["3"]["inputs"]["width"] == 832
+    assert submitted["3"]["inputs"]["height"] == 1152
+
+    # Verify ComfyUI HTTP 400 node_errors details are surfaced in error message
+    async def _reject_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
+                "node_errors": {
+                    "3": {
+                        "class_type": "MiniMaxH3Easy",
+                        "errors": [{"message": "Value not in list", "details": "aspect_ratio: '13:18' not in ['1:1', '16:9']"}],
+                    }
+                },
+            },
+            request=request,
+        )
+
+    async def _check_error() -> None:
+        c = ComfyUIClient(app.state.settings, transport=httpx.MockTransport(_reject_handler), base_url="http://mock-comfy")
+        await c.start()
+        try:
+            with pytest.raises(ComfyUIError) as exc_info:
+                await c.submit({"3": {"class_type": "MiniMaxH3Easy", "inputs": {}}}, "pid-test")
+            assert "节点 3 (MiniMaxH3Easy)" in str(exc_info.value)
+            assert "aspect_ratio: '13:18'" in str(exc_info.value)
+        finally:
+            await c.close()
+
+    client.portal.call(_check_error)
+
+
 def test_breakpoint_retry_skips_completed_understanding_and_ir_after_comfyui_reconnect(env):
     client, backend, llm, app = env
     backend.offline = True

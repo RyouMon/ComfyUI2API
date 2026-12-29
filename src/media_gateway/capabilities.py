@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import math
 from typing import Any
 
-from .workflow import ASPECT_RATIOS, RESOLUTION_MEGAPIXELS
+from .workflow import ASPECT_RATIOS, DEFAULT_VIDEO_RESOLUTIONS, RESOLUTION_MEGAPIXELS
 
 # These are capabilities of the existing H3 adapter, not browser assumptions.
 MODES = [
@@ -14,6 +15,8 @@ MODES = [
     {"id": "reference", "label": "全能参考", "request_mode": "reference", "images": 9, "videos": 3, "audios": 3, "first_frame": False, "last_frame": False, "requires_visual": True},
 ]
 
+VIDEO_MODEL_ROLES = {"video_generation", "video_upscale"}
+
 
 def _with_auto_ratio(ratios: Any) -> list[str]:
     if not isinstance(ratios, list) or not ratios:
@@ -21,30 +24,73 @@ def _with_auto_ratio(ratios: Any) -> list[str]:
     return ["auto", *[r for r in ratios if r != "auto"]]
 
 
+def _video_modes(mode_ids: list[str], *, role: str, configured: dict[str, Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for raw in MODES:
+        if raw["id"] not in mode_ids:
+            continue
+        item = deepcopy(raw)
+        if item["id"] == "reference":
+            if role == "video_upscale":
+                item["label"] = "视频超分"
+                item["images"] = int(configured.get("max_images", 0))
+                item["videos"] = int(configured.get("max_videos", 1))
+                item["audios"] = int(configured.get("max_audios", 0))
+            else:
+                if "max_images" in configured:
+                    item["images"] = int(configured["max_images"])
+                if "max_videos" in configured:
+                    item["videos"] = int(configured["max_videos"])
+                if "max_audios" in configured:
+                    item["audios"] = int(configured["max_audios"])
+        result.append(item)
+    return result
+
+
 def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
     config = profile.get("config_json") or {}
     if config.get("media_type") == "image":
         return image_capabilities(config)
+    role = str(config.get("role") or "").strip().lower()
+    is_upscale = role == "video_upscale"
     configured = config.get("generation") or {}
-    mode_ids = configured.get("modes", [m["id"] for m in MODES])
-    duration = configured.get("duration") or {"min": 1, "max": 15, "step": 1}
+    mode_ids = configured.get("modes", ["reference"] if is_upscale else [m["id"] for m in MODES])
+    max_input_duration = config.get("max_input_duration")
+    default_upscale_max = 6
+    if isinstance(max_input_duration, (int, float)) and not isinstance(max_input_duration, bool) and max_input_duration > 0:
+        default_upscale_max = max(1, min(15, int(math.ceil(float(max_input_duration)))))
+    duration = configured.get("duration") or (
+        {"min": 1, "max": default_upscale_max, "step": 1} if is_upscale else {"min": 1, "max": 15, "step": 1}
+    )
     ratios = _with_auto_ratio(configured.get("ratios", list(ASPECT_RATIOS)))
     concrete_ratios = [r for r in ratios if r != "auto"]
-    resolutions = configured.get("resolutions", [*RESOLUTION_MEGAPIXELS, "custom"])
+    resolutions = configured.get(
+        "resolutions",
+        ["2K", "custom"] if is_upscale else [*DEFAULT_VIDEO_RESOLUTIONS, "custom"],
+    )
     bindings = [b for w in (profile.get("workflows") or profile.get("workflows_json") or [])
                 if isinstance(w, dict) and w.get("enabled", True) for b in w.get("input_bindings", [])]
     audio_toggle = any(b.get("key") == "generate_audio" for b in bindings)
     defaults = configured.get("defaults") or {}
-    default_ratio = "16:9" if "16:9" in concrete_ratios else (concrete_ratios[0] if concrete_ratios else (ratios[0] if ratios else "16:9"))
+    if is_upscale and "auto" in ratios:
+        default_ratio = "auto"
+    else:
+        default_ratio = "16:9" if "16:9" in concrete_ratios else (concrete_ratios[0] if concrete_ratios else (ratios[0] if ratios else "16:9"))
+    default_duration = min(duration["max"], max(duration["min"], 5)) if is_upscale else duration["min"]
+    audio_description = (
+        "可切换音频输出"
+        if audio_toggle
+        else ("默认保留输入视频原始音轨" if is_upscale else "当前工作流固定生成音频")
+    )
     return {
-        "modes": [deepcopy(m) for m in MODES if m["id"] in mode_ids],
+        "modes": _video_modes(mode_ids, role=role, configured=configured),
         "ratios": ratios, "resolutions": resolutions, "duration": duration,
         "audio": {"supported": True, "toggle": audio_toggle, "default": True,
-                  "description": "可切换音频输出" if audio_toggle else "当前工作流固定生成音频"},
+                  "description": audio_description},
         "defaults": {"mode": defaults.get("mode", mode_ids[0]),
                      "ratio": defaults.get("ratio", default_ratio),
                      "resolution": defaults.get("resolution", resolutions[0]),
-                     "duration": defaults.get("duration", duration["min"])},
+                     "duration": defaults.get("duration", default_duration)},
         "custom_dimensions": {"min": 32, "max": 4096, "step": 32},
     }
 
@@ -53,6 +99,34 @@ def validate_generation_config(config: dict[str, Any]) -> None:
     if config.get("media_type") == "image":
         validate_image_config(config)
         return
+    role = config.get("role")
+    if role not in (None, "") and (not isinstance(role, str) or role.strip().lower() not in VIDEO_MODEL_ROLES):
+        raise ValueError("视频模型 role 仅支持 video_generation 或 video_upscale")
+    max_input_duration = config.get("max_input_duration")
+    if max_input_duration is not None:
+        if isinstance(max_input_duration, bool) or not isinstance(max_input_duration, (int, float)) or not 0 < float(max_input_duration) <= 600:
+            raise ValueError("max_input_duration 必须是 0 到 600 之间的正数秒")
+    auto_chunk = config.get("auto_chunk")
+    if auto_chunk is not None and not isinstance(auto_chunk, bool):
+        raise ValueError("auto_chunk 必须是布尔值")
+    chunk_duration = config.get("chunk_duration")
+    if chunk_duration is not None:
+        if isinstance(chunk_duration, bool) or not isinstance(chunk_duration, (int, float)) or not 2.0 <= float(chunk_duration) <= 15.0:
+            raise ValueError("chunk_duration 必须是 2 到 15 之间的数字（秒）")
+    chunk_overlap = config.get("chunk_overlap")
+    if chunk_overlap is not None:
+        effective_window = float(chunk_duration) if chunk_duration is not None else 5.0
+        if isinstance(chunk_overlap, bool) or not isinstance(chunk_overlap, (int, float)) or not 0.0 <= float(chunk_overlap) < effective_window / 2.0:
+            raise ValueError("chunk_overlap 必须大于等于 0 且小于单段时长的一半")
+    ensure_audio_track = config.get("ensure_audio_track")
+    if ensure_audio_track is not None and not isinstance(ensure_audio_track, bool):
+        raise ValueError("ensure_audio_track 必须是布尔值")
+    default_context_ir = config.get("default_context_ir")
+    if default_context_ir is not None and not isinstance(default_context_ir, bool):
+        raise ValueError("default_context_ir 必须是布尔值")
+    default_prompt = config.get("default_prompt")
+    if default_prompt is not None and not isinstance(default_prompt, str):
+        raise ValueError("default_prompt 必须是字符串")
     value = config.get("generation")
     if value is None:
         return
@@ -64,6 +138,10 @@ def validate_generation_config(config: dict[str, Any]) -> None:
         items = value.get(key)
         if items is not None and (not isinstance(items, list) or not items or any(not isinstance(x, str) or x not in choices for x in items)):
             raise ValueError(f"generation.{key} 必须是支持的非空选项列表")
+    for count_key, upper in (("max_images", 9), ("max_videos", 3), ("max_audios", 3)):
+        raw_count = value.get(count_key)
+        if raw_count is not None and (type(raw_count) is not int or not 0 <= raw_count <= upper):
+            raise ValueError(f"generation.{count_key} 必须是 0–{upper} 之间的整数")
     duration = value.get("duration", {"min": 1, "max": 15, "step": 1})
     if not isinstance(duration, dict) or any(type(duration.get(k)) is not int for k in ("min", "max", "step")):
         raise ValueError("时长范围必须包含整数 min、max、step")
@@ -78,9 +156,21 @@ def validate_generation_config(config: dict[str, Any]) -> None:
         raise ValueError("默认时长不在配置范围内")
 
 
-def validate_selection(value: Any, profile: dict[str, Any], *, mode: str, seconds: int, ratio: str, resolution: str) -> None:
+def validate_selection(
+    value: Any,
+    profile: dict[str, Any],
+    *,
+    mode: str,
+    seconds: int,
+    ratio: str,
+    resolution: str,
+    image_count: int | None = None,
+    video_count: int | None = None,
+    audio_count: int | None = None,
+) -> None:
     caps = model_capabilities(profile)
-    if mode not in [m["id"] for m in caps["modes"]]:
+    mode_cap = next((m for m in caps["modes"] if m["id"] == mode), None)
+    if mode_cap is None:
         raise ValueError("该视频模型未启用此生成模式")
     if ratio not in caps["ratios"] or resolution not in caps["resolutions"]:
         raise ValueError("比例或分辨率不在该视频模型的配置范围内")
@@ -89,6 +179,20 @@ def validate_selection(value: Any, profile: dict[str, Any], *, mode: str, second
         raise ValueError("时长不在该视频模型的配置范围内")
     if value.generate_audio is False and not caps["audio"]["toggle"]:
         raise ValueError("当前 MiniMax H3 执行图固定保留视频音频输出，暂不支持关闭音频")
+    if image_count is not None and image_count > mode_cap["images"]:
+        raise ValueError(
+            "该视频模型当前模式不支持参考图片" if mode_cap["images"] == 0 else f"该视频模型当前模式最多支持 {mode_cap['images']} 张参考图片"
+        )
+    if video_count is not None and video_count > mode_cap["videos"]:
+        raise ValueError(
+            "该视频模型当前模式不支持参考视频" if mode_cap["videos"] == 0 else f"该视频模型当前模式最多支持 {mode_cap['videos']} 个参考视频"
+        )
+    if audio_count is not None and audio_count > mode_cap["audios"]:
+        raise ValueError(
+            "该视频模型当前模式不支持参考音频" if mode_cap["audios"] == 0 else f"该视频模型当前模式最多支持 {mode_cap['audios']} 段参考音频"
+        )
+    if video_count is not None and mode_cap.get("requires_visual") and mode_cap["images"] == 0 and mode_cap["videos"] > 0 and video_count == 0:
+        raise ValueError("该视频超分模型需要提供一个输入视频")
 
 
 def image_capabilities(config: dict) -> dict:

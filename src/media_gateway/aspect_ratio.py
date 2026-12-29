@@ -242,7 +242,17 @@ async def resolve_auto_ratio_from_media(request: dict[str, Any], task_dir: Path)
         if kind == "image":
             dims = await asyncio.to_thread(image_display_dimensions, path)
         elif kind == "video":
-            dims = await video_display_dimensions(path)
+            cached_meta = request.get("input_video_meta") if index == 1 else None
+            if (
+                isinstance(cached_meta, dict)
+                and isinstance(cached_meta.get("width"), int)
+                and isinstance(cached_meta.get("height"), int)
+                and cached_meta["width"] > 0
+                and cached_meta["height"] > 0
+            ):
+                dims = (cached_meta["width"], cached_meta["height"])
+            else:
+                dims = await video_display_dimensions(path)
         if dims is not None and dims[0] > 0 and dims[1] > 0:
             src_w, src_h = dims
             area, min_dim, max_dim, step = _target_area_and_limits(request)

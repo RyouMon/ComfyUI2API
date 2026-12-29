@@ -114,6 +114,22 @@ def _canonical_api_json(value: Any) -> tuple[str, dict[str, Any] | None]:
 
 
 def _default_input_bindings(graph: dict[str, Any]) -> list[dict[str, str]]:
+    annotated: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
+    for node_id, node in graph.items():
+        if not isinstance(node, dict) or not isinstance(node.get('inputs'), dict):
+            continue
+        meta = node.get('_meta')
+        annotations = meta.get('comfyui2api') if isinstance(meta, dict) else None
+        if not isinstance(annotations, dict):
+            continue
+        for field, key in annotations.items():
+            key_name = str(key or '').strip()
+            if key_name and field in node['inputs'] and key_name not in seen_keys:
+                seen_keys.add(key_name)
+                annotated.append({'key': key_name, 'label': key_name, 'node_id': str(node_id), 'field': str(field)})
+    if annotated:
+        return annotated
     candidates = [
         ('prompt', '提示词', '8', 'value'),
         ('seed', '随机种子', '60', 'noise_seed'),

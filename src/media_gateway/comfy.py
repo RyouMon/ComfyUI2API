@@ -20,6 +20,33 @@ from .ui_workflow import api_graph_to_ui_workflow
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
 
 
+def _format_node_errors(node_errors: Any) -> str:
+    if not isinstance(node_errors, dict) or not node_errors:
+        return ""
+    parts: list[str] = []
+    for node_id, info in node_errors.items():
+        if not isinstance(info, dict):
+            parts.append(f"节点 {node_id}: {info}")
+            continue
+        class_type = str(info.get("class_type") or "").strip()
+        header = f"节点 {node_id} ({class_type})" if class_type else f"节点 {node_id}"
+        errors = info.get("errors")
+        if isinstance(errors, list) and errors:
+            items: list[str] = []
+            for err in errors[:3]:
+                if isinstance(err, dict):
+                    msg = str(err.get("message") or "").strip()
+                    det = str(err.get("details") or "").strip()
+                    items.append(f"{msg}: {det}" if msg and det and det != msg else (det or msg))
+                elif err:
+                    items.append(str(err))
+            if items:
+                parts.append(f"{header}: {'; '.join(items)}")
+                continue
+        parts.append(header)
+    return "；".join(parts)
+
+
 class ComfyUIError(RuntimeError):
     def __init__(self, message: str, code: str = "COMFYUI_ERROR"):
         super().__init__(message)
@@ -128,6 +155,9 @@ class ComfyUIClient:
                     detail = detail.get("message") or detail.get("details")
                 if isinstance(detail, str) and detail.strip():
                     message += f"：{detail.strip()[:1000]}"
+                node_summary = _format_node_errors(payload.get("node_errors") if isinstance(payload, dict) else None)
+                if node_summary:
+                    message += f"（{node_summary[:1000]}）"
             except (ValueError, TypeError):
                 body = response.text.strip()
                 if body:

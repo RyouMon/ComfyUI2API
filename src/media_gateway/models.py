@@ -152,6 +152,9 @@ def normalize_video_request(
         raise ValueError(f"模型配置不匹配：{model}")
     prompt = value.prompt.strip()
     if not prompt:
+        profile_cfg = profile.get("config_json") if isinstance(profile.get("config_json"), dict) else {}
+        prompt = str(profile_cfg.get("default_prompt") or "").strip()
+    if not prompt:
         raise ValueError("提示词不能为空")
     if value.watermark is True:
         raise ValueError("当前 ComfyUI H3 执行图不提供水印选项")
@@ -221,7 +224,17 @@ def normalize_video_request(
     selection_mode = "reference" if normalized_mode_name == "reference" else (
         "first_last" if len(images) == 2 else "last" if images and keyframe_role == "last" else "first" if images else "text"
     )
-    validate_selection(value, profile, mode=selection_mode, seconds=seconds, ratio=ratio, resolution=resolution)
+    validate_selection(
+        value,
+        profile,
+        mode=selection_mode,
+        seconds=seconds,
+        ratio=ratio,
+        resolution=resolution,
+        image_count=len(images),
+        video_count=len(videos),
+        audio_count=len(audios),
+    )
     seed_value = value.seed if value.seed is not None else value.other.get("seed")
     seed = normalize_seed(seed_value if seed_value is not None else secrets.randbelow(2**53))
     acceleration = value.acceleration or value.sampling_profile or value.other.get("acceleration") or settings.default_acceleration

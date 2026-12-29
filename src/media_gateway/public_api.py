@@ -64,9 +64,16 @@ def public_model(profile, settings, option=None):
         caps.pop("audio", None)
         caps["defaults"].pop("duration", None)
     else:
+        raw_caps = model_capabilities(profile)
+        ref_mode = next((m for m in raw_caps["modes"] if m["id"] == "reference"), None)
         caps["duration"]["default"] = caps["defaults"]["duration"]
-        caps.update(max_reference_images=9, max_reference_videos=3, max_reference_audios=3,
-                    sampling_profiles=["h3-larry6", "h3-native25"], ref_image_sizes=["match", "1k", "1.5k", "2k", "original"])
+        caps.update(
+            max_reference_images=ref_mode["images"] if ref_mode is not None else 9,
+            max_reference_videos=ref_mode["videos"] if ref_mode is not None else 3,
+            max_reference_audios=ref_mode["audios"] if ref_mode is not None else 3,
+            sampling_profiles=["h3-larry6", "h3-native25"],
+            ref_image_sizes=["match", "1k", "1.5k", "2k", "original"],
+        )
         caps["audio"].pop("description", None)
         caps["defaults"].update(generate_audio=caps["audio"]["default"], sampling_profile=settings.default_acceleration, ref_image_size="match")
     enabled = bool(option or profile.get("context_ir_enabled"))

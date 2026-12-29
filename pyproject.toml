@@ -25,7 +25,7 @@ where = ["src"]
 
 
 [tool.setuptools.package-data]
-media_gateway = ["assets/*.ts", "assets/guides/*.json", "assets/official/h3-prompt-writing/*", "assets/official/h3-prompt-writing/references/*"]
+media_gateway = ["assets/*.ts", "assets/guides/*.json", "assets/workflows/*.json", "assets/official/h3-prompt-writing/*", "assets/official/h3-prompt-writing/references/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

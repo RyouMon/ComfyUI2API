@@ -608,9 +608,10 @@ def create_app(
         admin: AdminStore = request.app.state.admin
         _check_auth(request, settings)
         from .model_variants import llm_options
+        from .model_presets import model_presets
         providers = {p["id"]: p for p in admin.list_llm_providers()}
         models = [{**p, "ir_llms": llm_options(p, providers)} for p in admin.list_video_models()]
-        return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "comfyuiInstances": admin.list_comfyui_instances(), "llmProviders": list(providers.values()), "videoModels": models, "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
+        return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "comfyuiInstances": admin.list_comfyui_instances(), "llmProviders": list(providers.values()), "videoModels": models, "modelPresets": model_presets(), "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
 
     @app.get("/admin/export/toonflow.ts", response_model=None)
     async def export_toonflow(request: Request):
@@ -1031,6 +1032,12 @@ def create_app(
         _check_auth(request, request.app.state.settings)
         from .guides import presets
         return {"data": presets()}
+
+    @app.get("/admin/model-presets", include_in_schema=False)
+    async def admin_model_presets(request: Request):
+        _check_auth(request, request.app.state.settings)
+        from .model_presets import model_presets
+        return {"data": model_presets()}
 
     from fastapi.exceptions import RequestValidationError
     @app.exception_handler(RequestValidationError)

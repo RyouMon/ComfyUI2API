@@ -12,6 +12,7 @@ from .config import Settings
 from .admin_store import AdminStore
 from .audit import safe_json
 from .media import MediaInputError, externalize_inline_media, materialize_request, task_input_path
+from .video_preprocess import merge_upscaled_chunks, prepare_video_inputs, probe_video_info
 from .storage import TaskStore, utc_now
 from .workflow import WorkflowError, build_graph, order_custom_combo_inputs
 from .images import build_image_graph
@@ -213,6 +214,10 @@ class TaskManager:
             if refresh_media_understanding:
                 request["context_ir_completed"] = False
                 request["prompt"] = _original_prompt_of(request)
+                if isinstance(request.get("video_chunks"), list):
+                    for chunk in request["video_chunks"]:
+                        if isinstance(chunk, dict):
+                            chunk["output_path"] = None
                 if (
                     request.get("requested_ratio") == "auto"
                     and (request.get("auto_ratio_source") or {}).get("kind") == "context_ir"
@@ -232,9 +237,14 @@ class TaskManager:
             request["retry_count"] = int(request.get("retry_count") or 0) + 1
             request["retried_at"] = utc_now()
             kind = request.get("media_type", row["object"])
-            count = request.get("n", 1) if kind == "image" else 1
-            assets = (row.get("output") or {}).get("assets", [])
-            progress = int(len(assets) / max(1, count) * 100) if assets else 0
+            video_chunks = request.get("video_chunks") if kind == "video" and isinstance(request.get("video_chunks"), list) else None
+            if video_chunks:
+                done_chunks = sum(1 for item in video_chunks if isinstance(item, dict) and item.get("output_path"))
+                progress = int(done_chunks / max(1, len(video_chunks)) * 95) if done_chunks else 0
+            else:
+                count = request.get("n", 1) if kind == "image" else 1
+                assets = (row.get("output") or {}).get("assets", [])
+                progress = int(len(assets) / max(1, count) * 100) if assets else 0
             updated = self.store.retry_failed(
                 task_id,
                 request=request,
@@ -350,6 +360,7 @@ class TaskManager:
                 store=self.store,
                 chat_admin=self.admin,
             )
+            request = await prepare_video_inputs(request, folder)
             request["inputs_prepared"] = True
             request = await resolve_auto_ratio_from_media(request, folder)
             if not self._set(task_id, request_json=json.dumps(request, ensure_ascii=False)):
@@ -396,6 +407,9 @@ class TaskManager:
             return
         client = await self._client_for_request(request)
         kind = request.get("media_type", row["object"])
+        if kind == "video" and isinstance(request.get("video_chunks"), list) and len(request["video_chunks"]) > 1:
+            await self._process_chunked_video(task_id, request, folder, client)
+            return
         count = request.get("n", 1) if kind == "image" else 1
         assets = (row.get("output") or {}).get("assets", [])
         uploaded = None
@@ -529,6 +543,17 @@ class TaskManager:
                     temp = path.with_suffix(path.suffix + ".tmp")
                     temp.write_bytes(data)
                     temp.replace(path)
+                    if kind == "video":
+                        probed_out = await probe_video_info(path)
+                        if isinstance(probed_out, dict):
+                            if isinstance(probed_out.get("width"), int) and probed_out["width"] > 0:
+                                info["width"] = probed_out["width"]
+                            if isinstance(probed_out.get("height"), int) and probed_out["height"] > 0:
+                                info["height"] = probed_out["height"]
+                            if isinstance(probed_out.get("duration"), (int, float)) and probed_out["duration"] > 0:
+                                info["duration"] = round(float(probed_out["duration"]), 3)
+                        elif request.get("input_video_duration"):
+                            info["duration"] = request["input_video_duration"]
                     info.update(path=path.relative_to(folder).as_posix(), url=f"/v1/tasks/{task_id}/outputs/{out_id}", mime_type=mime, filename=task_id + "-" + out_id + ext, size_bytes=len(data))
                     assets.append(info)
                 fields = {"output_json": json.dumps({"assets": assets}, ensure_ascii=False), "comfy_prompt_id": pid if len(assets) == count else None}
@@ -542,6 +567,211 @@ class TaskManager:
                 saved = self._set(task_id, **fields)
                 if saved:
                     self._log_status(saved)
+
+    async def _process_chunked_video(
+        self,
+        task_id: str,
+        request: dict[str, Any],
+        folder: Path,
+        client: ComfyUIClient,
+    ) -> None:
+        chunks = request["video_chunks"]
+        total_chunks = len(chunks)
+        for chunk_idx, chunk in enumerate(chunks):
+            existing_out = chunk.get("output_path")
+            if existing_out and (folder / existing_out).is_file():
+                continue
+            current = self.get(task_id)
+            if not current or current["status"] in TERMINAL_STATUSES:
+                return
+            pid = current.get("comfy_prompt_id")
+            if pid and request.get("verify_comfy_prompt_id"):
+                self._set(task_id, stage="waiting_for_backend")
+                history = await client.history(pid)
+                if history:
+                    history_status = history.get("status") if isinstance(history.get("status"), dict) else {}
+                    if str(history_status.get("status_str") or "").lower() in {"error", "failed", "failure"}:
+                        pid = None
+                else:
+                    queue = await client.queue_status()
+                    active_ids = {
+                        str(item[1])
+                        for name in ("queue_running", "queue_pending")
+                        for item in queue.get(name, [])
+                        if isinstance(item, list) and len(item) > 1
+                    }
+                    if pid not in active_ids:
+                        pid = None
+                request.pop("verify_comfy_prompt_id", None)
+                if not self._set(task_id, comfy_prompt_id=pid, request_json=json.dumps(request, ensure_ascii=False)):
+                    return
+
+            submission_unknown = False
+            if not pid:
+                if self.is_cancelled(task_id):
+                    return
+                self._set(task_id, stage="preparing_inputs")
+                chunk_input = folder / str(chunk["input_path"])
+                uploaded_video = await client.upload(chunk_input, f"comfyui2api/{task_id}/chunk-{chunk_idx + 1:02d}")
+                uploaded = {"images": [], "videos": [uploaded_video], "audios": []}
+                self._set(task_id, stage="preparing_workflow")
+                graph, meta = build_graph(
+                    Path(str(request.get("workflow_template_path") or self.settings.workflow_template_path)),
+                    request=request,
+                    uploaded_media=uploaded,
+                    task_id=f"{task_id}_chunk_{chunk_idx + 1:02d}",
+                    api_json=request.get("workflow_api_json"),
+                    input_bindings=request.get("workflow_input_bindings"),
+                )
+                order_custom_combo_inputs(graph)
+                meta["chunking"] = {
+                    "enabled": True,
+                    "total_chunks": total_chunks,
+                    "current_chunk": chunk_idx + 1,
+                }
+                (folder / "workflow.json").write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
+                (folder / "workflow_metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                async with self._locks[task_id]:
+                    if self.is_cancelled(task_id):
+                        return
+                    pid = str(uuid.uuid4())
+                    self._set(task_id, comfy_prompt_id=pid, status="running", stage="waiting_for_backend")
+                    submission = {
+                        "requested_prompt_id": pid,
+                        "submitted_at": utc_now(),
+                        "status": "submitting",
+                        "chunk_index": chunk_idx + 1,
+                        "total_chunks": total_chunks,
+                    }
+                    sub_path = folder / "submission.json"
+                    sub_path.write_text(json.dumps(submission, ensure_ascii=False), encoding="utf-8")
+                    try:
+                        actual = await client.submit(graph, pid)
+                    except ComfyUIError as exc:
+                        if exc.code not in {"COMFYUI_TIMEOUT", "COMFYUI_UNAVAILABLE"}:
+                            raise
+                        submission_unknown = True
+                        self._set(task_id, stage="submission_unknown")
+                        submission.update(status="submission_unknown", error=str(exc))
+                    else:
+                        pid = actual
+                        self._set(task_id, comfy_prompt_id=pid, stage="generating")
+                        submission.update(status="accepted", prompt_id=pid)
+                    sub_path.write_text(json.dumps(submission, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            if submission_unknown:
+                history = await client.history(pid)
+                if not history:
+                    queue = await client.queue_status()
+                    active_ids = {
+                        str(item[1])
+                        for name in ("queue_running", "queue_pending")
+                        for item in queue.get(name, [])
+                        if isinstance(item, list) and len(item) > 1
+                    }
+                    if pid not in active_ids:
+                        raise ComfyUIError("无法确认 ComfyUI 已接收分片任务，请恢复连接后重试生成", "COMFYUI_UNAVAILABLE")
+
+            done_before = sum(1 for item in chunks if item.get("output_path") and (folder / item["output_path"]).is_file())
+
+            async def comfy_progress(value: int, base: int = done_before):
+                current_row = self.get(task_id)
+                if not current_row or current_row["status"] in TERMINAL_STATUSES:
+                    return
+                upstream = max(0, min(99, int(value)))
+                overall = int(((base + upstream / 100.0) / max(1, total_chunks)) * 95)
+                previous = int(current_row.get("progress") or 0)
+                self._set(task_id, progress=min(95, max(previous, overall)), stage="generating")
+
+            outputs = await client.wait_for_video(
+                pid,
+                progress_callback=comfy_progress,
+                output_node_id=str(request["output_node_id"]),
+                media_type="video",
+                should_stop=lambda: (self.get(task_id) or {}).get("status") == "cancelled",
+            )
+            async with self._locks[task_id]:
+                row = self.get(task_id)
+                if not row or row["status"] == "cancelled":
+                    return
+                if not outputs:
+                    raise ComfyUIError(f"第 {chunk_idx + 1}/{total_chunks} 段超分未返回视频产物", "COMFYUI_NO_OUTPUT")
+                output = outputs[0]
+                ext = Path(output.filename).suffix or ".mp4"
+                chunk_out_path = folder / "chunks" / f"chunk-{chunk_idx + 1:02d}-2k{ext}"
+                chunk_out_path.parent.mkdir(parents=True, exist_ok=True)
+                temp = chunk_out_path.with_suffix(chunk_out_path.suffix + ".tmp")
+                temp.write_bytes(output.data)
+                temp.replace(chunk_out_path)
+                chunk["output_path"] = chunk_out_path.relative_to(folder).as_posix()
+                done_now = sum(1 for item in chunks if item.get("output_path") and (folder / item["output_path"]).is_file())
+                next_progress = min(95, int(done_now / max(1, total_chunks) * 95))
+                if not self._set(
+                    task_id,
+                    comfy_prompt_id=None,
+                    progress=next_progress,
+                    request_json=json.dumps(request, ensure_ascii=False),
+                ):
+                    return
+                if self.admin and request.get("request_log_id"):
+                    self.admin.update_request_log(request["request_log_id"], normalized_json=safe_json(request))
+
+        if self.is_cancelled(task_id):
+            return
+        self._set(task_id, stage="saving_outputs", progress=96)
+        chunk_paths = [folder / str(item["output_path"]) for item in chunks]
+        source_rel = request.get("video_chunk_source_path")
+        original_source = (folder / str(source_rel)) if source_rel else None
+        has_audio = bool((request.get("input_video_meta") or {}).get("has_audio"))
+        out_id = "output-1"
+        final_path = folder / "outputs" / f"{out_id}.mp4"
+        await merge_upscaled_chunks(
+            chunk_paths,
+            chunks,
+            original_source=original_source,
+            destination=final_path,
+            has_audio=has_audio,
+        )
+        probed_out = await probe_video_info(final_path)
+        info: dict[str, Any] = {
+            "id": out_id,
+            "type": "video",
+            "role": "primary",
+            "seed": request["seed"],
+            "width": request["width"],
+            "height": request["height"],
+            "duration": request.get("input_video_duration") or request["seconds"],
+        }
+        if isinstance(probed_out, dict):
+            if isinstance(probed_out.get("width"), int) and probed_out["width"] > 0:
+                info["width"] = probed_out["width"]
+            if isinstance(probed_out.get("height"), int) and probed_out["height"] > 0:
+                info["height"] = probed_out["height"]
+            if isinstance(probed_out.get("duration"), (int, float)) and probed_out["duration"] > 0:
+                info["duration"] = round(float(probed_out["duration"]), 3)
+        info.update(
+            path=final_path.relative_to(folder).as_posix(),
+            url=f"/v1/tasks/{task_id}/outputs/{out_id}",
+            mime_type="video/mp4",
+            filename=f"{task_id}-{out_id}.mp4",
+            size_bytes=final_path.stat().st_size,
+        )
+        async with self._locks[task_id]:
+            row = self.get(task_id)
+            if not row or row["status"] == "cancelled":
+                return
+            saved = self._set(
+                task_id,
+                output_json=json.dumps({"assets": [info]}, ensure_ascii=False),
+                video_path=(Path("tasks") / task_id / info["path"]).as_posix(),
+                comfy_prompt_id=None,
+                status="completed",
+                stage="finished",
+                progress=100,
+                completed_at=utc_now(),
+            )
+            if saved:
+                self._log_status(saved)
 
     async def fail_from_exception(self, task_id, exc):
         row = self.get(task_id)
