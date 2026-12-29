@@ -15,7 +15,23 @@ def presets() -> list[dict[str, Any]]:
     guides.insert(0, {"id": "minimax-h3", "name": "MiniMax H3", "description": "官方 H3 Prompt Writing 技能包及可编辑的本地网关适配规则", "enabled": True, "system_prompt": DEFAULT_SYSTEM, "skills_json": [{"id": SKILL_ID, "name": "MiniMax 官方 · H3 Prompt Writing", "enabled": True, "content": read_official("SKILL.md")}]})
     for guide in guides:
         guide["skills_json"] = [materialize(s) for s in guide.get("skills_json", [])]
+        if guide["id"] == "magi-2":
+            _add_magi_files(guide["skills_json"][0])
     return guides
+
+
+def _add_magi_files(skill: dict) -> None:
+    """Resolve only the bundled manifest. Saved guides use their editable copies."""
+    root = Path(__file__).parent / "magi2" / "upstream"
+    modes = {"prompts/t2v.md": "text", "prompts/i2v.md": "first"}
+    for item in skill["source"]["files"]:
+        path = item["path"]
+        content = (root / path).read_text(encoding="utf-8")
+        if hashlib.sha256(content.encode()).hexdigest() != item["sha256"]:
+            raise ValueError(f"MAGI-2 官方文件完整性校验失败：{path}")
+        skill["files"].append({"path": path, "content": content, "include_in_context": path in modes,
+                               "modes": [modes[path]] if path in modes else []})
+
 
 def bundle(admin, model: dict, request: dict) -> tuple[str, str, list[dict]]:
     guide_id = (model.get("config_json") or {}).get("guide_id")

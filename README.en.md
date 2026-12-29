@@ -386,7 +386,7 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 
 ## Built-in Model Guides
 
-ComfyUI2API ships with preset Model Guides for several popular open-source image and video models, loadable in one click from **Model Guides** (plus custom Agent Skills folder/ZIP imports):
+Select a preset under **Model Guides → Add Model Guide → Official Guide Template** and save it, or import a custom Agent Skills folder or ZIP file.
 
 | Guide / Model Reference | Media Type | Verified Workflow Modes | Minimum Verified Tier | Guide Provenance |
 | --- | --- | --- | --- | --- |
@@ -398,6 +398,17 @@ ComfyUI2API ships with preset Model Guides for several popular open-source image
 
 > [!IMPORTANT]
 > The table above reflects workflows exported and verified in local acceptance runs rather than the full capability matrix of each base model. Official prompt rules are executed by your configured LLM — the gateway does not host official Prompt Enhancer weights. See [image-video-acceptance-2026-11-11.md](docs/image-video-acceptance-2026-11-11.md) for verification notes.
+
+### MAGI-2 prompt enhancement
+
+Save the **MAGI-2** (`magi-2`) guide. In **Generation Models**, select the guide and an LLM for your own MAGI-2 video workflow and bind `prompt` to its prompt input. This preset supplies the guide only. The gateway requests a timeline matching the requested duration, uses [SandAI’s templates](https://github.com/SandAI-org/MAGI-2/tree/7d76568cc97cae2c9788b4173a9a31cbf7e2f91c/inference/prompt_enhancement/prompts) and JSON schemas, and renders the caption as Markdown with the upstream renderer.
+
+- **Text to video** uses `t2v.md`. With `ratio` set to `auto`, the gateway reads `global_layer.video_metadata.aspect_ratio`.
+- **First frame to video** uses `i2v.md`. Set the image role to `first_frame` and configure a vision-capable LLM. When one model handles both vision and prompt writing, it receives the first-frame preview and visual observations. A separate prompt writer receives only the textual observations.
+- **Reference, last-frame and paired-keyframe requests** keep the original prompt. Supported inputs depend on your workflow. Send `context_ir: false` to bypass enhancement for an existing prompt.
+
+> [!IMPORTANT]
+> The bundled **MAGI-2** templates, schemas and renderer are subject to the [MAGI Model Community License Agreement v1.0](src/media_gateway/magi2/upstream/LICENSE), including Annex 1. Commercial use requires separate written authorization. Using the materials or outputs to train other models requires prior written permission. Redistribution requires retaining the license and [NOTICE](src/media_gateway/magi2/upstream/NOTICE), identifying modifications and passing the same restrictions on to recipients.
 
 ---
 

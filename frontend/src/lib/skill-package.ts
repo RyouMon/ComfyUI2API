@@ -6,6 +6,7 @@ export type SkillFile = { path: string; content: string; encoding?: 'utf-8' | 'b
 export type Skill = { id: string; name: string; format: 'agent-skills/v1'; content?: string; files: SkillFile[]; enabled: boolean; modes: string[]; source?: any; provenance?: string }
 export const modeOptions = [
   { value: 'text', label: '文本生成' }, { value: 'image', label: '图片 / 关键帧' },
+  { value: 'first', label: '仅视频首帧' },
   { value: 'reference', label: '全能参考' }, { value: 'edit', label: '图像编辑' },
   ...['T2VA', 'I2VA', 'L2VA', 'FL2VA', 'Ref2VA'].map(value => ({ value, label: value })),
 ]

@@ -20,7 +20,7 @@ FORMAT = "agent-skills/v1"
 MAX_FILES = 100
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_PACKAGE_BYTES = 8 * 1024 * 1024
-MODES = {"text", "image", "reference", "edit", "T2VA", "I2VA", "L2VA", "FL2VA", "Ref2VA"}
+MODES = {"text", "image", "first", "reference", "edit", "T2VA", "I2VA", "L2VA", "FL2VA", "Ref2VA"}
 
 
 def safe_path(value: Any) -> str:
@@ -151,6 +151,8 @@ def bundle(skills: list[dict], request: dict) -> tuple[str, list[dict]]:
     from .official_skills import h3_mode
     input_mode = h3_mode(request)
     modes = {request.get("generation_mode"), request.get("mode"), input_mode}
+    if not request.get("generation_mode") and request.get("mode") == "image" and input_mode == "I2VA":
+        modes.add("first")
     texts, traces = [], []
     for raw in skills:
         if not raw.get("enabled", True) or (raw.get("modes") and not modes.intersection(raw["modes"])):
@@ -166,7 +168,8 @@ def bundle(skills: list[dict], request: dict) -> tuple[str, list[dict]]:
         official_files = [f for f in source.get("files", []) if isinstance(f, dict) and isinstance(f.get("path"), str)] if isinstance(source.get("files"), list) else []
         all_hashes = {f["path"]: hashlib.sha256(f["content"].encode()).hexdigest() for f in skill["files"] if f["encoding"] == "utf-8"}
         verified = bool(official_files) and all(all_hashes.get(f["path"]) == f.get("sha256") for f in official_files)
-        traces.append({"id": skill["id"], "name": skill["name"], "sha256": all_hashes["SKILL.md"], "files": hashes,
+        traces.append({"id": skill["id"], "name": skill["name"], "slug": skill["metadata"]["name"],
+                       "sha256": all_hashes["SKILL.md"], "files": hashes,
                        "mode": input_mode, "source": source, "source_url": source.get("url") or source.get("source_url"),
                        "repository": source.get("repository"), "commit": source.get("commit"),
                        "provenance": skill.get("provenance"), "official": verified})

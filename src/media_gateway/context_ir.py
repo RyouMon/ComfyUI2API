@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import magi2
 from .admin_store import AdminStore
 from .aspect_ratio import apply_resolved_ratio
+from .guides import bundle
 from .official_skills import (
     KEYFRAME_MODES,
     SKILL_ID,
@@ -24,58 +26,11 @@ from .models import workflow_summaries
 from .llm import LLMError, OpenAICompatibleClient, _strip_json
 from .media_understanding import MediaUnderstanding, Progress
 
-async def run_context_ir(
-    *,
-    settings: Settings,
-    admin: AdminStore,
-    model: dict[str, Any],
-    normalized: dict[str, Any],
-    task_dir: Path,
-    progress: Progress | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    provider_id = model.get("ir_provider_id")
-    if not provider_id:
-        raise LLMError("Context IR 模型没有配置 IR 使用的 LLM 供应商", "IR_PROVIDER_MISSING")
-    provider = admin.get_with_secrets("llm_providers", str(provider_id))
-    if not provider or not int(provider.get("enabled", 0)):
-        raise LLMError("Context IR 配置的 LLM 供应商不存在或已停用", "IR_PROVIDER_DISABLED")
-    if model.get("ir_model"):
-        provider["model"] = str(model["ir_model"])
-    understanding = await MediaUnderstanding(settings, admin, model).analyze(normalized, task_dir, progress)
-    from .guides import bundle
-    system_prompt, skill_text, skills_used = bundle(admin, model, normalized)
-    media = {
-        "images": [
-            {"index": index + 1, "name": str(item.get("name") or "image-" + str(index + 1)), "role": "reference"}
-            for index, item in enumerate(normalized.get("images") or [])
-        ],
-        "videos": [
-            {"index": index + 1, "name": str(item.get("name") or "video-" + str(index + 1)), "role": "reference"}
-            for index, item in enumerate(normalized.get("videos") or [])
-        ],
-        "audios": [
-            {"index": index + 1, "name": str(item.get("name") or "audio-" + str(index + 1)), "role": "reference"}
-            for index, item in enumerate(normalized.get("audios") or [])
-        ],
-        "firstFrame": bool(normalized.get("first_frame")),
-        "lastFrame": bool(normalized.get("last_frame")),
-        "referenceOrder": normalized.get("referenceOrder") or normalized.get("reference_order") or [],
-    }
-    auto_ratio_pending = normalized.get("requested_ratio") == "auto" and not normalized.get("ratio_resolved")
-    input_payload = {
-        "intent": normalized.get("prompt", ""),
-        "mode": normalized.get("mode"),
-        "duration": normalized.get("seconds"),
-        "ratio": "auto" if auto_ratio_pending else normalized.get("ratio"),
-        "resolution": normalized.get("resolution"),
-        "generateAudio": normalized.get("generate_audio", True),
-        "media": media,
-        "mediaUnderstanding": understanding,
-        "workflows": workflow_summaries(model, settings),
-        "requestedWorkflowId": normalized.get("workflow_id"),
-    }
-    mode_name = h3_mode(normalized)
-    use_official_h3 = any(item["id"] == SKILL_ID for item in skills_used)
+
+def _video_messages(
+    system_prompt: str, skill_text: str, input_payload: dict, mode_name: str,
+    use_official_h3: bool, auto_ratio_pending: bool,
+) -> list[dict]:
     ratio_hint = (
         '当 ratio 为 auto 时，请额外返回 "aspect_ratio" 字段（从 1:1、2:3、3:2、3:4、4:3、9:16、16:9、21:9 中选择最契合画面的比例）。'
         if auto_ratio_pending
@@ -113,9 +68,9 @@ async def run_context_ir(
     else:
         format_instructions = (
             "返回一个 JSON 对象，结构必须是："
-            '{"workflow_id":"default","prompt":"完整 H3 提示词","references":[{"type":"image|video|audio","index":1}],"notes":"简短说明"}。'
+            '{"workflow_id":"default","prompt":"完整视频提示词","references":[{"type":"image|video|audio","index":1}],"notes":"简短说明"}。'
             + ratio_hint
-            + "prompt 必须严格遵守所选模式官方技能的英文字段和英文叙述；对白、歌词和可见文字保留原语言；references 只能引用输入清单中的素材。"
+            + "prompt 必须遵循所选模型指南与技能的格式和语言要求；对白、歌词和可见文字保留原语言；references 只能引用输入清单中的素材。"
         )
     instructions = (
         format_instructions
@@ -126,31 +81,112 @@ async def run_context_ir(
         "如果没有素材，references 返回空数组。不要输出 Markdown。\n\n"
         + json.dumps(input_payload, ensure_ascii=False, indent=2)
     )
-    messages = [
+    return [
         {"role": "system", "content": system_prompt + ("\n\n" + skill_text if skill_text else "")},
         {"role": "user", "content": instructions},
     ]
-    trace = {"provider_id": provider_id, "provider_model": provider.get("model"), "started_at": utc_now(),
-             "guide_id": (model.get("config_json") or {}).get("guide_id"), "skills": skills_used, "h3_mode": mode_name, "messages": messages, "status": "running"}
+
+
+async def run_context_ir(
+    *,
+    settings: Settings,
+    admin: AdminStore,
+    model: dict[str, Any],
+    normalized: dict[str, Any],
+    task_dir: Path,
+    progress: Progress | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    system_prompt, skill_text, skills_used = bundle(admin, model, normalized)
+    magi_mode = magi2.selected_mode(skills_used)
+    guide_id = (model.get("config_json") or {}).get("guide_id")
     trace_path = task_dir / "ir_trace.json"
+    if magi_mode == "passthrough":
+        # SandAI has no enhancement template for reference or end-frame inputs.
+        if not normalized.get("ratio_resolved"):
+            apply_resolved_ratio(normalized, None, source_kind="default")
+        normalized["context_ir_completed"] = True
+        result = {"guide_id": guide_id, "skills": skills_used, "magi_mode": magi_mode,
+                  "prompt": normalized["prompt"], "workflow_id": normalized.get("workflow_id"),
+                  "notes": "当前模式没有启用的 MAGI-2 增强模板，保留原提示词。"}
+        trace = {**result, "status": "completed", "skipped": True, "messages": [], "completed_at": utc_now()}
+        trace_path.write_text(json.dumps(safe_json(trace), ensure_ascii=False, indent=2), encoding="utf-8")
+        return normalized, result
+
+    provider_id = model.get("ir_provider_id")
+    if not provider_id:
+        raise LLMError("Context IR 模型没有配置 IR 使用的 LLM 供应商", "IR_PROVIDER_MISSING")
+    provider = admin.get_with_secrets("llm_providers", str(provider_id))
+    if not provider or not int(provider.get("enabled", 0)):
+        raise LLMError("Context IR 配置的 LLM 供应商不存在或已停用", "IR_PROVIDER_DISABLED")
+    if model.get("ir_model"):
+        provider["model"] = str(model["ir_model"])
+    understanding = await MediaUnderstanding(settings, admin, model).analyze(normalized, task_dir, progress)
+    media = {
+        "images": [
+            {"index": index + 1, "name": str(item.get("name") or "image-" + str(index + 1)), "role": "reference"}
+            for index, item in enumerate(normalized.get("images") or [])
+        ],
+        "videos": [
+            {"index": index + 1, "name": str(item.get("name") or "video-" + str(index + 1)), "role": "reference"}
+            for index, item in enumerate(normalized.get("videos") or [])
+        ],
+        "audios": [
+            {"index": index + 1, "name": str(item.get("name") or "audio-" + str(index + 1)), "role": "reference"}
+            for index, item in enumerate(normalized.get("audios") or [])
+        ],
+        "firstFrame": bool(normalized.get("first_frame")),
+        "lastFrame": bool(normalized.get("last_frame")),
+        "referenceOrder": normalized.get("referenceOrder") or normalized.get("reference_order") or [],
+    }
+    auto_ratio_pending = normalized.get("requested_ratio") == "auto" and not normalized.get("ratio_resolved")
+    input_payload = {
+        "intent": normalized.get("prompt", ""),
+        "mode": normalized.get("mode"),
+        "duration": normalized.get("seconds"),
+        "ratio": "auto" if auto_ratio_pending else normalized.get("ratio"),
+        "resolution": normalized.get("resolution"),
+        "generateAudio": normalized.get("generate_audio", True),
+        "media": media,
+        "mediaUnderstanding": understanding,
+        "workflows": workflow_summaries(model, settings),
+        "requestedWorkflowId": normalized.get("workflow_id"),
+    }
+    mode_name = magi_mode or h3_mode(normalized)
+    use_official_h3 = not magi_mode and any(item["id"] == SKILL_ID for item in skills_used)
+    if magi_mode:
+        messages = magi2.messages(system_prompt, skill_text, input_payload, magi_mode, provider, task_dir)
+    else:
+        messages = _video_messages(system_prompt, skill_text, input_payload, mode_name, use_official_h3, auto_ratio_pending)
+    trace = {"provider_id": provider_id, "provider_model": provider.get("model"), "started_at": utc_now(),
+             "guide_id": guide_id, "skills": skills_used, "messages": messages, "status": "running"}
+    trace["magi_mode" if magi_mode else "h3_mode"] = mode_name
     trace_path.write_text(json.dumps(safe_json(trace), ensure_ascii=False, indent=2), encoding="utf-8")
     client = OpenAICompatibleClient(settings)
     try:
-        raw = await client.complete(provider, messages, response_format={"type": "json_object"})
+        if magi_mode:
+            raw = await magi2.complete(client, provider, messages, magi_mode)
+        else:
+            raw = await client.complete(provider, messages, response_format={"type": "json_object"})
+        trace["response"] = raw
+        try:
+            parsed = json.loads(_strip_json(raw), strict=False)
+        except json.JSONDecodeError as exc:
+            raise LLMError("Context IR 返回的不是有效 JSON", "IR_PROTOCOL") from exc
+        if not isinstance(parsed, dict):
+            raise LLMError("Context IR 没有返回有效的视频提示词", "IR_PROTOCOL")
+        if magi_mode:
+            parsed = magi2.render(parsed, magi_mode, normalized.get("workflow_id"))
+        elif not use_official_h3 and (not isinstance(parsed.get("prompt"), str) or not parsed["prompt"].strip()):
+            raise LLMError("Context IR 没有返回有效的视频提示词", "IR_PROTOCOL")
     except Exception as exc:
         trace.update(status="failed", completed_at=utc_now(), error=str(exc), error_code=getattr(exc, "code", "IR_PROTOCOL"), llm=client.last_response_metadata)
         trace_path.write_text(json.dumps(safe_json(trace), ensure_ascii=False, indent=2), encoding="utf-8")
         raise
-    trace.update(status="completed", completed_at=utc_now(), response=raw, llm=client.last_response_metadata)
+    trace.update(status="completed", completed_at=utc_now(), llm=client.last_response_metadata)
     trace_path.write_text(json.dumps(safe_json(trace), ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        parsed = json.loads(_strip_json(raw), strict=False)
-    except json.JSONDecodeError as exc:
-        raise LLMError("Context IR 返回的不是有效 JSON", "IR_PROTOCOL") from exc
-    if not isinstance(parsed, dict):
-        raise LLMError("Context IR 没有返回有效的 H3 提示词", "IR_PROTOCOL")
     parsed["skills"] = skills_used
-    parsed["h3_mode"] = mode_name
+    if not magi_mode:
+        parsed["h3_mode"] = mode_name
     if use_official_h3:
         sections, missing, empty = extract_official_sections(parsed, mode_name)
         if missing or empty:
@@ -229,8 +265,6 @@ async def run_context_ir(
             trace_path.write_text(json.dumps(safe_json(trace), ensure_ascii=False, indent=2), encoding="utf-8")
         parsed["prompt_sections"] = sections
         parsed["prompt"] = format_official_prompt(sections, mode_name)
-    elif not isinstance(parsed.get("prompt"), str) or not parsed["prompt"].strip():
-        raise LLMError("Context IR 没有返回有效的 H3 提示词", "IR_PROTOCOL")
     references = parsed.get("references")
     if not isinstance(references, list):
         references = []

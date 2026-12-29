@@ -386,7 +386,7 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 
 ## 内置模型指南
 
-仓库内置多份面向主流开源图像与视频模型的提示词指南模板，可在管理台「模型指南 → 从模型资料创建」一键装载，也支持导入自定义 Agent Skills 目录或 ZIP 包：
+在管理台「模型指南 → 新增模型指南 → 官方指南模板」中选择模板并保存，也可以导入自定义 Agent Skills 目录或 ZIP 包。
 
 | 指南 / 模型参考 | 媒体类型 | 已验收配置模式 | 最低已验证分辨率档位 | 指南来源说明 |
 | --- | --- | --- | --- | --- |
@@ -398,6 +398,17 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 
 > [!IMPORTANT]
 > 上表记录的是已导出并验收的工作流能力，不等同于基础模型的全部能力。官方提示词指令由你自行配置的在线/本地 LLM 执行，网关本身不会部署官方 Prompt Enhancer 模型权重。详细验收摘要见 [image-video-acceptance-2026-11-11.md](docs/image-video-acceptance-2026-11-11.md)。
+
+### MAGI-2 提示词增强
+
+保存 **MAGI-2**（`magi-2`）指南后，在「生成模型」中为自己的 MAGI-2 视频工作流选择该指南和执行 LLM，将 `prompt` 绑定到工作流的提示词输入。此预设仅提供模型指南。网关按请求时长编排镜头，使用 [SandAI 官方模板](https://github.com/SandAI-org/MAGI-2/tree/7d76568cc97cae2c9788b4173a9a31cbf7e2f91c/inference/prompt_enhancement/prompts)和对应的 JSON Schema，再用官方渲染器将结果转成 Markdown。
+
+- **文生视频**使用 `t2v.md`。当 `ratio` 为 `auto` 时，从 `global_layer.video_metadata.aspect_ratio` 读取画幅。
+- **单首帧图生视频**使用 `i2v.md`。将图片的 `role` 设为 `first_frame`，并配置支持视觉理解的 LLM。视觉理解和提示词编排共用同一模型时，编排请求包含首帧预览和观察结果。分开配置时，编排模型只接收文字观察结果。
+- **全能参考、尾帧和首尾帧**保留原提示词，具体支持的输入由工作流决定。已有完整提示词时，也可以传 `context_ir: false` 跳过增强。
+
+> [!IMPORTANT]
+> 随附的 **MAGI-2 模板、Schema 和渲染器**受 [MAGI Model Community License Agreement v1.0](src/media_gateway/magi2/upstream/LICENSE) 及其附录 1 约束。商用须另获书面授权，未经书面许可不得用相关材料或输出训练其他模型。再分发时须保留许可与 [NOTICE](src/media_gateway/magi2/upstream/NOTICE)、标明修改并向接收方传达相同限制。
 
 ---
 

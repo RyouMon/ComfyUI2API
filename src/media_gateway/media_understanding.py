@@ -72,6 +72,11 @@ async def probe(path: Path) -> dict[str, Any]:
     return result
 
 
+def preview_part(path: Path) -> dict[str, Any]:
+    url = "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
 def image_preview(source: Path, destination: Path) -> dict[str, Any]:
     try:
         with Image.open(source) as image:
@@ -259,12 +264,11 @@ class MediaUnderstanding:
             # A model variant selected for the current request must use the
             # matching per-model limits from the provider directory.
             provider["model"] = self.vision_model
-        url = "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
         messages = [
             {"role": "system", "content": VISUAL_SYSTEM_PROMPT},
             {"role": "user", "content": [
                 {"type": "text", "text": instruction},
-                {"type": "image_url", "image_url": {"url": url}},
+                preview_part(path),
             ]},
         ]
         raw = await self.client.complete(provider, messages, response_format={"type": "json_object"})
