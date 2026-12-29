@@ -30,3 +30,9 @@ media_gateway = ["assets/*.ts", "assets/guides/*.json", "assets/workflows/*.json
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+]

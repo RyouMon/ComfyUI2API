@@ -1,0 +1,189 @@
+{
+  "graph": {
+    "8": {"class_type": "Join", "inputs": {"right": ["4", 0], "left": ["3", 0], "second": ["3", 1]}},
+    "4": {"class_type": "Branch", "inputs": {"a": ["9", 0]}},
+    "3": {"class_type": "Branch", "inputs": {"a": ["2", 0], "b": ["9", 0]}},
+    "9": {
+      "class_type": "Leaf",
+      "inputs": {"label": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+    },
+    "2": {
+      "class_type": "Leaf",
+      "inputs": {
+        "p0": 0,
+        "p1": 1,
+        "p2": 2,
+        "p3": 3,
+        "p4": 4,
+        "p5": 5,
+        "p6": 6,
+        "p7": 7,
+        "p8": 8,
+        "p9": 9,
+        "p10": 10,
+        "p11": 11,
+        "p12": 12,
+        "p13": 13,
+        "p14": 14,
+        "p15": 15,
+        "p16": 16
+      }
+    },
+    "loop": {"class_type": "Loop", "inputs": {"other": ["inner", 0], "self": ["loop", 0]}},
+    "inner": {"class_type": "Loop", "inputs": {"other": ["loop", 0]}},
+    "unused": {"class_type": "Empty", "inputs": null}
+  },
+  "object_info": {"Leaf": {"output": ["IMAGE"]}, "Branch": {"output": ["MODEL", "INT"]}},
+  "workflow_id": "cadb9b31-e9c5-4cf8-8686-63715d795f51",
+  "expected": {
+    "id": "cadb9b31-e9c5-4cf8-8686-63715d795f51",
+    "revision": 0,
+    "last_node_id": 12,
+    "last_link_id": 9,
+    "nodes": [
+      {
+        "id": 2,
+        "type": "Leaf",
+        "pos": [0, 0],
+        "size": [340, 526],
+        "flags": {},
+        "order": 0,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [3], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Leaf"},
+        "widgets_values": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        "widgets_values_named": {
+          "p0": 0,
+          "p1": 1,
+          "p2": 2,
+          "p3": 3,
+          "p4": 4,
+          "p5": 5,
+          "p6": 6,
+          "p7": 7,
+          "p8": 8,
+          "p9": 9,
+          "p10": 10,
+          "p11": 11,
+          "p12": 12,
+          "p13": 13,
+          "p14": 14,
+          "p15": 15,
+          "p16": 16
+        }
+      },
+      {
+        "id": 9,
+        "type": "Leaf",
+        "pos": [0, 574],
+        "size": [340, 106],
+        "flags": {},
+        "order": 1,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [1, 4], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Leaf"},
+        "widgets_values": ["yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"],
+        "widgets_values_named": {"label": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}
+      },
+      {
+        "id": 12,
+        "type": "Empty",
+        "pos": [0, 728],
+        "size": [340, 90],
+        "flags": {},
+        "order": 2,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [],
+        "properties": {"Node name for S&R": "Empty"}
+      },
+      {
+        "id": 4,
+        "type": "Branch",
+        "pos": [440, 0],
+        "size": [340, 102],
+        "flags": {},
+        "order": 3,
+        "mode": 0,
+        "inputs": [{"name": "a", "type": "IMAGE", "link": 1}],
+        "outputs": [
+          {"name": "MODEL", "type": "MODEL", "links": [7], "slot_index": 0},
+          {"name": "INT", "type": "INT", "links": [], "slot_index": 1}
+        ],
+        "properties": {"Node name for S&R": "Branch"}
+      },
+      {
+        "id": 10,
+        "type": "Loop",
+        "pos": [440, 150],
+        "size": [340, 90],
+        "flags": {},
+        "order": 4,
+        "mode": 0,
+        "inputs": [{"name": "other", "type": "*", "link": 2}],
+        "outputs": [{"name": "output_0", "type": "*", "links": [5], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Loop"}
+      },
+      {
+        "id": 3,
+        "type": "Branch",
+        "pos": [440, 288],
+        "size": [340, 102],
+        "flags": {},
+        "order": 5,
+        "mode": 0,
+        "inputs": [{"name": "a", "type": "IMAGE", "link": 3}, {"name": "b", "type": "IMAGE", "link": 4}],
+        "outputs": [
+          {"name": "MODEL", "type": "MODEL", "links": [8], "slot_index": 0},
+          {"name": "INT", "type": "INT", "links": [9], "slot_index": 1}
+        ],
+        "properties": {"Node name for S&R": "Branch"}
+      },
+      {
+        "id": 11,
+        "type": "Loop",
+        "pos": [880, 0],
+        "size": [340, 102],
+        "flags": {},
+        "order": 6,
+        "mode": 0,
+        "inputs": [{"name": "other", "type": "*", "link": 5}, {"name": "self", "type": "*", "link": 6}],
+        "outputs": [{"name": "output_0", "type": "*", "links": [2, 6], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Loop"}
+      },
+      {
+        "id": 8,
+        "type": "Join",
+        "pos": [880, 150],
+        "size": [340, 126],
+        "flags": {},
+        "order": 7,
+        "mode": 0,
+        "inputs": [
+          {"name": "right", "type": "*", "link": 7},
+          {"name": "left", "type": "*", "link": 8},
+          {"name": "second", "type": "*", "link": 9}
+        ],
+        "outputs": [],
+        "properties": {"Node name for S&R": "Join"}
+      }
+    ],
+    "links": [
+      [1, 9, 0, 4, 0, "IMAGE"],
+      [2, 11, 0, 10, 0, "*"],
+      [3, 2, 0, 3, 0, "IMAGE"],
+      [4, 9, 0, 3, 1, "IMAGE"],
+      [5, 10, 0, 11, 0, "*"],
+      [6, 11, 0, 11, 1, "*"],
+      [7, 4, 0, 8, 0, "MODEL"],
+      [8, 3, 0, 8, 1, "MODEL"],
+      [9, 3, 1, 8, 2, "INT"]
+    ],
+    "groups": [],
+    "config": {},
+    "extra": {"ds": {"scale": 0.75, "offset": [80, 80]}},
+    "version": 0.4
+  }
+}

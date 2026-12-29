@@ -1,0 +1,2 @@
+# The frozen H3 template's published checksum covers its CRLF bytes on all hosts.
+workflow/API模板.json text eol=crlf

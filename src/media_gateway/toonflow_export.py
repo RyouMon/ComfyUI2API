@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 from .model_variants import variants
-from .public_api import public_model
+from .workflows.model_catalog import public_model
 
 
 def render_toonflow(admin, settings):

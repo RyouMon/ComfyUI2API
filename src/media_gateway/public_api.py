@@ -20,12 +20,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
 from comfyui2api_contract.models import (ImageGenerationRequest, VideoGenerationRequest, Task, TaskList,
     TaskDetails, ModelList, ModelDescriptor, CancelRequest, RetryRequest, ErrorResponse)
-from .models import VideoRequest, normalize_video_request, workflow_summaries
+from .models import VideoRequest, normalize_video_request
 from .images import normalize_image_request, source_value
-from .capabilities import model_capabilities
+from .workflows.model_catalog import public_model
 from .tasks import TERMINAL_STATUSES, TaskStateError, reported_progress
 from .audit import safe_json, read_json, task_outputs
-from .model_variants import variants, resolve_model, ir_snapshot
+from .model_variants import context_ir_enabled, variants, resolve_model, ir_snapshot
+from .api.task_access import get_row
 from .auth import require_auth
 from .media import externalize_inline_media
 from .thumbnails import output_thumbnail
@@ -40,48 +41,6 @@ def fail(status: int, code: str, message: str):
 
 def authenticate(request: Request):
     require_auth(request, request.app.state.settings)
-
-
-def get_row(request, task_id):
-    authenticate(request)
-    row = request.app.state.manager.get(task_id)
-    if not row or row.get("deleted"):
-        fail(404, "TASK_NOT_FOUND", "任务不存在或已删除")
-    return row
-
-
-def public_model(profile, settings, option=None):
-    config = profile.get("config_json") or {}
-    kind = config.get("media_type", "video")
-    caps = dict(model_capabilities(profile))
-    dim = caps.pop("custom_dimensions")
-    caps["dimensions"] = {"custom": "custom" in caps["resolutions"], "width": {**dim, "default": max(1024, dim["min"])}, "height": {**dim, "default": max(1024, dim["min"])}}
-    aliases = {"first": "first_frame", "last": "last_frame", "first_last": "first_last_frame"}
-    caps["modes"] = [aliases.get(m["id"], m["id"]) for m in caps["modes"]]
-    caps["defaults"]["mode"] = aliases.get(caps["defaults"]["mode"], caps["defaults"]["mode"])
-    if kind == "image":
-        caps.pop("duration", None)
-        caps.pop("audio", None)
-        caps["defaults"].pop("duration", None)
-    else:
-        raw_caps = model_capabilities(profile)
-        ref_mode = next((m for m in raw_caps["modes"] if m["id"] == "reference"), None)
-        caps["duration"]["default"] = caps["defaults"]["duration"]
-        caps.update(
-            max_reference_images=ref_mode["images"] if ref_mode is not None else 9,
-            max_reference_videos=ref_mode["videos"] if ref_mode is not None else 3,
-            max_reference_audios=ref_mode["audios"] if ref_mode is not None else 3,
-            sampling_profiles=["h3-larry6", "h3-native25"],
-            ref_image_sizes=["match", "1k", "1.5k", "2k", "original"],
-        )
-        caps["audio"].pop("description", None)
-        caps["defaults"].update(generate_audio=caps["audio"]["default"], sampling_profile=settings.default_acceleration, ref_image_size="match")
-    enabled = bool(option or profile.get("context_ir_enabled"))
-    provider_id = (option or {}).get("provider_id") or (option or {}).get("id") or profile.get("ir_provider_id")
-    return {"id": option["api_model_id"] if option else profile["id"], "base_model_id": profile["id"], "name": profile["name"] + (" · " + option["name"] if option else ""), "description": profile.get("description", ""), "type": kind,
-            "context_ir": {"enabled": enabled, "execution": "local" if str(provider_id or "").startswith("local") else "online" if enabled else None, "visual_understanding": enabled, "audio_understanding": False, "provider_id": provider_id if enabled else None, "provider_name": option["name"] if option else None, "llm_model": option["model"] if option else None},
-            "workflows": [{"id": w["id"], "name": w["name"], "description": w.get("description", "")} for w in workflow_summaries(profile, settings) if w.get("enabled", True)],
-            "parameters_schema": config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}, "capabilities": caps}
 
 
 def task_view(row):
@@ -229,6 +188,27 @@ def _fingerprint_matches(existing_request: dict[str, Any], canonical_fp: str, ra
     return False
 
 
+def _normalize_generation(body, kind, settings, profile):
+    config = profile.get("config_json") or {}
+    if not profile.get("enabled") or config.get("media_type", "video") != kind:
+        fail(422, "MODEL_CAPABILITY_MISMATCH", "模型不存在、停用或类型不匹配")
+    try:
+        schema = config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}
+        jsonschema.Draft202012Validator(schema).validate(body.parameters)
+        normalize = normalize_image_request if kind == "image" else normalize_video
+        normalized = normalize(body, settings, profile)
+    except (ValueError, jsonschema.ValidationError) as exc:
+        fail(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
+    enabled = context_ir_enabled(profile, body.context_ir)
+    normalized.update(
+        context_ir_enabled=enabled,
+        ir_provider_id=profile.get("ir_provider_id") if enabled else None,
+        ir_model=profile.get("ir_model") if enabled else None,
+        ir_model_snapshot=ir_snapshot(profile) if enabled else None,
+    )
+    return normalized
+
+
 async def accept(request, response, body, kind, key, *, scope_path: str | None = None):
     authenticate(request)
     if not key or not key.strip() or len(key) > 200:
@@ -253,22 +233,7 @@ async def accept(request, response, body, kind, key, *, scope_path: str | None =
             response.headers["Idempotency-Replayed"] = "true"
             return task_view(existing)
         profile, _ = resolve_model(admin, body.model)
-        if not profile or not profile.get("enabled") or (profile.get("config_json") or {}).get("media_type", "video") != kind:
-            fail(422, "MODEL_CAPABILITY_MISMATCH", "模型不存在、停用或类型不匹配")
-        try:
-            schema = (profile.get("config_json") or {}).get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}
-            jsonschema.Draft202012Validator(schema).validate(body.parameters)
-            normalized = normalize_image_request(body, request.app.state.settings, profile) if kind == "image" else normalize_video(body, request.app.state.settings, profile)
-        except (ValueError, jsonschema.ValidationError) as exc:
-            fail(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
-        # Legacy direct models without a configured provider remain direct;
-        # every model saved by the current control plane has a provider-capable
-        # Context IR path and therefore defaults to IR when the flag is omitted.
-        use_context_ir = body.context_ir is not False and bool(profile.get("context_ir_enabled") or profile.get("ir_provider_id"))
-        if not use_context_ir:
-            normalized.update(context_ir_enabled=False, ir_provider_id=None, ir_model=None, ir_model_snapshot=None)
-        else:
-            normalized.update(context_ir_enabled=True, ir_provider_id=profile.get("ir_provider_id"), ir_model=profile.get("ir_model"), ir_model_snapshot=ir_snapshot(profile))
+        normalized = _normalize_generation(body, kind, request.app.state.settings, profile or {})
         normalized.update(
             gateway_origin=gateway_origin,
             client_request_fingerprint=fingerprint,
@@ -282,7 +247,7 @@ async def accept(request, response, body, kind, key, *, scope_path: str | None =
         normalized = externalize_inline_media(normalized, request.app.state.settings, task_id)
         log_id = admin.create_request_log(
             model_id=body.model,
-            mode="context-ir" if use_context_ir else "direct",
+            mode="context-ir" if normalized["context_ir_enabled"] else "direct",
             input_data=safe_json(normalized.get("original_request") or {}),
             normalized=safe_json(normalized),
         )

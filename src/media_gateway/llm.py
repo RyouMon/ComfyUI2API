@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
+from .core.connection_urls import canonical_proxy_url
 
 
 class LLMError(RuntimeError):
@@ -85,8 +86,6 @@ class OpenAICompatibleClient:
         options: dict[str, Any] = {}
         raw_proxy = config.get("proxy_url") or config.get("proxy")
         if raw_proxy:
-            from .instances import canonical_proxy_url
-
             try:
                 proxy_url = canonical_proxy_url(str(raw_proxy))
             except ValueError as exc:

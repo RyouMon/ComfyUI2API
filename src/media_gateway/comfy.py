@@ -6,16 +6,16 @@ import json
 import mimetypes
 import ssl
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 from .config import Settings
 from .ui_workflow import api_graph_to_ui_workflow
-
 
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
 
@@ -45,6 +45,15 @@ def _format_node_errors(node_errors: Any) -> str:
                 continue
         parts.append(header)
     return "；".join(parts)
+
+
+def prompt_in_queue(queue: dict[str, Any], prompt_id: str) -> bool:
+    """ComfyUI queue records carry the prompt ID at position 1."""
+    for name in ("queue_running", "queue_pending"):
+        for item in queue.get(name, []):
+            if isinstance(item, list) and len(item) > 1 and str(item[1]) == prompt_id:
+                return True
+    return False
 
 
 class ComfyUIError(RuntimeError):
@@ -294,6 +303,14 @@ class ComfyUIClient:
         if not isinstance(payload, dict) or not isinstance(payload.get("cancelled"), bool):
             raise ComfyUIError("ComfyUI 取消响应缺少 cancelled 字段", "COMFYUI_PROTOCOL")
         return bool(payload["cancelled"])
+
+    async def queued_after_cancel(self, prompt_id: str) -> bool:
+        # The cancellation API distinguishes an unverifiable queue from a
+        # general ComfyUI protocol error. Preserve its existing error code.
+        queue = (await self._request("GET", "/queue")).json()
+        if not isinstance(queue, dict) or not all(key in queue for key in ("queue_running", "queue_pending")):
+            raise ComfyUIError("无法核实任务是否已停止", "CANCEL_UNCONFIRMED")
+        return prompt_in_queue(queue, prompt_id)
 
     async def history(self, prompt_id: str) -> dict[str, Any]:
         response = await self._request("GET", f"/history/{prompt_id}")

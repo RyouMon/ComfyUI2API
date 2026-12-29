@@ -1,0 +1,175 @@
+{
+  "graph": {
+    "1": {"class_type": "Controls", "inputs": {}},
+    "2": {
+      "class_type": "Encode",
+      "inputs": {
+        "format": ["1", 0],
+        "format.codec": "hevc",
+        "format.codec.qp": ["1", 1],
+        "format.codec.preset": null,
+        "format.codec.hidden": "skip",
+        "format.codec.manual": 7,
+        "format.codec.mask": ["1", 1],
+        "format.codec.limit": ["1", 1],
+        "format.codec.tune": null,
+        "format.codec.tune.grain": 0.0,
+        "format.audio": false,
+        "format.codec.profile": "legacy",
+        "format.loop": ["1", 1],
+        "manual": 7
+      }
+    }
+  },
+  "object_info": {
+    "Controls": {"output": ["COMFY_DYNAMICCOMBO_V3", "INT"], "output_name": ["format", "value"]},
+    "Encode": {
+      "input": {
+        "required": {
+          "format": [
+            "COMFY_DYNAMICCOMBO_V3",
+            {
+              "default": "gif",
+              "options": [
+                {
+                  "key": "mp4",
+                  "inputs": {
+                    "required": {
+                      "codec": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                          "options": [
+                            {"key": "h264", "inputs": {"optional": {"profile": ["STRING"]}}},
+                            {
+                              "key": "hevc",
+                              "inputs": {
+                                "required": {
+                                  "qp": ["INT", {"default": 22, "control_after_generate": true}],
+                                  "preset": [["fast", "quality"]]
+                                },
+                                "optional": {
+                                  "hidden": ["STRING", {"hidden": true}],
+                                  "manual": ["INT", {"forceInput": true}],
+                                  "mask": ["INT", {"hidden": true}],
+                                  "limit": ["INT", {"forceInput": true}],
+                                  "tune": [
+                                    "COMFY_DYNAMICCOMBO_V3",
+                                    {
+                                      "options": [
+                                        {
+                                          "key": "film",
+                                          "inputs": {"required": {"grain": ["FLOAT", {"default": 0.5}]}}
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "optional": {"audio": ["BOOLEAN", {"default": true}]}
+                  }
+                },
+                {"key": "gif", "inputs": {"required": {"loop": ["INT"]}}}
+              ]
+            }
+          ]
+        },
+        "optional": {"manual": ["INT", {"forceInput": true}]}
+      }
+    }
+  },
+  "workflow_id": "3d577aa5-e3ed-4cdc-a7f8-b6d7d6daabf9",
+  "expected": {
+    "id": "3d577aa5-e3ed-4cdc-a7f8-b6d7d6daabf9",
+    "revision": 0,
+    "last_node_id": 2,
+    "last_link_id": 5,
+    "nodes": [
+      {
+        "id": 1,
+        "type": "Controls",
+        "pos": [0, 0],
+        "size": [340, 102],
+        "flags": {},
+        "order": 0,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [
+          {"name": "format", "type": "COMFY_DYNAMICCOMBO_V3", "links": [1], "slot_index": 0},
+          {"name": "value", "type": "INT", "links": [2, 3, 4, 5], "slot_index": 1}
+        ],
+        "properties": {"Node name for S&R": "Controls"}
+      },
+      {
+        "id": 2,
+        "type": "Encode",
+        "pos": [440, 0],
+        "size": [340, 542],
+        "flags": {},
+        "order": 1,
+        "mode": 0,
+        "inputs": [
+          {"name": "format", "type": "COMFY_DYNAMICCOMBO_V3", "widget": {"name": "format"}, "link": 1},
+          {
+            "name": "format.codec",
+            "type": "COMFY_DYNAMICCOMBO_V3",
+            "widget": {"name": "format.codec"},
+            "link": null
+          },
+          {"name": "format.codec.qp", "type": "INT", "link": 2, "widget": {"name": "format.codec.qp"}},
+          {
+            "name": "format.codec.preset",
+            "type": "COMBO",
+            "widget": {"name": "format.codec.preset"},
+            "link": null
+          },
+          {"name": "format.codec.mask", "type": "INT", "link": 3},
+          {"name": "format.codec.limit", "type": "INT", "link": 4},
+          {
+            "name": "format.codec.tune",
+            "type": "COMFY_DYNAMICCOMBO_V3",
+            "widget": {"name": "format.codec.tune"},
+            "link": null
+          },
+          {
+            "name": "format.codec.tune.grain",
+            "type": "FLOAT",
+            "widget": {"name": "format.codec.tune.grain"},
+            "link": null
+          },
+          {"name": "format.audio", "type": "BOOLEAN", "widget": {"name": "format.audio"}, "link": null},
+          {"name": "manual", "type": "INT", "link": null},
+          {"name": "format.loop", "type": "INT", "link": 5}
+        ],
+        "outputs": [],
+        "properties": {"Node name for S&R": "Encode"},
+        "widgets_values": ["mp4", "hevc", 22, "fast", "film", 0.0, false, "legacy"],
+        "widgets_values_named": {
+          "format": "mp4",
+          "format.codec": "hevc",
+          "format.codec.qp": 22,
+          "format.codec.preset": "fast",
+          "format.codec.tune": "film",
+          "format.codec.tune.grain": 0.0,
+          "format.audio": false,
+          "format.codec.profile": "legacy"
+        }
+      }
+    ],
+    "links": [
+      [1, 1, 0, 2, 0, "COMFY_DYNAMICCOMBO_V3"],
+      [2, 1, 1, 2, 2, "INT"],
+      [3, 1, 1, 2, 4, "INT"],
+      [4, 1, 1, 2, 5, "INT"],
+      [5, 1, 1, 2, 10, "INT"]
+    ],
+    "groups": [],
+    "config": {},
+    "extra": {"ds": {"scale": 0.75, "offset": [80, 80]}},
+    "version": 0.4
+  }
+}

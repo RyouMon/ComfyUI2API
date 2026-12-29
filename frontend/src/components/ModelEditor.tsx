@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
 import { EditButton, EditorHeader, EmptyList, MissingItem, SettingsHeading, SettingsSearch } from './SettingsLayout'
 import type { EditorNavigation, Page, RemoveFunction, SaveFunction } from '@/lib/settings-route'
 import { createId } from '@/lib/ids'
+import { buildModelSavePayload } from '@/lib/model-editor-config'
 import { cn } from '@/lib/utils'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
@@ -445,24 +446,19 @@ function ModelForm({ data, navigation, save, remove, onNavigate, draftId, source
     if (saving) return
     const invalid = (message: string, section = 'basic') => { showSection(section); setError(message) }
     try { parseConfig(rawConfigText) } catch { return invalid('高级能力配置格式有误，请检查 JSON 和生成参数。', 'advanced') }
-    if (!current.id?.trim() || !current.name?.trim()) return invalid('请填写模型 ID 和显示名称')
-    if (editingExisting && current.id !== sourceModel.id) return invalid('已保存模型的 ID 不能直接修改，请复制模型创建新的 ID')
-    if (!editingExisting && data.videoModels.some(model => model.id === current.id.trim())) return invalid('模型 ID 已存在，请修改 ID 后再保存')
-    if (!current.comfyui_instance_id) return invalid('请选择 ComfyUI 实例')
-    if (!config.guide_id) return invalid('请选择模型指南')
+    let payload: ReturnType<typeof buildModelSavePayload>
+    try {
+      payload = buildModelSavePayload(current, sourceModel, data.videoModels)
+    } catch (cause) {
+      return invalid(cause instanceof Error ? cause.message : '模型配置无效')
+    }
     if (workflows.some((workflow: any) => !workflow.api_json?.trim() && !workflow.path && !workflow.api_json_configured)) {
       return invalid('请为每个工作流导入或粘贴 ComfyUI 导出的 API JSON。', 'workflows')
     }
     setError('')
     setSaving(true)
     try {
-      const payload = {
-        ...current,
-        context_ir_enabled: true,
-        ir_use_all: true,
-        workflows_json: workflows.map((workflow: any) => { const copy = { ...workflow }; if (!copy.comfyui_token) delete copy.comfyui_token; return copy }),
-      }
-      const ok = await save('/admin/video-models', editingExisting ? 'PATCH' : 'POST', payload, editingExisting ? sourceModel.id : undefined)
+      const ok = await save('/admin/video-models', editingExisting ? 'PATCH' : 'POST', payload, sourceModel?.id)
       if (ok) {
         removeDraft(draftId)
         onDone()

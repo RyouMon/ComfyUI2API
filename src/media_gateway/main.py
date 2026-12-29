@@ -14,8 +14,8 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import Response, FileResponse, StreamingResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import Response, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
@@ -26,10 +26,9 @@ from .audit import enrich_detail, safe_json
 from .comfy import ComfyUIClient, ComfyUIError
 from .config import Settings
 from .llm import LLMError, OpenAICompatibleClient
-from .models import VideoRequest, normalize_video_request, workflow_summaries
+from .persistence.llm_providers import provider_settings
 from .storage import TaskStore
-from .tasks import TaskManager, task_payload
-from .media import externalize_inline_media
+from .tasks import TaskManager
 
 
 _CONFIG_TABLES: dict[str, str] = {
@@ -44,19 +43,6 @@ def _check_auth(request: Request, settings: Settings) -> None:
     require_auth(request, settings)
 
 
-def _model_id(body: VideoRequest, settings: Settings) -> str:
-    raw = (body.model or settings.default_model).strip()
-    return {
-        "minimaxh3-local-context-lr": "minimaxh3-local-context-ir",
-        "minimmaxh3-local-context-lr": "minimaxh3-local-context-ir",
-        "minimax-h3-easy-unified-v1": "minimaxh3",
-    }.get(raw, raw)
-
-
-def _raw_body(body: VideoRequest) -> dict[str, Any]:
-    return body.model_dump(by_alias=True, exclude_none=True)
-
-
 def _admin_secret_payload(admin: AdminStore, table: str, item_id: str | None, payload: dict[str, Any]) -> dict[str, Any]:
     merged = dict(payload)
     if item_id and table in {"llm_providers", "video_models"}:
@@ -68,16 +54,23 @@ def _admin_secret_payload(admin: AdminStore, table: str, item_id: str | None, pa
     return merged
 
 
-def _safe_normalized_for_log(normalized: dict[str, Any]) -> dict[str, Any]:
-    result = {key: value for key, value in normalized.items() if key not in {"comfyui_token"}}
-    workflows = result.get("workflows")
-    if isinstance(workflows, list):
-        result["workflows"] = [
-            {key: value for key, value in item.items() if key != "comfyui_token"}
-            for item in workflows
-            if isinstance(item, dict)
-        ]
-    return result
+async def _configuration_payload(request: Request) -> dict[str, Any]:
+    try:
+        payload = await request.json()
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, {"code": "CONFIG_INVALID", "message": "配置请求必须是有效的 JSON"}) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(422, {"code": "CONFIG_INVALID", "message": "配置请求必须是 JSON 对象"})
+    return payload
+
+
+def _connection_test_provider(payload: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    config = provider_settings(payload, saved)
+    provider = {**saved, **payload, "config_json": config, "models": config["models"]}
+    provider["model"] = str(payload.get("model") or "").strip() or config["models"][0]["model"]
+    if saved and not str(payload.get("api_key") or "").strip():
+        provider["api_key"] = saved.get("api_key", "")
+    return provider
 
 
 def _request_log_ids(payload: Any) -> list[str]:
@@ -443,165 +436,6 @@ def create_app(
             raise HTTPException(status_code=503, detail={"code": exc.code, "message": str(exc)}) from exc
         return {"status": "ready", "service": "comfyui2api", "comfyui": system.get("system", {})}
 
-    @app.get("/v1/models")
-    async def models(request: Request) -> dict[str, Any]:
-        settings = request.app.state.settings
-        admin: AdminStore = request.app.state.admin
-        _check_auth(request, settings)
-        data = []
-        for profile in admin.list_video_models():
-            if not profile.get("enabled"):
-                continue
-            data.append(
-                {
-                    "id": profile["id"],
-                    "object": "model",
-                    "type": "video",
-                    "label": profile["name"],
-                    "description": profile.get("description", ""),
-                    "context_ir": profile.get("context_ir_enabled", False),
-                    "mode": [m["request_mode"] for m in profile["capabilities"]["modes"]],
-                    "capabilities": profile["capabilities"],
-                    "audio": True,
-                    "ratios": profile["capabilities"]["ratios"],
-                    "resolutions": profile["capabilities"]["resolutions"],
-                    "duration": profile["capabilities"]["duration"],
-                    "sampling_profiles": ["h3-larry6", "h3-native25"],
-                    "workflows": workflow_summaries(profile, settings),
-                }
-            )
-        return {"object": "list", "data": data}
-
-    @app.post("/v1/videos", status_code=status.HTTP_202_ACCEPTED)
-    async def create_video(request: Request, body: VideoRequest, idempotency_key: str | None = Header(default=None, description="重试同一次创建时复用此标识，避免重复创建；修改参数或重新生成时使用新标识。")) -> dict[str, Any]:
-        _check_auth(request, request.app.state.settings)
-        key = (idempotency_key or "").strip()
-        if not key:
-            return await _create_video(request, body)
-        if len(key) > 200:
-            raise HTTPException(status_code=400, detail="Idempotency-Key 最多 200 个字符")
-        task_id = "vid_" + hashlib.sha256(key.encode()).hexdigest()[:32]
-        fingerprint = hashlib.sha256(json.dumps(_raw_body(body), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        manager: TaskManager = request.app.state.manager
-        # Serialize acceptance (not generation) so two retries cannot enqueue twice.
-        # The identity and fingerprint live in the task row and survive restarts.
-        async with manager.creation_lock:
-            existing = manager.get(task_id)
-            if existing:
-                if existing["request"].get("client_request_fingerprint") != fingerprint:
-                    raise HTTPException(status_code=409, detail="此请求标识已用于不同的生成参数，请使用新的 Idempotency-Key")
-                return task_payload(existing)
-            return await _create_video(request, body, task_id=task_id, fingerprint=fingerprint)
-
-    async def _create_video(request: Request, body: VideoRequest, *, task_id: str | None = None, fingerprint: str | None = None) -> dict[str, Any]:
-        settings = request.app.state.settings
-        admin: AdminStore = request.app.state.admin
-        manager: TaskManager = request.app.state.manager
-        _check_auth(request, settings)
-        model_id = _model_id(body, settings)
-        raw = _raw_body(body)
-        task_id = task_id or "vid_" + hashlib.sha256((fingerprint or uuid.uuid4().hex).encode()).hexdigest()[:32]
-        try:
-            profile = admin.get_with_secrets("video_models", model_id)
-            if not profile or not profile.get("enabled"):
-                raise ValueError(f"视频模型不存在或已停用：{model_id}")
-            normalized = normalize_video_request(body, settings, profile)
-            normalized["original_request"] = raw
-            if fingerprint:
-                normalized["client_request_fingerprint"] = fingerprint
-            # Move inline media to the task directory before writing the audit
-            # row. The legacy endpoint otherwise duplicated the full Base64
-            # request in SQLite before TaskManager could externalize it.
-            normalized = externalize_inline_media(normalized, settings, task_id)
-            log_id = admin.create_request_log(
-                model_id=model_id,
-                mode="context-ir" if profile.get("context_ir_enabled") else "direct",
-                input_data=safe_json(normalized.get("original_request") or {}),
-                normalized=safe_json(_safe_normalized_for_log(normalized)),
-            )
-            normalized["request_log_id"] = log_id
-            admin.update_request_log(log_id, status="submitting")
-            row = await manager.create(normalized, task_id=task_id)
-            # The worker owns status after the queue handoff.
-        except (ValueError, LLMError) as exc:
-            if "log_id" in locals():
-                admin.update_request_log(log_id, status="failed", error_message=str(exc))
-            code = getattr(exc, "code", "VIDEO_REQUEST_INVALID")
-            raise HTTPException(status_code=422, detail={"code": code, "message": str(exc)}) from exc
-        except Exception as exc:
-            if "log_id" in locals():
-                admin.update_request_log(log_id, status="failed", error_message=str(exc))
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # Once the task has been accepted, the worker owns it. A browser route change
-        # or client disconnect must not cancel the task; cancellation is explicit via
-        # POST /v1/videos/{task_id}/cancel (or cancel_on_disconnect=true on the event API).
-        return task_payload(row)
-
-    @app.get("/v1/videos/{task_id}")
-    async def get_video(request: Request, task_id: str) -> dict[str, Any]:
-        settings = request.app.state.settings
-        _check_auth(request, settings)
-        row = request.app.state.manager.get(task_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="视频任务不存在")
-        return task_payload(row)
-
-    @app.get("/v1/tasks/{task_id}")
-    async def get_task_alias(request: Request, task_id: str) -> dict[str, Any]:
-        return await get_video(request, task_id)
-
-    @app.get("/v1/videos/{task_id}/content")
-    async def video_content(request: Request, task_id: str) -> FileResponse:
-        settings = request.app.state.settings
-        _check_auth(request, settings)
-        row = request.app.state.manager.get(task_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="视频任务不存在")
-        if row["status"] != "completed" or not row.get("video_path"):
-            raise HTTPException(status_code=409, detail="视频尚未完成")
-        path = Path(row["video_path"])
-        if not path.is_absolute():
-            path = settings.data_dir / path
-        path = path.resolve()
-        roots = [(settings.data_dir / "videos").resolve(), settings.task_dir(task_id).resolve()]
-        if not any(path.is_relative_to(root) for root in roots):
-            raise HTTPException(status_code=500, detail="视频输出路径无效")
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="视频文件不存在")
-        return FileResponse(path, media_type=(row.get("output") or {}).get("videos", [{}])[0].get("mime_type", "video/mp4"), filename=f"{task_id}.mp4")
-
-    @app.post("/v1/videos/{task_id}/cancel")
-    async def cancel_video(request: Request, task_id: str) -> dict[str, Any]:
-        settings = request.app.state.settings
-        _check_auth(request, settings)
-        row = await request.app.state.manager.cancel(task_id, "api_request")
-        if row is None:
-            raise HTTPException(status_code=404, detail="视频任务不存在")
-        return task_payload(row)
-
-    @app.post("/v1/tasks/{task_id}/cancel")
-    async def cancel_task_alias(request: Request, task_id: str) -> dict[str, Any]:
-        return await cancel_video(request, task_id)
-
-    @app.get("/v1/videos/{task_id}/events")
-    async def video_events(request: Request, task_id: str, cancel_on_disconnect: bool = False) -> StreamingResponse:
-        settings = request.app.state.settings
-        _check_auth(request, settings)
-        manager: TaskManager = request.app.state.manager
-        if manager.get(task_id) is None:
-            raise HTTPException(status_code=404, detail="视频任务不存在")
-
-        async def event_stream():
-            async for row in manager.watch(task_id, cancel_on_disconnect=cancel_on_disconnect):
-                payload = task_payload(row)
-                yield f"event: task\ndata: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
-
-        return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
-
-    @app.get("/v1/tasks/{task_id}/events")
-    async def task_events_alias(request: Request, task_id: str, cancel_on_disconnect: bool = False) -> StreamingResponse:
-        return await video_events(request, task_id, cancel_on_disconnect)
-
     @app.get("/admin/bootstrap")
     async def admin_bootstrap(request: Request) -> dict[str, Any]:
         settings = request.app.state.settings
@@ -908,27 +742,13 @@ def create_app(
     async def test_llm_provider(request: Request) -> dict[str, Any]:
         """Send a minimal request through an unsaved or saved LLM configuration."""
         _check_auth(request, request.app.state.settings)
-        payload = await request.json()
-        if not isinstance(payload, dict):
-            raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": "LLM 提供商配置必须是对象"})
-
-        provider = dict(payload)
-        provider_id = str(provider.get("id") or "").strip()
-        if provider_id:
-            saved = request.app.state.admin.get_with_secrets("llm_providers", provider_id)
-            if saved:
-                provider = {**saved, **provider}
-                if not str(payload.get("api_key") or "").strip():
-                    provider["api_key"] = saved.get("api_key", "")
-
-        model = str(provider.get("model") or "").strip()
-        if not model and isinstance(provider.get("models"), list):
-            for item in provider["models"]:
-                candidate = item if isinstance(item, str) else item.get("model") if isinstance(item, dict) else ""
-                if str(candidate or "").strip():
-                    model = str(candidate).strip()
-                    break
-        provider["model"] = model
+        payload = await _configuration_payload(request)
+        provider_id = str(payload.get("id") or "").strip()
+        saved = request.app.state.admin.get_raw("llm_providers", provider_id) if provider_id else None
+        try:
+            provider = _connection_test_provider(payload, saved or {})
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "LLM_CONFIG_INVALID", "message": str(exc)}) from exc
 
         started = time.perf_counter()
         try:
@@ -945,7 +765,7 @@ def create_app(
             "ok": True,
             "message": "连接成功",
             "provider_id": provider_id or None,
-            "model": model,
+            "model": provider["model"],
             "latency_ms": round((time.perf_counter() - started) * 1000),
         }
 
@@ -968,26 +788,26 @@ def create_app(
 
         async def create_config(request: Request, table: str = table) -> dict[str, Any]:
             _check_auth(request, request.app.state.settings)
-            payload = await request.json()
+            payload = await _configuration_payload(request)
             try:
-                requested_id = str(payload.get("id") or "").strip() if isinstance(payload, dict) else ""
+                requested_id = str(payload.get("id") or "").strip()
                 if table == "comfyui_instances" and requested_id and request.app.state.admin.get(table, requested_id):
                     raise HTTPException(status_code=409, detail="实例 ID 已存在")
                 if table == "llm_providers" and requested_id and request.app.state.admin.get(table, requested_id):
                     raise HTTPException(status_code=409, detail="LLM 提供商 ID 已存在")
-                return request.app.state.admin.upsert(table, dict(payload))
+                return request.app.state.admin.upsert(table, payload)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
 
         async def update_config(request: Request, item_id: str, table: str = table) -> dict[str, Any]:
             _check_auth(request, request.app.state.settings)
-            payload = await request.json()
+            payload = await _configuration_payload(request)
             try:
                 if table == "comfyui_instances" and not request.app.state.admin.get(table, item_id):
                     raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
                 if table == "llm_providers" and not request.app.state.admin.get(table, item_id):
                     raise HTTPException(status_code=404, detail="LLM 提供商不存在")
-                return request.app.state.admin.upsert(table, _admin_secret_payload(request.app.state.admin, table, item_id, dict(payload)), item_id)
+                return request.app.state.admin.upsert(table, _admin_secret_payload(request.app.state.admin, table, item_id, payload), item_id)
             except ValueError as exc:
                 status_code = 409 if "已存在" in str(exc) else 422
                 raise HTTPException(status_code=status_code, detail={"code": "CONFIG_INVALID", "message": str(exc)}) from exc
@@ -1016,12 +836,13 @@ def create_app(
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", update_config, methods=["PUT"], name=f"put_{route_name}", operation_id=f"put_{route_name}")
         app.add_api_route(f"/admin/{route_name}/{{item_id}}", delete_config, methods=["DELETE"], name=f"delete_{route_name}", operation_id=f"delete_{route_name}")
 
+    from .api.legacy import router as legacy_router
     from .public_api import router
     from .mcp_server import mcp_router
-    app.router.routes = [r for r in app.router.routes if getattr(r, "path", "") not in {"/v1/models", "/v1/tasks/{task_id}", "/v1/tasks/{task_id}/cancel", "/v1/videos", "/v1/tasks/{task_id}/events", "/v1/videos/{task_id}/events"}]
     for route in app.routes:
-        if getattr(route, "path", "").startswith("/admin/") or getattr(route, "path", "").startswith("/v1/videos/"):
+        if getattr(route, "path", "").startswith("/admin/"):
             route.include_in_schema = False
+    app.include_router(legacy_router)
     app.include_router(router)
     app.include_router(mcp_router)
     app.version = "1.0.0"
@@ -1053,7 +874,7 @@ def create_app(
 
     @app.middleware("http")
     async def request_identity(request: Request, call_next):
-        request.state.request_id = "req_" + __import__("uuid").uuid4().hex
+        request.state.request_id = "req_" + uuid.uuid4().hex
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         if request.url.path == "/openapi.json" and request.query_params.get("download") == "true":

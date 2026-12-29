@@ -1,20 +1,13 @@
 """Stable public variants; configured generation models stay independent of LLM choices."""
 from __future__ import annotations
+
 import copy
 import hashlib
-import json
 import re
 
+from .core.providers import provider_ids
+
 _UNSAFE_VARIANT_CHARS = re.compile(r"[^A-Za-z0-9._:-]+")
-
-
-def provider_ids(profile):
-    values = profile.get("ir_provider_ids", profile.get("ir_provider_ids_json"))
-    if isinstance(values, str):
-        values = json.loads(values)
-    if values:
-        return list(dict.fromkeys(values))
-    return [profile["ir_provider_id"]] if profile.get("ir_provider_id") else []
 
 
 def provider_models(provider):
@@ -85,12 +78,17 @@ def llm_options(profile, providers):
     return options
 
 
+def context_ir_enabled(profile: dict, requested: bool | None = None) -> bool:
+    """A request may opt out. Retained provider choices never override the model switch."""
+    return bool(profile.get("context_ir_enabled")) and requested is not False
+
+
 def variants(admin):
     providers = {p["id"]: p for p in admin.list_llm_providers()}
     for profile in admin.list_video_models():
         if not profile.get("enabled"):
             continue
-        if not profile.get("context_ir_enabled"):
+        if not context_ir_enabled(profile):
             yield profile, None
         else:
             for option in llm_options(profile, providers):
@@ -101,7 +99,7 @@ def resolve_model(admin, requested_id):
     # Old clients may still submit the stored model ID: pin its first selected LLM.
     profile = admin.get_with_secrets("video_models", requested_id)
     if profile and profile.get("enabled"):
-        if not profile.get("context_ir_enabled"):
+        if not context_ir_enabled(profile):
             return profile, None
         providers = {p["id"]: p for p in admin.list_llm_providers() if p.get("enabled")}
         option = next(iter(llm_options(profile, providers)), None)

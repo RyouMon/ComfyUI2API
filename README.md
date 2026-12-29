@@ -178,7 +178,9 @@ flowchart LR
 生成模型（Model） ──▶ 模型指南（Model Guide） ──▶ 系统提示词（System Prompt） + Agent Skills
 ```
 
-- **精准按需装载**：生成模型通过 `config_json.guide_id` 引用模型指南。每次 Context IR 仅加载该指南中匹配当前生成模式（如 `text` / `reference`）的已启用 Skill，避免无关规则污染上下文；在线与本地 LLM 可共用同一份指南。请求中传 `context_ir: false` 即可跳过 IR，将提示词直通写入工作流。
+- **精准按需装载**　生成模型通过 `config_json.guide_id` 引用模型指南。每次 Context IR 仅加载该指南中匹配当前生成模式（如 `text` / `reference`）的已启用 Skill。在线与本地 LLM 可共用同一份指南。
+- **Context IR 开关**　模型的 `context_ir_enabled` 关闭后，新任务直接使用原始提示词，即使请求传入 `context_ir: true` 也不会调用 IR。重新启用后恢复已保存的供应商选择。对已启用的模型，可传 `context_ir: false` 跳过单次改写。
+- **扩展参数**　声明 `parameters_schema` 后，每个启用的工作流都必须绑定全部扩展参数。编辑模型时可参考[配置校验与兼容](docs/architecture/quality-gates.md#配置校验与兼容)。
 - **多工作流路由**：关闭 Context IR 的模型绑定单条工作流；开启 Context IR 的模型可配置多条工作流，由 Context IR 输出的 `workflow_id` 决定本次执行的实际工作流（调用方显式指定 `workflow_id` 时优先遵循）。
 - **多模态素材理解**：参考图片逐张观察，参考视频按时间间隔抽帧生成网格交由视觉模型理解；音频仅作为生成参考透传给支持音频的生成器，不做音频内容理解，也不以频谱臆测语义。
 - **存储与会话可靠性**：任务输入、输出媒体与聊天附件持久化于 `DATA_DIR/tasks/<task_id>/` 与 `DATA_DIR/tasks/chat_<session>_<message>/`，SQLite 仅保存相对路径与元数据，不将 Base64 写入数据库。页面刷新、路由切换或断网不会触发取消，任务仅在用户点击停止或显式调用取消接口时终止。
@@ -534,7 +536,15 @@ ComfyUI2API/
 
 ### 运行测试与构建验证
 
+首次开发时运行 `uv sync --locked --python 3.12` 和 `npm ci --prefix frontend`。完整媒体测试需要 FFmpeg 和 FFprobe。详见[架构检查、基线收紧与后续接入计划](docs/architecture/quality-gates.md)。
+
 ```bash
+# 与 CI 共用的完整检查，日常只检查架构可加 --architecture-only
+uv run --locked python scripts/verify.py
+
+# 显示函数有效行数、复杂度与嵌套深度分布并检查架构。单文件行数只预警
+uv run --locked python scripts/verify.py --metrics
+
 # 前端单元测试与生产构建
 npm test --prefix frontend
 npm run build --prefix frontend

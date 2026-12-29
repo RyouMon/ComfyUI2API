@@ -302,7 +302,7 @@ function OutputDialog({
       {loading && <p role="status" className="py-6 text-center text-sm text-muted-foreground">正在读取生成文件…</p>}
       {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {!loading && detail && outputs.length > 0 && <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
-        {outputs.map((output, index) => {
+        {outputs.map(function renderOutput(output, index) {
           const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
           const title = `生成${label}${outputs.length > 1 ? ` ${index + 1}` : ''}`
           return <Card key={output.id} className="min-w-0"><CardContent className="space-y-3 p-3">

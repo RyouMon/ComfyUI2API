@@ -1,328 +1,39 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from .audit import task_outputs
-from .config import Settings
-from .official_skills import SKILL_ID, DEFAULT_SYSTEM, read_official, public_source, skill_bundle
 from .capabilities import model_capabilities, validate_generation_config
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def _decode_json(value: Any, default: Any) -> Any:
-    if isinstance(value, (dict, list)):
-        return value
-    if not value:
-        return default
-    try:
-        return json.loads(str(value))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return default
-
-
-def _positive_integer(value: Any) -> int | None:
-    if value is None or value == "" or isinstance(value, bool):
-        return None
-    try:
-        number = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if isinstance(value, float) and value != number:
-        return None
-    return number if number > 0 else None
-
-
-def _provider_models(value: Any, fallback: Any = "", *, strict: bool = False) -> list[dict[str, Any]]:
-    """Normalize the provider model directory while retaining old rows."""
-    items = _decode_json(value, value if isinstance(value, list) else [])
-    result: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    if isinstance(items, list):
-        for item in items:
-            if isinstance(item, str):
-                model = item.strip()
-                name = model
-            elif isinstance(item, dict):
-                model = str(item.get("model") or item.get("id") or "").strip()
-                name = str(item.get("name") or model).strip() or model
-            else:
-                continue
-            max_tokens = _positive_integer(item.get("max_tokens")) if isinstance(item, dict) else None
-            context_length = _positive_integer(item.get("context_length")) if isinstance(item, dict) else None
-            if strict and isinstance(item, dict):
-                if item.get("max_tokens") not in (None, "") and max_tokens is None:
-                    raise ValueError(f"模型 {model or '未命名'} 的输出额度必须是正整数")
-                if item.get("context_length") not in (None, "") and context_length is None:
-                    raise ValueError(f"模型 {model or '未命名'} 的上下文长度必须是正整数")
-            if model and model not in seen:
-                normalized = {"model": model, "name": name}
-                if max_tokens is not None:
-                    normalized["max_tokens"] = max_tokens
-                if context_length is not None:
-                    normalized["context_length"] = context_length
-                result.append(normalized)
-                seen.add(model)
-    if not result:
-        model = str(fallback or "").strip()
-        if model:
-            result.append({"model": model, "name": model})
-    return result
-
-
-def _read_api_graph(path: Any) -> dict[str, Any] | None:
-    raw_path = str(path or '').strip()
-    if not raw_path:
-        return None
-    candidate = Path(raw_path)
-    if not candidate.is_file():
-        return None
-    try:
-        payload = json.loads(candidate.read_text(encoding='utf-8'))
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def _canonical_api_json(value: Any) -> tuple[str, dict[str, Any] | None]:
-    if value is None or value == '':
-        return '', None
-    payload = _decode_json(value, None)
-    if not isinstance(payload, dict) or not payload:
-        raise ValueError('ComfyUI API JSON 必须是非空对象')
-    for node_id, node in payload.items():
-        if not isinstance(node_id, str) or not node_id.strip():
-            raise ValueError('ComfyUI API JSON 的节点 ID 必须是非空字符串')
-        if not isinstance(node, dict) or not isinstance(node.get('class_type'), str) or not node.get('class_type').strip():
-            raise ValueError(f'节点 {node_id} 必须包含 class_type')
-        if not isinstance(node.get('inputs'), dict):
-            raise ValueError(f'节点 {node_id} 必须包含 inputs 对象')
-    return _json(payload), payload
-
-
-def _default_input_bindings(graph: dict[str, Any]) -> list[dict[str, str]]:
-    annotated: list[dict[str, str]] = []
-    seen_keys: set[str] = set()
-    for node_id, node in graph.items():
-        if not isinstance(node, dict) or not isinstance(node.get('inputs'), dict):
-            continue
-        meta = node.get('_meta')
-        annotations = meta.get('comfyui2api') if isinstance(meta, dict) else None
-        if not isinstance(annotations, dict):
-            continue
-        for field, key in annotations.items():
-            key_name = str(key or '').strip()
-            if key_name and field in node['inputs'] and key_name not in seen_keys:
-                seen_keys.add(key_name)
-                annotated.append({'key': key_name, 'label': key_name, 'node_id': str(node_id), 'field': str(field)})
-    if annotated:
-        return annotated
-    candidates = [
-        ('prompt', '提示词', '8', 'value'),
-        ('seed', '随机种子', '60', 'noise_seed'),
-        ('media_state', '媒体引用状态', '2', 'media_state'),
-        ('mode', '生成模式', '3', 'mode'),
-        ('resolution', '分辨率', '3', 'resolution'),
-        ('ratio', '画面比例', '3', 'aspect_ratio'),
-        ('width', '画面宽度', '3', 'width'),
-        ('height', '画面高度', '3', 'height'),
-        ('seconds', '时长（秒）', '3', 'seconds'),
-        ('keyframe_role', '首尾帧角色', '3', 'keyframe_role'),
-        ('ref_image_size', '参考图尺寸', '3', 'ref_image_size'),
-        ('filename_prefix', '输出文件前缀', '7', 'filename_prefix'),
-    ]
-    result: list[dict[str, str]] = []
-    for key, label, node_id, field in candidates:
-        node = graph.get(node_id)
-        if isinstance(node, dict) and isinstance(node.get('inputs'), dict) and field in node['inputs']:
-            result.append({'key': key, 'label': label, 'node_id': node_id, 'field': field})
-    return result
-
-
-def _normalise_bindings(value: Any, graph: dict[str, Any], workflow_id: str) -> list[dict[str, str]]:
-    if value is None:
-        items: Any = _default_input_bindings(graph)
-    else:
-        items = _decode_json(value, None)
-        if not isinstance(items, list):
-            raise ValueError(f'工作流 {workflow_id} 的输入绑定必须是数组')
-    result: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for index, raw in enumerate(items):
-        if not isinstance(raw, dict):
-            raise ValueError(f'工作流 {workflow_id} 的第 {index + 1} 个输入绑定必须是对象')
-        key = str(raw.get('key') or '').strip()
-        node_id = str(raw.get('node_id') or raw.get('nodeId') or '').strip()
-        field = str(raw.get('field') or '').strip()
-        label = str(raw.get('label') or key).strip() or key
-        if not key or not node_id or not field:
-            raise ValueError(f'工作流 {workflow_id} 的输入绑定必须包含 key、node_id 和 field')
-        if key in seen:
-            raise ValueError(f'工作流 {workflow_id} 的输入绑定 key 不能重复：{key}')
-        node = graph.get(node_id)
-        if not isinstance(node, dict) or not isinstance(node.get('inputs'), dict):
-            raise ValueError(f'工作流 {workflow_id} 的输入绑定节点不存在：{node_id}')
-        if field not in node['inputs']:
-            raise ValueError(f'工作流 {workflow_id} 的输入字段不存在：{node_id}.{field}')
-        seen.add(key)
-        result.append({'key': key, 'label': label, 'node_id': node_id, 'field': field})
-    return result
-
-
-def _guess_output_node_id(graph: dict[str, Any]) -> str:
-    for node_id, node in graph.items():
-        class_type = str(node.get('class_type') or '').lower() if isinstance(node, dict) else ''
-        if 'savevideo' in class_type or ('video' in class_type and 'output' in class_type) or 'output' in class_type:
-            return str(node_id)
-    return next(iter(graph), '7')
-
-
-def _materialise_workflow(raw: dict[str, Any]) -> dict[str, Any]:
-    item = dict(raw)
-    path = str(item.get('path') or item.get('workflow_path') or '').strip()
-    api_text = str(item.get('api_json') or '').strip()
-    graph: dict[str, Any] | None = None
-    if api_text:
-        try:
-            api_text, graph = _canonical_api_json(api_text)
-        except ValueError:
-            # Keep a readable admin response even if an old database row has bad JSON.
-            graph = None
-    elif path:
-        graph = _read_api_graph(path)
-        if graph is not None:
-            api_text = _json(graph)
-    item['path'] = path
-    item['api_json'] = api_text
-    if graph is not None:
-        try:
-            item['input_bindings'] = _normalise_bindings(item.get('input_bindings'), graph, str(item.get('id') or 'workflow'))
-        except ValueError:
-            item['input_bindings'] = []
-    else:
-        item['input_bindings'] = _decode_json(item.get('input_bindings'), [])
-    item['api_json_configured'] = bool(api_text)
-    return item
-
-
-def _legacy_workflow(row: dict[str, Any]) -> list[dict[str, Any]]:
-    path = str(row.get('workflow_path') or '').strip()
-    item = {
-        'id': 'default',
-        'name': '默认工作流',
-        'path': path,
-        'comfyui_url': str(row.get('comfyui_url') or ''),
-        'comfyui_token': str(row.get('comfyui_token') or ''),
-        'output_node_id': str(row.get('output_node_id') or '7'),
-        'enabled': True,
-    }
-    return [_materialise_workflow(item)]
-
-
-def _normalise_workflows(
-    value: Any,
-    *,
-    legacy: dict[str, Any] | None = None,
-    existing: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """Validate and canonicalise the workflow list stored for a video model."""
-    if value is None:
-        items: Any = existing if existing else _legacy_workflow(legacy or {})
-    else:
-        items = _decode_json(value, None)
-    if not isinstance(items, list) or not items:
-        raise ValueError('视频模型至少需要配置一个 ComfyUI API JSON 工作流')
-
-    existing_by_id = {
-        str(item.get('id')): item
-        for item in (existing or [])
-        if isinstance(item, dict) and item.get('id')
-    }
-    result: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for index, raw in enumerate(items):
-        if not isinstance(raw, dict):
-            raise ValueError(f'第 {index + 1} 个工作流配置必须是对象')
-        item_id = str(raw.get('id') or f'workflow-{index + 1}').strip()
-        if not item_id or item_id in seen:
-            raise ValueError('工作流 id 必须非空且唯一')
-        seen.add(item_id)
-        previous = existing_by_id.get(item_id, {})
-        path = str(raw.get('path') or raw.get('workflow_path') or previous.get('path') or previous.get('workflow_path') or '').strip()
-        api_value = raw['api_json'] if 'api_json' in raw else previous.get('api_json')
-        if api_value in (None, '') and path:
-            graph_from_path = _read_api_graph(path)
-            api_value = _json(graph_from_path) if graph_from_path is not None else ''
-        api_text, graph = _canonical_api_json(api_value)
-        if not api_text and not path:
-            raise ValueError(f'工作流 {item_id} 缺少 ComfyUI API JSON')
-        bindings_value = raw['input_bindings'] if 'input_bindings' in raw else previous.get('input_bindings')
-        bindings = _normalise_bindings(bindings_value, graph, item_id) if graph is not None else _decode_json(bindings_value, [])
-        token = raw.get('comfyui_token')
-        if token is None:
-            token = raw.get('token')
-        if token is None or not str(token).strip():
-            token = previous.get('comfyui_token', '')
-        comfyui_url = raw.get('comfyui_url') or raw.get('url') or previous.get('comfyui_url')
-        if not comfyui_url and legacy:
-            comfyui_url = legacy.get('comfyui_url')
-        output_node_id = raw.get('output_node_id') or previous.get('output_node_id')
-        if not output_node_id and legacy:
-            output_node_id = legacy.get('output_node_id')
-        output_node_id = str(output_node_id or '').strip()
-        output_explicit = 'output_node_id' in raw or 'output_node_id' in previous
-        api_json_explicit = 'api_json' in raw or bool(previous.get('api_json'))
-        if graph is not None and api_json_explicit and output_node_id not in graph:
-            if output_explicit:
-                raise ValueError(f'工作流 {item_id} 的输出节点不存在：{output_node_id}')
-            output_node_id = _guess_output_node_id(graph)
-        if not output_node_id:
-            output_node_id = '7'
-        result.append(
-            {
-                'id': item_id,
-                'name': str(raw.get('name') or previous.get('name') or item_id).strip() or item_id,
-                'path': path,
-                'api_json': api_text,
-                'input_bindings': bindings,
-                'comfyui_instance_id': raw.get('comfyui_instance_id', previous.get('comfyui_instance_id')),
-                'comfyui_url': str(comfyui_url or '').strip(),
-                'comfyui_token': str(token or ''),
-                'output_node_id': output_node_id,
-                'enabled': bool(raw.get('enabled', previous.get('enabled', True))),
-            }
-        )
-    if not any(item['enabled'] for item in result):
-        raise ValueError('至少需要启用一个 ComfyUI API JSON 工作流')
-    return result
-
-
-def _public_workflows(workflows: Any) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for raw in workflows if isinstance(workflows, list) else []:
-        if not isinstance(raw, dict):
-            continue
-        item = _materialise_workflow(raw)
-        item['comfyui_token_configured'] = bool(item.pop('comfyui_token', ''))
-        result.append(item)
-    return result
+from .config import Settings
+from .core.clock import utc_now
+from .core.providers import provider_ids
+from .official_skills import DEFAULT_SYSTEM, SKILL_ID, public_source, read_official
+from .official_skills import skill_bundle as skill_bundle
+from .persistence import instances
+from .persistence.bindings import default_input_bindings
+from .persistence.configurations import CONFIG_TABLES, write_configuration
+from .persistence.content import guide_fields
+from .persistence.json_fields import decode_json as _decode_json
+from .persistence.json_fields import encode_json as _json
+from .persistence.llm_providers import provider_fields, provider_key, provider_models
+from .persistence.provider_references import sync_provider_references
+from .persistence.video_models import video_model_fields
+from .persistence.workflows import (
+    legacy_workflow,
+    materialise_workflow,
+    normalise_workflows,
+    public_workflows,
+    read_api_graph,
+)
 
 
 def _default_workflow(settings: Settings) -> dict[str, Any]:
-    graph = _read_api_graph(settings.workflow_template_path)
+    graph = read_api_graph(settings.workflow_template_path)
     item: dict[str, Any] = {
         'id': 'default',
         'name': '默认工作流',
@@ -334,7 +45,7 @@ def _default_workflow(settings: Settings) -> dict[str, Any]:
     }
     if graph is not None:
         item['api_json'] = _json(graph)
-        item['input_bindings'] = _default_input_bindings(graph)
+        item['input_bindings'] = default_input_bindings(graph)
     return item
 
 
@@ -516,7 +227,7 @@ class AdminStore:
             legacy_rows = connection.execute("SELECT * FROM video_models").fetchall()
             for legacy_row in legacy_rows:
                 legacy = dict(legacy_row)
-                workflows = _normalise_workflows(None, legacy=legacy)
+                workflows = normalise_workflows(None, legacy=legacy)
                 connection.execute(
                     "UPDATE video_models SET workflows_json = ? WHERE id = ?",
                     (_json(workflows), legacy["id"]),
@@ -531,7 +242,7 @@ class AdminStore:
                 legacy = dict(legacy_row)
                 connection.execute(
                     "UPDATE video_models SET workflows_json = ? WHERE id = ?",
-                    (_json(_normalise_workflows(None, legacy=legacy)), legacy["id"]),
+                    (_json(normalise_workflows(None, legacy=legacy)), legacy["id"]),
                 )
         instance_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(comfyui_instances)").fetchall()}
         for name, definition in (
@@ -737,13 +448,11 @@ class AdminStore:
             self.connection.commit()
 
     def migrate_instances(self) -> None:
-        from .instances import migrate_instances
-        migrate_instances(self)
+        instances.migrate_instances(self)
 
     def list_comfyui_instances(self) -> list[dict[str, Any]]:
-        from .instances import references
         with self._lock:
-            return [{**item, "models": references(self, item["id"])} for item in self._list("comfyui_instances")]
+            return [{**item, "models": instances.references(self, item["id"])} for item in self._list("comfyui_instances")]
 
     def _list(self, table: str, order: str = "updated_at DESC") -> list[dict[str, Any]]:
         with self._lock:
@@ -767,7 +476,7 @@ class AdminStore:
         return self._list("system_prompts")
 
     def get(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
+        if table not in CONFIG_TABLES:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
@@ -783,18 +492,16 @@ class AdminStore:
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
         if table == "llm_providers":
-            result["models"] = _provider_models((result["config_json"] or {}).get("models"), result.get("model"))
+            result["models"] = provider_models((result["config_json"] or {}).get("models"), result.get("model"))
         if table == "video_models":
-            from .model_variants import provider_ids
             result["ir_provider_ids"] = provider_ids(result)
             result.pop("ir_provider_ids_json", None)
-            result["workflows_json"] = [_materialise_workflow(item) for item in (_decode_json(result.get("workflows_json"), _legacy_workflow(result)) or []) if isinstance(item, dict)]
-            from .instances import hydrate_profile
-            result = hydrate_profile(self, result)
+            result["workflows_json"] = [materialise_workflow(item) for item in (_decode_json(result.get("workflows_json"), legacy_workflow(result)) or []) if isinstance(item, dict)]
+            result = instances.hydrate_profile(self, result)
         return result
 
     def get_raw(self, table: str, item_id: str) -> dict[str, Any] | None:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
+        if table not in CONFIG_TABLES:
             raise ValueError("不允许读取此配置表")
         with self._lock:
             row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
@@ -832,13 +539,12 @@ class AdminStore:
     def create_request_log(self, *, model_id: str, mode: str, input_data: Any, normalized: Any, ir: Any = None) -> str:
         log_id = "req_" + uuid.uuid4().hex
         now = utc_now()
-        with self._lock:
+        with self._lock, self.connection:
             self.connection.execute(
                 "INSERT INTO request_logs (id,model_id,mode,input_json,normalized_json,ir_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
                 (log_id, model_id, mode, _json(input_data), _json(normalized), _json(ir) if ir is not None else None, now, now),
             )
             self._prune_request_logs(self.connection, self.request_log_max_entries)
-            self.connection.commit()
         return log_id
 
     def update_request_log(self, log_id: str, **fields: Any) -> None:
@@ -857,9 +563,8 @@ class AdminStore:
             fields["output_json"] = _json(fields["output_json"])
         fields["updated_at"] = utc_now()
         assignment = ", ".join(f"{name} = ?" for name in fields)
-        with self._lock:
+        with self._lock, self.connection:
             self.connection.execute(f"UPDATE request_logs SET {assignment} WHERE id = ?", [*fields.values(), log_id])
-            self.connection.commit()
 
     @staticmethod
     def _decode_log_json(value: Any, default: Any = None) -> Any:
@@ -1170,35 +875,33 @@ class AdminStore:
         message: dict[str, Any],
         settings: Settings,
     ) -> dict[str, Any] | None:
-        from .chat import externalize_chat_message, public_chat_message, restore_chat_media_references
+        from .chat import externalize_chat_message, merge_chat_message, public_chat_message, restore_chat_media_references
 
         if not isinstance(message, dict):
             raise ValueError("会话消息必须是对象")
-        with self._lock:
+        with self._lock, self.connection:
+            # Reserve the writer before reading, including for other processes
+            # whose AdminStore instances do not share this Python lock.
+            self.connection.execute("BEGIN IMMEDIATE")
             current_row = self.connection.execute(
-                "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?",
+                "SELECT m.* FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id "
+                "WHERE m.session_id = ? AND m.id = ? AND s.deleted = 0",
                 (session_id, message_id),
             ).fetchone()
-        if current_row is None:
-            return None
-        current = self._chat_message(current_row)
-        message = restore_chat_media_references(message, current, session_id)
-        message = externalize_chat_message(message, settings, session_id)
-        message["threadId"] = session_id
-        message["id"] = message_id
-        now = utc_now()
-        with self._lock, self.connection:
-            session = self.connection.execute(
-                "SELECT deleted FROM chat_sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-            if session is None or session["deleted"]:
+            if current_row is None:
                 return None
-            cursor = self.connection.execute(
+            current = self._chat_message(current_row)
+            candidate = merge_chat_message(current, message)
+            if candidate == current:
+                return public_chat_message(current, session_id)
+            candidate = {**candidate, "threadId": session_id, "id": message_id}
+            message = restore_chat_media_references(candidate, current, session_id)
+            message = externalize_chat_message(message, settings, session_id)
+            now = utc_now()
+            self.connection.execute(
                 "UPDATE chat_messages SET role = ?, updated_at = ?, message_json = ? WHERE session_id = ? AND id = ?",
                 (str(message.get("role") or "assistant"), now, _json(message), session_id, message_id),
             )
-            if cursor.rowcount != 1:
-                return None
             self.connection.execute(
                 "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id)
             )
@@ -1257,253 +960,55 @@ class AdminStore:
             }
 
     def upsert(self, table: str, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
-        allowed_tables = {
-            "comfyui_instances": {"name", "base_url", "comfyui_token", "description", "enabled", "auth_mode", "auth_username", "proxy_url", "tls_verify"},
-            "model_guides": {"name", "description", "system_prompt", "skills_json", "enabled"},
-            "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "models", "enabled", "config_json"},
-            "video_models": {"comfyui_instance_id", "name", "description", "workflow_path", "workflows_json", "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id", "ir_provider_ids_json", "ir_use_all", "system_prompt_id", "enabled", "config_json"},
-            "prompt_skills": {"slug", "name", "description", "content", "enabled"},
-            "system_prompts": {"name", "content", "enabled"},
-        }
-        if table not in allowed_tables:
+        if table not in CONFIG_TABLES:
             raise ValueError("不支持的配置类型")
         now = utc_now()
-        raw_payload_id = str(payload.get("id") or "").strip()
-        key = str(item_id).strip() if item_id else (raw_payload_id or (table.rstrip("s") + "-" + uuid.uuid4().hex[:12]))
-        result_key = key
+        payload_id = str(payload.get("id") or "").strip()
+        key = str(item_id).strip() if item_id else payload_id or f"{table.rstrip('s')}-{uuid.uuid4().hex[:12]}"
         with self._lock, self.connection:
-            existing_row = self.connection.execute(f"SELECT * FROM {table} WHERE id = ?", (key,)).fetchone()
-            existing_raw = dict(existing_row) if existing_row else {}
-            data = {key_name: value for key_name, value in payload.items() if key_name in allowed_tables[table]}
-            if table == "comfyui_instances":
-                from .instances import canonical_proxy_url, canonical_url
-                data["name"] = str(payload.get("name", existing_raw.get("name", ""))).strip()
-                if not data["name"]:
-                    raise ValueError("请填写实例名称")
-                data["base_url"] = canonical_url(payload.get("base_url", existing_raw.get("base_url", "")))
-                token = payload.get("comfyui_token")
-                data["comfyui_token"] = "" if payload.get("clear_token") else str(token or existing_raw.get("comfyui_token", ""))
-                if any(c in data["comfyui_token"] for c in ("\n", "\r")):
-                    raise ValueError("Token 不能包含换行")
-                data["enabled"] = int(bool(payload.get("enabled", existing_raw.get("enabled", True))))
-                auth_mode = str(payload.get("auth_mode", existing_raw.get("auth_mode", "bearer")) or "bearer").strip().lower()
-                if auth_mode not in {"bearer", "basic", "none"}:
-                    raise ValueError("认证方式必须是 Bearer、HTTP Basic 或无认证")
-                data["auth_mode"] = auth_mode
-                username = str(payload.get("auth_username", existing_raw.get("auth_username", "comfyui")) or "comfyui").strip()
-                if any(c in username for c in ("\n", "\r")):
-                    raise ValueError("Basic 用户名不能包含换行")
-                if auth_mode == "basic" and not username:
-                    raise ValueError("HTTP Basic 认证必须填写用户名")
-                data["auth_username"] = username or "comfyui"
-                data["proxy_url"] = canonical_proxy_url(payload.get("proxy_url", existing_raw.get("proxy_url", "")))
-                data["tls_verify"] = int(bool(payload.get("tls_verify", existing_raw.get("tls_verify", True))))
+            existing = self.get_raw(table, key)
+            result_key = key
             if table == "llm_providers":
-                from .instances import canonical_proxy_url
+                result_key = provider_key(self.connection, key, payload_id if existing and item_id else "")
 
-                if existing_row and item_id and raw_payload_id and raw_payload_id != key:
-                    result_key = raw_payload_id
-                if any(c in result_key for c in (":", "/", "\\", "\n", "\r", "\t", " ")):
-                    raise ValueError("LLM 提供商 ID 不能包含空格、冒号或斜杠")
-                if result_key != key:
-                    conflict = self.connection.execute(
-                        "SELECT id FROM llm_providers WHERE id = ?",
-                        (result_key,),
-                    ).fetchone()
-                    if conflict is not None:
-                        raise ValueError(f"LLM 提供商 ID 已存在：{result_key}")
-                    data["id"] = result_key
-
-                provider_config = _decode_json(
-                    data.get("config_json", existing_raw.get("config_json", "{}")), {}
-                )
-                if not isinstance(provider_config, dict):
-                    raise ValueError("LLM 提供商高级配置必须是 JSON 对象")
-                if "proxy_url" in provider_config:
-                    provider_config["proxy_url"] = canonical_proxy_url(provider_config.get("proxy_url", ""))
-                if "tls_verify" in provider_config and not isinstance(provider_config["tls_verify"], bool):
-                    raise ValueError("LLM TLS 校验开关必须是 true 或 false")
-                model_value = payload.get("models", provider_config.get("models"))
-                models = _provider_models(
-                    model_value,
-                    payload.get("model", existing_raw.get("model", "")),
-                    strict=True,
-                )
-                if not models:
-                    raise ValueError("LLM 提供商至少需要配置一个模型")
-                provider_config["models"] = models
-                data["model"] = models[0]["model"]
-                data["config_json"] = provider_config
-                data.pop("models", None)
-            if table == "video_models":
-                from .model_variants import provider_ids
-                if ":ir:" in key:
-                    raise ValueError("模型 ID 不能包含保留的 :ir: 标识")
-                ids = payload.get("ir_provider_ids")
-                use_all_llms = bool(payload.get("ir_use_all"))
-                if use_all_llms:
-                    ids = []
-                elif ids is None:
-                    ids = ([payload["ir_provider_id"]] if payload.get("ir_provider_id") else []) if "ir_provider_id" in payload else provider_ids(existing_raw)
-                elif ids == [] and "context_ir_enabled" not in payload:
-                    raise ValueError("请至少选择一个 LLM，或使用全部已配置 LLM")
-                if not isinstance(ids, list) or any(not isinstance(pid, str) or not pid.strip() for pid in ids):
-                    raise ValueError("用于 IR 的 LLM 必须是供应商 ID 数组")
-                ids = list(dict.fromkeys(ids))
-                data["ir_provider_ids_json"] = _json(ids)
-                data["ir_provider_id"] = ids[0] if ids else None
-                data.pop("ir_use_all", None)
-                validate_generation_config(_decode_json(payload.get("config_json", existing_raw.get("config_json")), {}))
-                existing_workflows = _decode_json(existing_raw.get("workflows_json"), None)
-                if not isinstance(existing_workflows, list) or not existing_workflows:
-                    existing_workflows = _legacy_workflow(existing_raw) if existing_raw else None
-                workflow_value = payload.get("workflows_json", payload.get("workflows"))
-                legacy = {
-                    "workflow_path": payload.get("workflow_path", existing_raw.get("workflow_path", "")),
-                    "comfyui_url": payload.get("comfyui_url", existing_raw.get("comfyui_url", "")),
-                    "comfyui_token": payload.get("comfyui_token", existing_raw.get("comfyui_token", "")),
-                    "output_node_id": payload.get("output_node_id", existing_raw.get("output_node_id", "7")),
-                }
-                if workflow_value is None and existing_workflows:
-                    # Keep a legacy PATCH compatible: scalar fields update the first workflow.
-                    workflow_value = [dict(item) for item in existing_workflows]
-                    if workflow_value:
-                        first = workflow_value[0]
-                        for field in ("workflow_path", "comfyui_url", "comfyui_token", "output_node_id", "api_json", "input_bindings"):
-                            if field in payload:
-                                first[{"workflow_path": "path"}.get(field, field)] = payload[field]
-                workflows = _normalise_workflows(workflow_value, legacy=legacy, existing=existing_workflows)
-                config = _decode_json(payload.get("config_json", existing_raw.get("config_json")), {})
-                context_ir_enabled = bool(payload.get("context_ir_enabled", existing_raw.get("context_ir_enabled", True)))
-                guide_id = config.get("guide_id")
-                guide = self.get("model_guides", str(guide_id)) if guide_id else None
-                if guide_id and not guide:
-                    raise ValueError("模型指南不存在")
-                if context_ir_enabled and (not guide or not guide.get("enabled")):
-                    raise ValueError("启用 Context IR 必须选择已启用的模型指南")
-                if context_ir_enabled and any(not (self.get("llm_providers", pid) or {}).get("enabled") for pid in ids):
-                    raise ValueError("用于 Context IR 的 LLM 必须全部存在且已启用")
-                schema = config.get("parameters_schema")
-                if schema:
-                    from jsonschema import Draft202012Validator
-                    Draft202012Validator.check_schema(schema)
-                    if schema.get("type") != "object" or schema.get("additionalProperties") is not False:
-                        raise ValueError("扩展参数 Schema 必须是 object 且 additionalProperties=false")
-                    keys = set(schema.get("properties", {}))
-                    bound = {b["key"].removeprefix("parameters.") for w in workflows for b in w["input_bindings"] if b["key"].startswith("parameters.")}
-                    if keys != bound:
-                        raise ValueError("扩展参数必须逐一绑定工作流输入")
-                if not context_ir_enabled and len(workflows) > 1:
-                    raise ValueError("关闭 Context IR 的生成模型只能配置一个 ComfyUI JSON 工作流")
-                from .instances import bind_instances
-                instance_id, workflows = bind_instances(self, workflows, payload.get("comfyui_instance_id", existing_raw.get("comfyui_instance_id")))
-                data["comfyui_instance_id"] = instance_id
-                selected = next((item for item in workflows if item["enabled"]), workflows[0])
-                data["workflows_json"] = _json(workflows)
-                data["workflow_path"] = selected["path"]
-                data["comfyui_url"] = ""
-                data["comfyui_token"] = ""
-                data["output_node_id"] = selected["output_node_id"]
-                data["context_ir_enabled"] = int(context_ir_enabled)
-            if table == "model_guides":
-                skills = _decode_json(data.get("skills_json", existing_raw.get("skills_json")), [])
-                from .skill_packages import normalise
-                if not isinstance(skills, list):
-                    raise ValueError("指南 Skills 必须是数组")
-                data["skills_json"] = _json([normalise(s) for s in skills])
-            if "config_json" in data and not isinstance(data["config_json"], str):
-                data["config_json"] = _json(data["config_json"])
-            if not data:
-                raise ValueError("配置内容不能为空")
-            if existing_row:
-                data["updated_at"] = now
-                assignment = ", ".join(f"{name} = ?" for name in data)
-                self.connection.execute(f"UPDATE {table} SET {assignment} WHERE id = ?", [*data.values(), key])
-                if table == "llm_providers" and result_key != key:
-                    self._sync_llm_provider_references(key, result_key, now)
-            else:
-                data["created_at"] = now
-                data["updated_at"] = now
-                columns = ["id", *data.keys()]
-                placeholders = ",".join("?" for _ in columns)
-                self.connection.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})", [key, *data.values()])
-            self.connection.commit()
+            # Binding legacy workflows can itself insert instances. Keep it in this transaction.
+            fields = self._configuration_fields(table, key, payload, existing or {})
+            write_configuration(
+                self.connection, table, key, fields,
+                exists=existing is not None, result_key=result_key, now=now,
+            )
+            if result_key != key:
+                sync_provider_references(self.connection, key, result_key, now)
         return self.get(table, result_key) or {}
 
-    def _sync_llm_provider_references(self, old_id: str, new_id: str | None, now: str) -> None:
-        from .model_variants import provider_ids
+    def _configuration_fields(
+        self, table: str, key: str, payload: dict[str, Any], existing: dict[str, Any],
+    ) -> dict[str, Any]:
+        if table == "comfyui_instances":
+            return instances.instance_fields(payload, existing)
+        if table == "llm_providers":
+            return provider_fields(payload, existing)
+        if table == "video_models":
+            return video_model_fields(self, key, payload, existing, validate_generation_config)
+        if table == "model_guides":
+            from .skill_packages import normalise
 
-        rows = self.connection.execute(
-            "SELECT id, ir_provider_id, ir_provider_ids_json, config_json FROM video_models"
-        ).fetchall()
-        for row in rows:
-            raw = dict(row)
-            ids = provider_ids(raw)
-            updated_ids: list[str] = []
-            changed = False
-            for pid in ids:
-                if pid == old_id:
-                    changed = True
-                    if new_id:
-                        updated_ids.append(new_id)
-                else:
-                    updated_ids.append(pid)
-            updated_ids = list(dict.fromkeys(updated_ids))
-
-            current_primary = raw.get("ir_provider_id")
-            if current_primary == old_id:
-                changed = True
-                next_primary = new_id if new_id else (updated_ids[0] if updated_ids else None)
-            elif updated_ids and current_primary not in updated_ids:
-                changed = True
-                next_primary = updated_ids[0]
-            else:
-                next_primary = current_primary
-
-            config = _decode_json(raw.get("config_json"), {})
-            config_changed = False
-            if isinstance(config, dict) and isinstance(config.get("media_understanding"), dict):
-                mu = dict(config["media_understanding"])
-                for field in ("vision_provider_id", "asr_provider_id"):
-                    if mu.get(field) == old_id:
-                        if new_id:
-                            mu[field] = new_id
-                        else:
-                            mu.pop(field, None)
-                        config_changed = True
-                if config_changed:
-                    config = {**config, "media_understanding": mu}
-
-            if changed or config_changed:
-                self.connection.execute(
-                    """
-                    UPDATE video_models
-                    SET ir_provider_id = ?, ir_provider_ids_json = ?, config_json = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        next_primary,
-                        _json(updated_ids),
-                        _json(config) if config_changed else raw.get("config_json") or "{}",
-                        now,
-                        raw["id"],
-                    ),
-                )
+            return guide_fields(payload, existing, normalise)
+        return payload
 
     def delete(self, table: str, item_id: str) -> bool:
-        if table not in {"llm_providers", "video_models", "prompt_skills", "system_prompts", "model_guides", "comfyui_instances"}:
+        if table not in CONFIG_TABLES:
             raise ValueError("不支持的配置类型")
         with self._lock, self.connection:
             if table == "comfyui_instances":
-                from .instances import references
-                used = references(self, item_id)
+                used = instances.references(self, item_id)
                 if used:
                     raise ValueError("实例仍被生成模型引用，请先切换实例：" + "、".join(m["name"] for m in used))
             if table == "model_guides" and self.connection.execute("SELECT 1 FROM video_models WHERE json_extract(config_json, '$.guide_id')=?", (item_id,)).fetchone():
                 raise ValueError("此指南仍被生成模型引用，请先更换模型指南")
             cursor = self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
             if table == "llm_providers" and cursor.rowcount == 1:
-                self._sync_llm_provider_references(item_id, None, utc_now())
+                sync_provider_references(self.connection, item_id, None, utc_now())
             self.connection.commit()
         return cursor.rowcount == 1
 
@@ -1597,16 +1102,15 @@ class AdminStore:
         result = dict(row)
         result["config_json"] = _decode_json(result.get("config_json"), {})
         if "model" in result:
-            result["models"] = _provider_models((result["config_json"] or {}).get("models"), result.get("model"))
+            result["models"] = provider_models((result["config_json"] or {}).get("models"), result.get("model"))
         if "skills_json" in result:
             from .skill_packages import materialize
             result["skills_json"] = [materialize(s) for s in _decode_json(result["skills_json"], [])]
         if "workflows_json" in result:
-            from .model_variants import provider_ids
             result["ir_provider_ids"] = provider_ids(result)
             result.pop("ir_provider_ids_json", None)
-            workflows = _decode_json(result.get("workflows_json"), _legacy_workflow(result))
-            result["workflows_json"] = _public_workflows(workflows)
+            workflows = _decode_json(result.get("workflows_json"), legacy_workflow(result))
+            result["workflows_json"] = public_workflows(workflows)
             result["workflows"] = result["workflows_json"]
             result["capabilities"] = model_capabilities(result)
         for key in ("enabled", "context_ir_enabled", "tls_verify"):

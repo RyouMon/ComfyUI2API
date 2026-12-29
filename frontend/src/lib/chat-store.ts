@@ -1,4 +1,5 @@
 import type { ThreadMessageLike } from '@assistant-ui/react'
+import { chatRequest } from './chat-remote.ts'
 
 export type ChatConfig = { modelId: string; irProviderId?: string; apiModelId?: string; contextIR?: boolean; refreshMediaUnderstanding?: boolean; modeId: string; ratio: string; resolution: string; duration: number; width: number; height: number; audio: boolean; n?: number; outputFormat?: string; negativePrompt?: string; parameters?: Record<string, unknown>; promptOverride?: string; extraMetadata?: Record<string, string> }
 export type TaskMeta = {
@@ -33,6 +34,8 @@ export class ChatStore {
   private syncTimer?: ReturnType<typeof setInterval>
   private visibilityHandler?: () => void
   private lastRemoteSignature = ''
+  private nextRead = 0
+  private lastAppliedRead = 0
   constructor(private readonly databaseName = 'media-gateway-chat-v2', options: { remote?: boolean } = {}) {
     this.remoteMode = Boolean(options.remote)
   }
@@ -124,25 +127,6 @@ export class ChatStore {
     for (const thread of threads) grouped[thread.id] = thread.messageIds.map(id => byKey.get(messageKey(thread.id, id))).filter((message): message is ChatMessage => !!message)
     this.publish(threads, grouped)
   }
-  private async remoteRequestWithText<T = any>(path: string, init: RequestInit = {}): Promise<{ payload: T; text: string }> {
-    const response = await fetch(path, {
-      ...init,
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...init.headers },
-    })
-    const text = await response.text()
-    let payload: any = {}
-    if (text) { try { payload = JSON.parse(text) } catch { payload = { detail: text } } }
-    if (!response.ok) {
-      const detail = payload?.detail || payload?.error
-      throw new Error(typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail || `HTTP ${response.status}`)
-    }
-    return { payload: payload as T, text }
-  }
-  private async remoteRequest<T = any>(path: string, init: RequestInit = {}): Promise<T> {
-    const { payload } = await this.remoteRequestWithText<T>(path, init)
-    return payload
-  }
   private queueRemote<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.remoteQueue.then(async () => {
       this.remoteWrites += 1
@@ -164,23 +148,26 @@ export class ChatStore {
       document.addEventListener('visibilitychange', this.visibilityHandler)
     }
   }
-  async reload(force = false) {
-    if (this.remoteMode) {
-      if (this.remoteWrites > 0 && !force) return
-      try {
-        const { payload, text } = await this.remoteRequestWithText('/admin/chat/state')
-        this.applyRemoteState(payload, text)
-        if (this.state.error) {
-          this.state = { ...this.state, error: undefined }
-          this.listeners.forEach(listener => listener())
-        }
-      } catch (error) {
-        this.state = { ...this.state, loaded: true, error: `共享会话同步失败：${error instanceof Error ? error.message : String(error)}` }
-        this.listeners.forEach(listener => listener())
-        throw error
-      }
-      return
+  private async reloadRemote(force: boolean) {
+    if (this.remoteWrites > 0 && !force) return
+    // A background GET can finish after a write and its forced refresh.
+    // Compare completed reads so slow connections still publish progress.
+    const read = ++this.nextRead
+    try {
+      const { payload, text } = await chatRequest('/admin/chat/state')
+      if (read <= this.lastAppliedRead) return
+      this.lastAppliedRead = read
+      this.applyRemoteState(payload, text)
+    } catch (error) {
+      if (read < this.lastAppliedRead) return
+      this.lastAppliedRead = read
+      this.state = { ...this.state, loaded: true, error: `共享会话同步失败：${error instanceof Error ? error.message : String(error)}` }
+      this.listeners.forEach(listener => listener())
+      throw error
     }
+  }
+  async reload(force = false) {
+    if (this.remoteMode) return this.reloadRemote(force)
     const tx = this.db!.transaction(['threads', 'messages'], 'readonly')
     const [threads, rows] = await Promise.all([
       request(tx.objectStore('threads').getAll()) as Promise<ChatThread[]>,
@@ -207,7 +194,7 @@ export class ChatStore {
   async appendPair(threadId: string, user: ChatMessage, assistant: ChatMessage) {
     if (this.remoteMode) {
       await this.queueRemote(async () => {
-        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/pair`, { method: 'POST', body: JSON.stringify({ user, assistant }) })
+        await chatRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/pair`, { method: 'POST', body: JSON.stringify({ user, assistant }) })
         await this.reload(true)
       })
       return
@@ -243,7 +230,7 @@ export class ChatStore {
         if (!current) return
         const next = patch(structuredClone(current))
         if (!next || next.id !== id || next.threadId !== threadId) return
-        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ message: next }) })
+        await chatRequest(`/admin/chat/sessions/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ message: next }) })
         await this.reload(true)
       })
       return
@@ -259,7 +246,7 @@ export class ChatStore {
     await this.readThread(threadId)
   }
   async updateTask(threadId: string, messageId: string, task: any) {
-    return this.patchMessage(threadId, messageId, message => {
+    return this.patchMessage(threadId, messageId, function applyTaskSnapshot(message) {
       const meta = message.metadata.custom
       if (meta.taskId && meta.taskId !== task.id) return
       // A late polling response must never roll back a terminal result/cancellation.
@@ -298,7 +285,7 @@ export class ChatStore {
   async updateThread(id: string, patch: Partial<Pick<ChatThread, 'title' | 'status' | 'deleted'>>) {
     if (this.remoteMode) {
       await this.queueRemote(async () => {
-        await this.remoteRequest(`/admin/chat/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+        await chatRequest(`/admin/chat/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
         await this.reload(true)
       })
       return
@@ -317,6 +304,7 @@ export class ChatStore {
       this.visibilityHandler = undefined
     }
     this.lastRemoteSignature = ''
+    this.lastAppliedRead = ++this.nextRead
     this.db?.close(); this.db = undefined; this.opening = undefined
   }
 }

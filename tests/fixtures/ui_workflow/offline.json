@@ -1,0 +1,125 @@
+{
+  "graph": {
+    "out:7": {
+      "class_type": "UnknownOutput",
+      "inputs": {
+        "source": [1, 2],
+        "other": ["0", 0],
+        "ref": ["1", 2],
+        "missing": ["skipped", 0],
+        "negative": ["1", -1],
+        "boolean": ["1", true],
+        "caption": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "_meta": {"title": "  预览  "}
+    },
+    "1": {
+      "class_type": "CustomCombo",
+      "inputs": {"option10": "ten", "index": 2, "option2": "two", "choice": "two", "extra": null, "option1": "one"}
+    },
+    "01": {
+      "class_type": "Sampler",
+      "inputs": {"control_after_generate": "randomize", "noise_seed": 7, "seed": false}
+    },
+    "0": {"class_type": "Noise", "inputs": {"seed": 0, "source": ["01", 0]}, "_meta": {"title": "   "}},
+    "skipped": {"class_type": 123, "inputs": {}},
+    "invalid": null
+  },
+  "object_info": null,
+  "workflow_id": "61d1c52e-f2d0-41ec-a7a6-84808fe75c56",
+  "expected": {
+    "id": "61d1c52e-f2d0-41ec-a7a6-84808fe75c56",
+    "revision": 0,
+    "last_node_id": 4,
+    "last_link_id": 4,
+    "nodes": [
+      {
+        "id": 3,
+        "type": "Sampler",
+        "pos": [0, 0],
+        "size": [340, 162],
+        "flags": {},
+        "order": 0,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [{"name": "output_0", "type": "*", "links": [1], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Sampler"},
+        "widgets_values": [7, "randomize", false],
+        "widgets_values_named": {"noise_seed": 7, "control_after_generate": "randomize", "seed": false}
+      },
+      {
+        "id": 1,
+        "type": "CustomCombo",
+        "pos": [0, 210],
+        "size": [340, 294],
+        "flags": {},
+        "order": 1,
+        "mode": 0,
+        "inputs": [],
+        "outputs": [
+          {"name": "output_0", "type": "*", "links": [], "slot_index": 0},
+          {"name": "output_1", "type": "*", "links": [], "slot_index": 1},
+          {"name": "output_2", "type": "*", "links": [2, 4], "slot_index": 2}
+        ],
+        "properties": {"Node name for S&R": "CustomCombo"},
+        "widgets_values": ["two", 2, "one", "two", "ten", null],
+        "widgets_values_named": {
+          "choice": "two",
+          "index": 2,
+          "option1": "one",
+          "option2": "two",
+          "option10": "ten",
+          "extra": null
+        }
+      },
+      {
+        "id": 2,
+        "type": "Noise",
+        "pos": [440, 0],
+        "size": [340, 134],
+        "flags": {},
+        "order": 2,
+        "mode": 0,
+        "inputs": [{"name": "source", "type": "*", "link": 1}],
+        "outputs": [{"name": "output_0", "type": "*", "links": [3], "slot_index": 0}],
+        "properties": {"Node name for S&R": "Noise"},
+        "widgets_values": [0, "fixed"],
+        "widgets_values_named": {"seed": 0, "control_after_generate": "fixed"}
+      },
+      {
+        "id": 4,
+        "type": "UnknownOutput",
+        "pos": [880, 0],
+        "size": [400, 318],
+        "flags": {},
+        "order": 3,
+        "mode": 0,
+        "inputs": [
+          {"name": "source", "type": "*", "link": 2},
+          {"name": "other", "type": "*", "link": 3},
+          {"name": "ref", "type": "*", "link": 4}
+        ],
+        "outputs": [],
+        "properties": {"Node name for S&R": "UnknownOutput"},
+        "title": "预览",
+        "widgets_values": [
+          ["skipped", 0],
+          ["1", -1],
+          ["1", true],
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "widgets_values_named": {
+          "missing": ["skipped", 0],
+          "negative": ["1", -1],
+          "boolean": ["1", true],
+          "caption": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    ],
+    "links": [[1, 3, 0, 2, 0, "*"], [2, 1, 2, 4, 0, "*"], [3, 2, 0, 4, 1, "*"], [4, 1, 2, 4, 2, "*"]],
+    "groups": [],
+    "config": {},
+    "extra": {"ds": {"scale": 0.75, "offset": [80, 80]}},
+    "version": 0.4
+  }
+}

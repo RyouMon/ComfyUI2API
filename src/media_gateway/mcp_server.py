@@ -35,6 +35,7 @@ from .auth import require_auth
 from .comfy import ComfyUIError
 from .instances import check_health as check_instance_health
 from .model_variants import resolve_model, variants
+from .workflows.model_catalog import public_model
 from .public_api import (
     _GATEWAY_LOCAL_MEDIA_PATH_RE,
     _detail_original_request,
@@ -43,7 +44,6 @@ from .public_api import (
     accept,
     input_assets,
     observation_view,
-    public_model,
     task_view,
 )
 from .tasks import TERMINAL_STATUSES, TaskStateError

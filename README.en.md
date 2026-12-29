@@ -178,7 +178,9 @@ flowchart LR
 Generation Model ──▶ Model Guide ──▶ System Prompt + Agent Skills
 ```
 
-- **Scoped Guide & Skill Loading**: Each generation model references a Model Guide via `config_json.guide_id`. During Context IR, only enabled Skills within that guide matching the current generation mode (`text`, `reference`, etc.) enter the LLM context. Online and local LLMs can share the same guide. Pass `context_ir: false` on a request to bypass IR and forward your prompt verbatim.
+- **Scoped Guide & Skill Loading** — Each generation model references a Model Guide via `config_json.guide_id`. Context IR loads only the enabled skills that match the generation mode. Online and local LLMs can share the same guide.
+- **Context IR controls** — When the model's `context_ir_enabled` flag is off, new tasks use the original prompt even if a request sets `context_ir: true`. Re-enabling IR restores the saved provider selection. For an enabled model, pass `context_ir: false` to skip rewriting for one request.
+- **Custom parameters** — When a model declares a `parameters_schema`, each enabled workflow must bind every declared parameter. An inactive workflow can have incomplete bindings until you enable it.
 - **Multi-Workflow Routing**: Models without Context IR bind a single workflow; models with Context IR enabled can register multiple workflows and let Context IR pick `workflow_id` dynamically (an explicit caller-provided `workflow_id` always takes precedence).
 - **Honest Multimodal Understanding**: Reference images are observed individually; reference videos are sampled at intervals into contact-sheet grids for vision models; reference audio is passed directly to audio-capable generators without audio content understanding or fabricated spectrogram semantics.
 - **Durable Storage & Explicit Cancellation**: Task media and chat attachments are written to `DATA_DIR/tasks/<task_id>/` and `DATA_DIR/tasks/chat_<session>_<message>/` — SQLite stores only relative paths and metadata (never large Base64 blobs). Active tasks are only cancelled when a user clicks Stop or explicitly calls `POST /v1/tasks/{task_id}/cancel`.
@@ -534,7 +536,15 @@ ComfyUI2API/
 
 ### Running Tests & Builds
 
+Run `uv sync --locked --python 3.12` and `npm ci --prefix frontend` first. Install FFmpeg and FFprobe for the full media tests. See the [architecture checks and rollout plan (Chinese)](docs/architecture/quality-gates.md).
+
 ```bash
+# Run the same checks as CI. Add --architecture-only for a fast local check.
+uv run --locked python scripts/verify.py
+
+# Check architecture and report function code lines, complexity and nesting. File size only triggers warnings.
+uv run --locked python scripts/verify.py --metrics
+
 # Frontend unit tests & production build
 npm test --prefix frontend
 npm run build --prefix frontend

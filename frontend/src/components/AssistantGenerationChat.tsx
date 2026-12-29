@@ -482,12 +482,12 @@ function ChatRuntimeBridge({
     return () => { aliveRef.current = false }
   }, [])
 
-  useEffect(() => {
+  useEffect(function restorePendingDraft() {
     if (!chatLoaded || !pendingDraft || handledDraftIdRef.current === pendingDraft.id) return
     const draft = pendingDraft
     handledDraftIdRef.current = draft.id
     onConsumePendingDraft?.(draft.id)
-    void (async () => {
+    void (async function loadDraftIntoComposer() {
       const saved = submissionFromRequestDetail(draft.detail, models)
       selectThreadForDraft(saved.sessionId)
       if (saved.modelAvailable) {
@@ -529,7 +529,7 @@ function ChatRuntimeBridge({
     })()
   }, [aui, chatLoaded, focusComposer, models, onConsumePendingDraft, onNotice, pendingDraft, restoreConfig, selectThreadForDraft])
 
-  useEffect(() => {
+  useEffect(function subscribeToTaskActions() {
     let disposed = false
     const handleRegenerate = async (event: Event) => {
       if (busyRef.current) return

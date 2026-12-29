@@ -18,6 +18,68 @@ from .config import Settings
 from .media import externalize_inline_media
 
 
+_TERMINAL = ("completed", "failed", "cancelled")
+
+
+def _custom(message: dict[str, Any]) -> dict[str, Any]:
+    metadata = message.get("metadata")
+    custom = metadata.get("custom") if isinstance(metadata, dict) else None
+    return custom if isinstance(custom, dict) else {}
+
+
+def _task_version(custom: dict[str, Any]) -> int | None:
+    version = custom.get("version")
+    return version if type(version) is int and version >= 0 else None
+
+
+def _with_stop(message: dict[str, Any]) -> dict[str, Any]:
+    metadata = message.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    custom = {**_custom(message), "cancelRequested": True}
+    return {**message, "metadata": {**metadata, "custom": custom}}
+
+
+def _is_retry(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    # Retry advances the same task. Legacy snapshots may have no version yet.
+    task_id = old.get("taskId")
+    if old.get("status") != "failed" or not task_id or task_id != new.get("taskId"):
+        return False
+    before, after = _task_version(old), _task_version(new)
+    return after is not None and (before is None or after > before)
+
+
+def _is_stale_snapshot(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if old.get("taskId") and not new.get("taskId"):
+        return True
+    before, after = _task_version(old), _task_version(new)
+    return before is not None and (after is None or after < before)
+
+
+def merge_chat_message(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge a full-message PATCH with the persisted task snapshot inside the write transaction."""
+    if current.get("role") != "assistant":
+        return incoming
+    old, new = _custom(current), _custom(incoming)
+    task_id, next_id = old.get("taskId"), new.get("taskId")
+    if task_id and next_id and task_id != next_id:
+        return current
+
+    status, next_status = old.get("status"), new.get("status")
+    retry = _is_retry(old, new)
+    if status in _TERMINAL and status != next_status and not retry:
+        return current
+
+    if _is_stale_snapshot(old, new):
+        # A stop can race with acceptance or progress in another tab. Keep
+        # the intent only, never the stale snapshot or an old failed attempt.
+        if new.get("cancelRequested") is True and status not in _TERMINAL and next_status not in _TERMINAL:
+            return _with_stop(current)
+        return current
+    if old.get("cancelRequested") is True and not retry:
+        return _with_stop(incoming)
+    return incoming
+
+
 def _safe_id(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", str(value)).strip("._") or "item"
 
