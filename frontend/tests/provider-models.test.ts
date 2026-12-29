@@ -4,7 +4,9 @@ import {
   buildProviderSaveRequest,
   buildProviderTestPayload,
   normalizeProviderModels,
+  providerEditorFields,
   providerModelsForSave,
+  validateProviderModels,
 } from '../src/lib/provider-models.ts'
 
 test('adding an empty provider model keeps the editor row visible', () => {
@@ -17,6 +19,55 @@ test('adding an empty provider model keeps the editor row visible', () => {
     { model: 'existing-model', name: '现有模型' },
     { model: '', name: '' },
   ])
+})
+
+test('only fully blank extra provider rows may be omitted on save', () => {
+  const valid = { model: 'model-a', name: 'A' }
+  const blank = { model: '   ', name: '' }
+  assert.equal(validateProviderModels([blank])?.index, 0)
+  assert.equal(validateProviderModels([valid, blank]), null)
+  for (const patch of [{ name: 'Model B' }, { max_tokens: 128 }, { context_length: 2048 }]) {
+    const issue = validateProviderModels([valid, { ...blank, ...patch }])
+    assert.equal(issue?.index, 1)
+    assert.match(issue!.message, /第 2 行的模型 ID/)
+  }
+})
+
+test('duplicate model IDs are checked after trimming and point to the first model row', () => {
+  const models = normalizeProviderModels([' model-a', 'Model-A', 'model-a '])
+  const issue = validateProviderModels(models)
+  assert.equal(issue?.index, 2)
+  assert.match(issue!.message, /第 1 行重复/)
+  assert.equal(validateProviderModels(models.slice(0, 2)), null)
+})
+
+test('saving and testing both use edited provider rows, overriding the old default and mirrored models', () => {
+  const current = {
+    id: 'renamed', _savedId: 'existing', model: 'original', models: ['model-a', 'model-b'],
+    config_json: { models: ['original'], tls_verify: false },
+  }
+  const models = providerModelsForSave(providerEditorFields(current).models)
+  const save = buildProviderSaveRequest(current, models)
+  const test = buildProviderTestPayload(current, models)
+  assert.equal(save.targetId, 'existing')
+  assert.equal(test.id, 'existing')
+  for (const payload of [save.payload, test]) {
+    assert.equal(payload.model, 'model-a')
+    assert.deepEqual(payload.config_json, { models, tls_verify: false })
+  }
+})
+
+test('clearing optional fields and restoring defaults matches the initial provider editor state', () => {
+  const initial = { id: 'provider', api_key_configured: true, model: 'model-a' }
+  const models = [{ model: 'model-a', name: 'model-a' }]
+  const restored = { ...initial, api_key: '', enabled: true, models, config_json: { models, proxy_url: '', tls_verify: true } }
+  assert.deepEqual(providerEditorFields(initial), providerEditorFields(restored))
+  for (const change of [
+    { id: 'renamed' }, { api_key: 'changed' }, { config_json: { tls_verify: false } },
+    { config_json: { proxy_url: 'http://localhost:7890' } }, { models: [...models, { name: 'incomplete' }] },
+  ]) {
+    assert.notDeepEqual(providerEditorFields(initial), providerEditorFields({ ...restored, ...change }))
+  }
 })
 
 test('provider model text is preserved while editing and normalized only for save', () => {

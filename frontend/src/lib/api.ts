@@ -14,4 +14,17 @@ export const stateLabels: Record<string, string> = { running: '处理中', cance
 export const stateLabel = (value?: string) => stateLabels[value || ''] || value || '等待处理'
 export type Mode = { id: string; label: string; request_mode: string; images: number; videos: number; audios: number; first_frame?: boolean; last_frame?: boolean; requires_visual?: boolean }
 export type Capabilities = { modes: Mode[]; ratios: string[]; resolutions: string[]; duration: { min: number; max: number; step: number }; audio: { toggle: boolean; default: boolean; description: string }; n?: { min: number; max: number; default: number }; negative_prompt?: boolean; output_formats?: string[]; defaults: { mode: string; ratio: string; resolution: string; duration: number }; custom_dimensions?: { min: number; max: number; step: number } }
-export type GenerationModel = { id: string; name: string; config_json?: { media_type?: string }; enabled: boolean; context_ir_enabled: boolean; ir_llms?: { id: string; name: string; model: string; api_model_id: string }[]; capabilities?: Capabilities; workflows?: { id: string; name: string; enabled: boolean }[] }
+export type ModelConfigJson = {
+  media_type?: string
+  role?: 'video_generation' | 'video_upscale' | string
+  default_context_ir?: boolean
+  default_prompt?: string
+  auto_chunk?: boolean
+  chunk_duration?: number
+  chunk_overlap?: number
+  max_input_duration?: number
+  ensure_audio_track?: boolean
+  parameters_schema?: { type?: string; properties?: Record<string, { type?: string; enum?: unknown[]; default?: unknown; description?: string; minimum?: number; maximum?: number }> }
+  [key: string]: unknown
+}
+export type GenerationModel = { id: string; name: string; config_json?: ModelConfigJson; enabled: boolean; context_ir_enabled: boolean; ir_llms?: { id: string; name: string; model: string; api_model_id: string }[]; capabilities?: Capabilities; workflows?: { id: string; name: string; enabled: boolean }[] }

@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, AudioLines, ChevronRight, CircleCheck, Download, FileText, ImageOff, Loader2, Play, RefreshCw, Trash2 } from 'lucide-react'
-import { api, terminal, stateLabel } from '@/lib/api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUpRight, AudioLines, ChevronRight, CircleCheck, Download, ImageOff, Loader2, Play, RefreshCw, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
+import { api, terminal, stateLabel, type GenerationModel } from '@/lib/api'
+import { buildDirectUpscaleRequest } from '@/lib/chat-generation'
+import { findVideoUpscaleModel } from '@/lib/generation-input'
+import { routeHash } from '@/lib/settings-route'
 import { Button } from '@/components/ui/button'
+import { EmptyList, SettingsHeading, SettingsSearch } from '@/components/SettingsLayout'
+import { AdminSelect } from '@/components/ui/admin-select'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -13,7 +18,11 @@ import { toast } from 'sonner'
 
 const json = (x: unknown) => JSON.stringify(x ?? null, null, 2)
 function JsonBlock({ title, value }: { title: string; value: unknown }) {
-  return <details className="rounded-lg border"><summary className="cursor-pointer bg-muted/20 px-4 py-3 text-sm font-medium">{title}</summary><pre className="max-h-[480px] overflow-auto whitespace-pre-wrap break-all p-4 font-mono text-xs leading-6">{json(value)}</pre></details>
+  const [expanded, setExpanded] = useState(false)
+  return <details className="min-w-0 rounded-lg border" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className="cursor-pointer rounded-lg bg-muted/20 px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-ring">{title}</summary>
+    {expanded && <pre tabIndex={0} aria-label={title} className="max-h-[480px] overflow-auto whitespace-pre-wrap break-all p-4 font-mono text-xs leading-6">{json(value)}</pre>}
+  </details>
 }
 function Fields({ value }: { value: Record<string, unknown> }) {
   return <dl className="grid overflow-hidden rounded-lg border sm:grid-cols-2">{Object.entries(value).map(([key, item]) => <div key={key} className="min-w-0 border-b p-3 even:bg-muted/20"><dt className="text-xs text-muted-foreground">{key}</dt><dd className="mt-1 whitespace-pre-wrap break-all text-sm">{typeof item === 'object' ? json(item) : String(item ?? '—')}</dd></div>)}</dl>
@@ -24,7 +33,33 @@ function Media({ item }: { item: any }) {
   </div>
 }
 type ResultOutput = { id: string; type: string; url: string; filename?: string }
-function GeneratedOutput({ output, index, count }: { output: ResultOutput; index: number; count: number }) {
+type UpscalePresetMode = 'fidelity' | 'realistic'
+const UPSCALE_PRESET_PARAMS: Record<UpscalePresetMode, Record<string, unknown>> = {
+  fidelity: { steps: '2', sharp_curve: false },
+  realistic: { steps: '3', sharp_curve: true },
+}
+
+function isAlreadyUpscaled(detail: any): boolean {
+  const action = detail?.input?.metadata?.action || detail?.normalized?.metadata?.action
+  const resolution = detail?.final_fields?.resolution || detail?.input?.resolution || detail?.normalized?.resolution
+  return action === 'upscale_2k' || String(resolution || '').toUpperCase() === '2K'
+}
+
+function GeneratedOutput({
+  output,
+  index,
+  count,
+  canUpscale,
+  upscaling,
+  onUpscale,
+}: {
+  output: ResultOutput
+  index: number
+  count: number
+  canUpscale?: boolean
+  upscaling?: boolean
+  onUpscale?: (output: ResultOutput) => void
+}) {
   const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
   const title = `生成${label}${count > 1 ? ` ${index + 1}` : ''}`
   const downloadUrl = `${output.url}${output.url.includes('?') ? '&' : '?'}download=true`
@@ -32,19 +67,55 @@ function GeneratedOutput({ output, index, count }: { output: ResultOutput; index
     {output.type === 'image' && <a href={output.url} target="_blank" rel="noreferrer" aria-label={`查看${title}`}><img loading="lazy" src={output.url} alt={title} className="max-h-[560px] w-full rounded-lg bg-muted/20 object-contain" /></a>}
     {output.type === 'video' && <video controls preload="metadata" src={output.url} aria-label={title} className="max-h-[560px] w-full rounded-lg bg-black" />}
     {output.type === 'audio' && <audio controls preload="metadata" src={output.url} aria-label={title} className="w-full" />}
-    <Button asChild><a href={downloadUrl} download={output.filename || true}><Download className="size-4" />下载{title}</a></Button>
+    <div className="flex flex-wrap gap-2">
+      <Button asChild><a href={downloadUrl} download={output.filename || true}><Download className="size-4" />下载{title}</a></Button>
+      {canUpscale && output.type === 'video' && onUpscale && (
+        <Button type="button" variant="outline" disabled={upscaling} onClick={() => onUpscale(output)}>
+          {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+          {upscaling ? '正在提交…' : '超分 2K'}
+        </Button>
+      )}
+    </div>
   </CardContent></Card>
 }
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return <section className="space-y-3"><h3 className="text-sm font-semibold">{title}</h3>{children}</section>
 }
-function RequestDetail({ detail, onRetried }: { detail: any; onRetried?: () => void }) {
+function RequestDetail({
+  detail,
+  upscaleModel,
+  upscaling,
+  upscalePreset,
+  onUpscalePresetChange,
+  onUpscale,
+  onOpenTask,
+  onEditRegenerate,
+  onRetried,
+}: {
+  detail: any
+  upscaleModel?: GenerationModel
+  upscaling?: boolean
+  upscalePreset: UpscalePresetMode
+  onUpscalePresetChange: (mode: UpscalePresetMode) => void
+  onUpscale?: (output: ResultOutput, sourceTaskId?: string) => void
+  onOpenTask?: (taskId: string) => void
+  onEditRegenerate?: (detail: any) => void
+  onRetried?: () => void
+}) {
   const [retrying, setRetrying] = useState(false)
   const task = detail.task || {}, ir = detail.context_ir, report = detail.understanding || ir?.media_understanding
   const taskStatus = task.status || detail.status
   const taskProgress = task.progress === 0 && !terminal(task.status) ? '进度待同步' : typeof task.progress === 'number' ? `${task.progress}%` : '进度待同步'
   const final = detail.final_fields || {}, { prompt, ...fields } = final
   const outputs: ResultOutput[] = task.outputs || task.output?.assets || []
+  const primaryVideo = outputs.find(output => output.type === 'video' && output.url)
+  const isUpscaleRecord = detail.input?.metadata?.action === 'upscale_2k' || detail.normalized?.metadata?.action === 'upscale_2k'
+  const sourceTaskId = detail.input?.metadata?.source_task_id || detail.normalized?.metadata?.source_task_id
+  const canUpscale = Boolean(upscaleModel && taskStatus === 'completed' && primaryVideo && !isAlreadyUpscaled(detail))
+  const supportsPresetSwitch = Boolean(
+    upscaleModel?.config_json?.parameters_schema?.properties?.steps &&
+    upscaleModel?.config_json?.parameters_schema?.properties?.sharp_curve,
+  )
   const artifact = (path: string) => `/admin/tasks/${detail.task_id}/files/${path.split('/').map(encodeURIComponent).join('/')}`
   const inputText = detail.input?.other?.composer_prompt || detail.input?.prompt || detail.input?.content?.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('\n')
   const saveReport = () => {
@@ -70,10 +141,49 @@ function RequestDetail({ detail, onRetried }: { detail: any; onRetried?: () => v
         report.cache.refresh_requested ? '本次已强制重新理解' : '',
       ].filter(Boolean).join(' · ')
     : ''
-  return <div className="space-y-5">
-    <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>{detail.model_id}</CardTitle><Badge variant={taskStatus === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(taskStatus)}</Badge></div><p className="break-all font-mono text-xs text-muted-foreground">{detail.task_id || '未创建任务'} · {detail.id}</p></CardHeader><CardContent className="space-y-3"><div className="flex flex-wrap gap-2"><Badge variant="outline">{detail.mode === 'context-ir' ? 'Context IR' : '直连'}</Badge><Badge variant="outline">{stateLabel(task.stage)}</Badge><Badge variant="outline">{taskProgress}</Badge><span className="text-xs text-muted-foreground">{new Date(detail.created_at).toLocaleString()}</span></div>{(task.error?.message || detail.error_message) && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{task.error?.message || detail.error_message}</p>}<div className="flex flex-wrap gap-2">{detail.task_id && taskStatus === 'failed' && <Button variant="default" size="sm" disabled={retrying} onClick={() => void retryTask()}><RefreshCw className={cn('size-4', retrying && 'animate-spin')} />{retrying ? '正在重试…' : '断点重试生成'}</Button>}<Button variant="outline" size="sm" onClick={saveReport}><Download className="size-4" />导出完整记录 JSON</Button></div></CardContent></Card>
-    <Tabs defaultValue="input" className="space-y-4">
-      <TabsList className="h-auto max-w-full flex-wrap justify-start"><TabsTrigger value="input">原始输入</TabsTrigger><TabsTrigger value="understanding">素材理解</TabsTrigger><TabsTrigger value="ir">提示词与字段</TabsTrigger><TabsTrigger value="comfy">ComfyUI 提交</TabsTrigger><TabsTrigger value="output">结果与阶段</TabsTrigger></TabsList>
+  return <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
+    <header className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-2xl font-semibold">{detail.model_id || '请求详情'}</h2>
+        {isUpscaleRecord && <Badge variant="secondary">2K 超分</Badge>}
+        <RequestStatus status={taskStatus} />
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+        <time dateTime={detail.created_at} className="tabular-nums">{new Date(detail.created_at).toLocaleString()}</time>
+        <span>{detail.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+        {task.stage && <span>{stateLabel(task.stage)}</span>}
+        {detail.task_id && (!terminal(taskStatus) || typeof task.progress === 'number') && <span className="tabular-nums">{taskProgress}</span>}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>请求 ID <code>{detail.id}</code></span>
+        <span>{detail.task_id ? <>任务 ID <code>{detail.task_id}</code></> : '未创建任务'}</span>
+      </div>
+      {(task.error?.message || detail.error_message) && <p role="alert" className="rounded-lg bg-destructive-surface p-3 text-sm text-destructive-soft">{task.error?.message || detail.error_message}</p>}
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+      {canUpscale && primaryVideo && onUpscale && <>
+        <Button type="button" variant="default" size="sm" disabled={upscaling} title={`使用 ${upscaleModel?.name || '2K 超分模型'} 将当前视频超分至 2K`} onClick={() => onUpscale(primaryVideo, detail.task_id || undefined)}>
+          {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+          {upscaling ? '正在提交超分…' : '超分 2K'}
+        </Button>
+        {supportsPresetSwitch && <select aria-label="超分策略" value={upscalePreset} disabled={upscaling} onChange={event => onUpscalePresetChange(event.target.value as UpscalePresetMode)} className="h-9 rounded-md border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <option value="fidelity">2 步 · 原画保真（推荐）</option>
+          <option value="realistic">3 步 · 写实精修</option>
+        </select>}
+      </>}
+      {sourceTaskId && onOpenTask && <Button type="button" variant="outline" size="sm" onClick={() => onOpenTask(String(sourceTaskId))}><ArrowUpRight className="size-4" />查看源任务</Button>}
+      {detail.task_id && taskStatus === 'failed' && <Button variant="default" size="sm" disabled={retrying} onClick={() => void retryTask()}><RefreshCw className={cn('size-4', retrying && 'animate-spin')} />{retrying ? '正在重试…' : '断点重试生成'}</Button>}
+      {onEditRegenerate && <Button type="button" variant="outline" size="sm" title="跳转到对话工作台并恢复原始提示词、参数与参考素材，修改后再生成" onClick={() => onEditRegenerate(detail)}><RotateCcw className="size-4" />编辑并重新生成</Button>}
+      <Button variant="outline" size="sm" onClick={saveReport}><Download className="size-4" />导出完整记录 JSON</Button>
+      </div>
+    </header>
+    <Tabs defaultValue="input" className="min-w-0 gap-5">
+      <TabsList aria-label="请求详情" className="h-auto max-w-full flex-wrap justify-start gap-1 [&>button]:min-h-10 sm:[&>button]:min-h-9">
+        <TabsTrigger value="input">原始输入</TabsTrigger>
+        <TabsTrigger value="understanding">素材理解</TabsTrigger>
+        <TabsTrigger value="ir">提示词与字段</TabsTrigger>
+        <TabsTrigger value="comfy">ComfyUI 提交</TabsTrigger>
+        <TabsTrigger value="output">结果与阶段</TabsTrigger>
+      </TabsList>
       <TabsContent value="input" className="space-y-5">
         <Section title="用户原始文本"><p className="whitespace-pre-wrap break-words rounded-lg border bg-card p-4 text-sm leading-7">{inputText || '无文本记录'}</p></Section>
         <Section title={`原始素材 · ${(detail.media || []).length} 个`}><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(detail.media || []).map((x: any) => <Media key={x.id} item={x} />)}</div>{!detail.media?.length && <p className="text-sm text-muted-foreground">此请求没有参考素材。</p>}</Section>
@@ -107,7 +217,7 @@ function RequestDetail({ detail, onRetried }: { detail: any; onRetried?: () => v
         <div className="flex flex-wrap gap-2">{(detail.downloads || []).map((x: any) => <Button key={x.name} asChild size="sm" variant="outline"><a href={x.url} download><Download className="size-3" />{x.name}</a></Button>)}</div>
       </TabsContent>
       <TabsContent value="output" className="space-y-5">
-        {outputs.length ? <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>{outputs.map((output, index) => <GeneratedOutput key={output.id} output={output} index={index} count={outputs.length} />)}</div> : <p className="text-sm text-muted-foreground">{terminal(task.status) ? '此任务未产生输出。' : '结果生成后会自动显示在这里。'}</p>}
+        {outputs.length ? <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>{outputs.map((output, index) => <GeneratedOutput key={output.id} output={output} index={index} count={outputs.length} canUpscale={canUpscale} upscaling={upscaling} onUpscale={item => onUpscale?.(item, detail.task_id || undefined)} />)}</div> : <p className="text-sm text-muted-foreground">{terminal(task.status) ? '此任务未产生输出。' : '结果生成后会自动显示在这里。'}</p>}
         <Section title="任务阶段时间线"><div className="space-y-3">{detail.events?.length ? detail.events.map((event: any, i: number) => <div key={i} className="flex items-start gap-3 rounded-lg border p-3"><CircleCheck className="mt-0.5 size-4 text-muted-foreground" /><div><p className="text-sm font-medium">{stateLabel(event.stage)} · {stateLabel(event.status)}</p><p className="mt-1 text-xs text-muted-foreground">{new Date(event.at).toLocaleString()}</p>{event.detail && <p className="mt-1 text-sm text-destructive">{event.detail}</p>}</div></div>) : <p className="text-sm text-muted-foreground">此旧任务未记录逐阶段时间，以下为已保存的开始和完成时间。</p>}</div></Section>
         <Fields value={{'开始时间':task.started_at, '完成时间':task.completed_at, '最后更新':task.updated_at, '输出文件':outputs.map(output => output.filename || output.id).join('\n') || task.video_path}} /><JsonBlock title="任务输出与错误" value={{output:task.output || detail.output, error:task.error, cancellation:task.cancellation}} />
       </TabsContent>
@@ -117,14 +227,25 @@ function RequestDetail({ detail, onRetried }: { detail: any; onRetried?: () => v
 type LogPreview = { type: 'image' | 'video' | 'audio'; url: string | null; count: number }
 type LogRow = {
   id: string; task_id: string | null; model_id: string; mode: string; status: string
-  created_at: string; error_message: string | null; task: { status: string } | null; preview: LogPreview | null
+  created_at: string; error_message: string | null; task: { status: string; error?: { message: string } } | null; preview: LogPreview | null
+}
+
+// A rejected request may have no task. Route by log ID while retaining task links from chat.
+const requestPrefix = 'request:'
+const pageSize = 50
+const batchLimit = 500
+
+function RequestStatus({ status }: { status: string }) {
+  return <Badge variant={status === 'failed' ? 'destructive' : 'secondary'} className={cn(
+    status === 'completed' && 'border-success-border bg-success-surface text-success',
+  )}>{stateLabel(status)}</Badge>
 }
 
 function OutputPreview({ preview, onClick }: { preview: LogPreview; onClick: () => void }) {
   const [failed, setFailed] = useState(false)
   const label = { image: '生成图片', video: '生成视频首帧', audio: '生成音频' }[preview.type]
   const description = [label, failed && '预览暂不可用', preview.count > 1 && `共 ${preview.count} 个产物`].filter(Boolean).join(' · ')
-  return <button type="button" onClick={(event) => { event.stopPropagation(); onClick() }} aria-label={`${description}，点击查看原文件`} title={`${description}，点击查看原文件`} className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted text-muted-foreground transition hover:border-primary sm:size-16">
+  return <button type="button" onClick={onClick} aria-label={`${description}，查看原文件`} title={`${description}，查看原文件`} className="relative flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted text-muted-foreground transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     {preview.url && preview.type !== 'audio' && !failed ? <img src={preview.url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} className="size-full object-cover" />
       : preview.type === 'audio' ? <AudioLines className="size-5" /> : <ImageOff className="size-5" />}
     {preview.type === 'video' && !failed && <span aria-hidden="true" className="absolute bottom-1 left-1 rounded bg-black/70 p-1 text-white"><Play className="size-3 fill-current" /></span>}
@@ -136,64 +257,209 @@ function outputDownloadUrl(url: string) {
   return `${url}${url.includes('?') ? '&' : '?'}download=true`
 }
 
-function OutputDialog({ log, detail, loading, error, onOpenChange }: { log: LogRow | null; detail: any; loading: boolean; error: string; onOpenChange: (open: boolean) => void }) {
+function OutputDialog({
+  log,
+  detail,
+  loading,
+  error,
+  upscaleModel,
+  upscaling,
+  upscalePreset,
+  onUpscalePresetChange,
+  onUpscale,
+  onEditRegenerate,
+  onOpenChange,
+}: {
+  log: LogRow | null
+  detail: any
+  loading: boolean
+  error: string
+  upscaleModel?: GenerationModel
+  upscaling?: boolean
+  upscalePreset: UpscalePresetMode
+  onUpscalePresetChange: (mode: UpscalePresetMode) => void
+  onUpscale?: (output: ResultOutput, sourceTaskId?: string) => void
+  onEditRegenerate?: (detail: any) => void
+  onOpenChange: (open: boolean) => void
+}) {
   const outputs: ResultOutput[] = detail?.task?.outputs || detail?.task?.output?.assets || []
+  const canUpscale = Boolean(upscaleModel && detail && (detail.task?.status || detail.status) === 'completed' && !isAlreadyUpscaled(detail))
+  const supportsPresetSwitch = Boolean(
+    upscaleModel?.config_json?.parameters_schema?.properties?.steps &&
+    upscaleModel?.config_json?.parameters_schema?.properties?.sharp_curve,
+  )
+  const triggerEditRegenerate = () => {
+    if (!detail || !onEditRegenerate) return
+    onOpenChange(false)
+    onEditRegenerate(detail)
+  }
   return <Dialog open={Boolean(log)} onOpenChange={onOpenChange}>
-    <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
-      <DialogHeader>
+    <DialogContent className="max-h-[90dvh] max-w-5xl overflow-y-auto p-4 [overflow-wrap:anywhere] sm:p-6">
+      <DialogHeader className="min-w-0 pr-9 text-left">
         <DialogTitle>{log?.model_id || '生成产物'}</DialogTitle>
         <DialogDescription>{log ? `${new Date(log.created_at).toLocaleString()} · ${log.task_id || log.id}` : '查看原始生成文件'}</DialogDescription>
       </DialogHeader>
-      {loading && <Loader2 className="mx-auto size-6 animate-spin" />}
+      {loading && <p role="status" className="py-6 text-center text-sm text-muted-foreground">正在读取生成文件…</p>}
       {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-      {!loading && detail && outputs.length > 0 && <div className={cn('grid gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
+      {!loading && detail && outputs.length > 0 && <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
         {outputs.map((output, index) => {
           const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
           const title = `生成${label}${outputs.length > 1 ? ` ${index + 1}` : ''}`
           return <Card key={output.id} className="min-w-0"><CardContent className="space-y-3 p-3">
             <p className="text-sm font-medium">{title}{output.filename ? ` · ${output.filename}` : ''}</p>
             {output.type === 'image' && <img loading="lazy" src={output.url} alt={title} className="max-h-[62vh] w-full rounded-lg bg-muted/20 object-contain" />}
-            {output.type === 'video' && <video controls preload="metadata" src={output.url} className="max-h-[62vh] w-full rounded-lg bg-black" />}
-            {output.type === 'audio' && <audio controls preload="metadata" src={output.url} className="w-full" />}
-            <Button asChild size="sm"><a href={outputDownloadUrl(output.url)} download={output.filename || true}><Download className="size-4" />下载原文件</a></Button>
+            {output.type === 'video' && <video controls preload="metadata" src={output.url} aria-label={title} className="max-h-[62vh] w-full rounded-lg bg-black" />}
+            {output.type === 'audio' && <audio controls preload="metadata" src={output.url} aria-label={title} className="w-full" />}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild size="sm"><a href={outputDownloadUrl(output.url)} download={output.filename || true}><Download className="size-4" />下载原文件</a></Button>
+              {canUpscale && output.type === 'video' && onUpscale && <>
+                <Button type="button" size="sm" variant="outline" disabled={upscaling} onClick={() => onUpscale(output, detail?.task_id || log?.task_id || undefined)}>
+                  {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                  {upscaling ? '正在提交…' : '超分 2K'}
+                </Button>
+                {supportsPresetSwitch && <select aria-label="超分策略" value={upscalePreset} disabled={upscaling} onChange={event => onUpscalePresetChange(event.target.value as UpscalePresetMode)} className="h-9 rounded-md border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <option value="fidelity">2 步 · 原画保真</option>
+                  <option value="realistic">3 步 · 写实精修</option>
+                </select>}
+              </>}
+              {outputs.length === 1 && onEditRegenerate && (
+                <Button type="button" size="sm" variant="outline" title="跳转到对话工作台并恢复原始提示词、参数与参考素材，修改后再生成" onClick={triggerEditRegenerate}>
+                  <RotateCcw className="size-4" />
+                  编辑并重新生成
+                </Button>
+              )}
+            </div>
           </CardContent></Card>
         })}
       </div>}
       {!loading && detail && !outputs.length && <p className="text-sm text-muted-foreground">此请求没有可播放或下载的生成产物，完整任务数据仍可在详情中查看。</p>}
+      {!loading && detail && outputs.length !== 1 && onEditRegenerate && (
+        <div className="flex justify-end border-t pt-3">
+          <Button type="button" size="sm" variant="outline" title="跳转到对话工作台并恢复原始提示词、参数与参考素材，修改后再生成" onClick={triggerEditRegenerate}>
+            <RotateCcw className="size-4" />
+            编辑并重新生成
+          </Button>
+        </div>
+      )}
     </DialogContent>
   </Dialog>
 }
 
-export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () => void }) {
+export function RequestLogs({
+  taskId,
+  models = [],
+  onOpenTask,
+  onEditRegenerate,
+  onBack,
+}: {
+  taskId?: string
+  models?: GenerationModel[]
+  onOpenTask?: (taskId: string) => void
+  onEditRegenerate?: (detail: any) => void
+  onBack: () => void
+}) {
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const [logs, setLogs] = useState<LogRow[]>([]), [detail, setDetail] = useState<any>(null)
-  const [selected, setSelected] = useState<string>('')
+  const upscaleModel = useMemo(() => findVideoUpscaleModel(models), [models])
+  const [logs, setLogs] = useState<LogRow[]>([])
+  const [detail, setDetail] = useState<{ path: string; data: any } | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [localRoute, setLocalRoute] = useState('')
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [previewLog, setPreviewLog] = useState<LogRow | null>(null), [previewDetail, setPreviewDetail] = useState<any>(null)
   const [previewLoading, setPreviewLoading] = useState(false), [previewError, setPreviewError] = useState('')
-  const [loading, setLoading] = useState(false), [error, setError] = useState('')
+  const [loading, setLoading] = useState(!taskId), [error, setError] = useState('')
   const [busy, setBusy] = useState<'delete' | 'download' | ''>('')
+  const [upscaling, setUpscaling] = useState(false)
+  const [upscalePreset, setUpscalePreset] = useState<UpscalePresetMode>('fidelity')
   const [revision, setRevision] = useState(0), [hasMore, setHasMore] = useState(false)
-  const serial = useRef(0)
-  const path = selected ? `/admin/requests/${encodeURIComponent(selected)}` : taskId ? `/admin/tasks/${encodeURIComponent(taskId)}/detail` : ''
+  const listRequested = useRef(false)
+  const route = localRoute || taskId
+  const path = !route ? '' : route.startsWith(requestPrefix)
+    ? `/admin/requests/${encodeURIComponent(route.slice(requestPrefix.length))}`
+    : `/admin/tasks/${encodeURIComponent(route)}/detail`
+  const navigateToTask = (nextTaskId: string) => {
+    if (onOpenTask) onOpenTask(nextTaskId)
+    else setLocalRoute(nextTaskId)
+  }
+  const upscaleOutput = async (output: ResultOutput, sourceTaskId?: string) => {
+    if (!upscaleModel || upscaling || output.type !== 'video' || !output.url) return
+    setUpscaling(true)
+    try {
+      const { body, idempotencyKey, resolution } = buildDirectUpscaleRequest({
+        sourceVideoUrl: output.url,
+        sourceVideoName: output.filename || `${sourceTaskId || output.id}.mp4`,
+        sourceTaskId,
+        model: upscaleModel,
+        parameters: UPSCALE_PRESET_PARAMS[upscalePreset],
+        clientId: 'comfyui2api-logs',
+      })
+      const task = await api('/v1/videos/generations', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(body),
+      })
+      setPreviewLog(null)
+      setPreviewDetail(null)
+      setPreviewError('')
+      toast.success(`已提交 ${resolution} 超分任务`, { description: `使用 ${upscaleModel.name} 处理视频` })
+      if (task?.id) navigateToTask(String(task.id))
+      else if (path) setRevision(x => x + 1)
+      else void list()
+    } catch (e) {
+      toast.error('提交 2K 超分失败', { description: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setUpscaling(false)
+    }
+  }
   const list = async (append = false) => {
+    listRequested.current = true
     setLoading(true); setError('')
     try {
-      const result = await api(`/admin/requests?limit=50&offset=${append ? logs.length : 0}`)
-      setLogs(x => append ? [...x, ...result.data] : result.data)
-      setHasMore(result.data.length === 50)
+      const result = await api(`/admin/requests?limit=${pageSize}&offset=${append ? logs.length : 0}`)
+      const rows: LogRow[] = result.data
+      // New requests can shift the offset between pages.
+      setLogs(current => {
+        if (!append) return rows
+        const existing = new Set(current.map(row => row.id))
+        return [...current, ...rows.filter(row => !existing.has(row.id))]
+      })
+      setHasMore(rows.length === pageSize)
       if (!append) setSelectedIds([])
     } catch(e) { setError(e instanceof Error ? e.message : String(e)) } finally { setLoading(false) }
   }
-  const openPreview = async (log: LogRow) => {
+  useEffect(() => {
+    if (!previewLog) return
+    const controller = new AbortController()
+    const { signal } = controller
+    api(`/admin/requests/${encodeURIComponent(previewLog.id)}`, { signal })
+      .then(result => { if (!signal.aborted) setPreviewDetail(result) })
+      .catch(e => { if (!signal.aborted) setPreviewError(e instanceof Error ? e.message : String(e)) })
+      .finally(() => { if (!signal.aborted) setPreviewLoading(false) })
+    return () => controller.abort()
+  }, [previewLog])
+  const openPreview = (log: LogRow) => {
     setPreviewLog(log); setPreviewDetail(null); setPreviewError(''); setPreviewLoading(true)
-    try { setPreviewDetail(await api(`/admin/requests/${encodeURIComponent(log.id)}`)) }
-    catch(e) { setPreviewError(e instanceof Error ? e.message : String(e)) }
-    finally { setPreviewLoading(false) }
   }
+  const query = search.trim().toLowerCase()
+  const visibleLogs = logs.filter(log => {
+    const status = log.task?.status || log.status
+    if (filter && (filter === 'active' ? terminal(status) : status !== filter)) return false
+    return !query || [log.model_id, log.task_id, log.id].some(value => value?.toLowerCase().includes(query))
+  })
+  const selected = new Set(selectedIds)
   const toggleSelected = (id: string) => setSelectedIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
-  const allSelected = logs.length > 0 && logs.every(log => selectedIds.includes(log.id))
-  const toggleAll = () => setSelectedIds(allSelected ? [] : logs.map(log => log.id))
+  const allSelected = visibleLogs.length > 0 && visibleLogs.every(log => selected.has(log.id))
+  const toggleAll = () => {
+    if (visibleLogs.length > batchLimit) {
+      toast.info(`一次最多处理 ${batchLimit} 条请求，请先筛选或分批选择`)
+      return
+    }
+    setSelectedIds(allSelected ? [] : visibleLogs.map(log => log.id))
+  }
+  const resetFilters = () => { setSearch(''); setFilter(''); setSelectedIds([]) }
   const downloadSelected = async () => {
     if (!selectedIds.length || busy) return
     setBusy('download'); setError('')
@@ -226,60 +492,160 @@ export function RequestLogs({ taskId, onBack }: { taskId?: string; onBack: () =>
     try {
       const ids = [...selectedIds]
       const result = await api('/admin/requests', { method: 'DELETE', body: JSON.stringify({ ids }) })
+      setSelectedIds([])
+      setLogs(current => current.filter(row => !ids.includes(row.id)))
       await list(false)
       toast.success('请求日志已永久删除', { description: `已删除 ${result.count ?? ids.length} 条日志，原始任务和产物仍保留` })
     } catch(e) { setError(e instanceof Error ? e.message : String(e)); toast.error('删除请求日志失败', { description: e instanceof Error ? e.message : String(e) }) }
     finally { setBusy('') }
   }
-  useEffect(() => { if (!path) { setDetail(null); void list() } }, [path, revision])
+  useEffect(() => {
+    if (path) setPreviewLog(null)
+    else {
+      setDetail(null)
+      setDetailError('')
+      if (!listRequested.current) void list()
+    }
+  }, [path])
   useEffect(() => {
     if (!path) return
-    let stopped = false, timer: ReturnType<typeof setTimeout>
-    const runId = ++serial.current
-    setDetail(null); setLoading(true)
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout>
+    setDetailError(''); setDetailLoading(true)
     const load = async () => {
       try {
-        const result = await api(path)
-        if (stopped || serial.current !== runId) return
-        setDetail(result); setError('')
+        const result = await api(path, { signal })
+        if (signal.aborted) return
+        setDetail({ path, data: result }); setDetailError('')
         if (!terminal(result.task?.status || result.status)) timer = setTimeout(load, 4000)
-      } catch(e) { if (!stopped) setError(e instanceof Error ? e.message : String(e)) }
-      finally { if (!stopped) setLoading(false) }
+      } catch(e) { if (!signal.aborted) setDetailError(e instanceof Error ? e.message : String(e)) }
+      finally { if (!signal.aborted) setDetailLoading(false) }
     }
     void load()
-    return () => { stopped = true; clearTimeout(timer) }
+    return () => { controller.abort(); clearTimeout(timer) }
   }, [path, revision])
+  const currentError = path ? detailError : error
+  const currentLoading = path ? detailLoading : loading
+  const locked = Boolean(busy || loading)
+  const filtered = Boolean(query || filter)
+  const refreshButton = (
+    <Button variant="outline" disabled={currentLoading || Boolean(busy)}
+      onClick={() => path ? setRevision(x => x + 1) : void list()}>
+      <RefreshCw className={cn('size-4', currentLoading && 'motion-safe:animate-spin')} />
+      {path ? '刷新详情' : '刷新记录'}
+    </Button>
+  )
   return <>
-    <div className="space-y-5"><div className="flex items-center justify-between gap-3">{path ? <Button variant="outline" onClick={() => { setSelected(''); onBack() }}><ArrowLeft className="size-4" />返回请求列表</Button> : <p className="text-sm text-muted-foreground">点击记录查看输入素材、模型处理、最终字段与生成结果。点击右侧缩略图可播放或下载原文件。</p>}<Button variant="outline" size="sm" onClick={() => setRevision(x => x+1)}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />刷新记录</Button></div>
-      {error && <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-      {path ? (detail ? <RequestDetail detail={detail} onRetried={() => setRevision(x => x + 1)} /> : loading && <Loader2 className="mx-auto size-6 animate-spin" />) : <Card><CardContent>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-1 py-2"><label className="inline-flex min-h-9 cursor-pointer items-center gap-2 pr-2 text-sm"><span className="inline-flex size-9 items-center justify-center"><Checkbox checked={allSelected} onCheckedChange={toggleAll} aria-label="全选当前列表" /></span><span>全选当前列表</span>{selectedIds.length > 0 && <Badge variant="secondary" className="tabular-nums">已选 {selectedIds.length}</Badge>}</label>{selectedIds.length > 0 && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void downloadSelected()}><Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}</Button><Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void deleteSelected()}><Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}</Button></div>}</div>
-        <div className="divide-y">{logs.map(log => {
-          const status = log.task?.status || log.status
-          return <div key={log.id} className="relative flex w-full items-center gap-2 rounded-lg px-1 py-2.5 text-left transition-colors hover:bg-muted/50 sm:gap-3">
-            <label className="relative z-10 inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted">
-              <Checkbox checked={selectedIds.includes(log.id)} onCheckedChange={() => toggleSelected(log.id)} aria-label={`选择 ${log.model_id} ${log.id}`} />
-            </label>
-            <span aria-hidden="true" className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted sm:flex"><FileText className="size-4 text-muted-foreground" /></span>
-            <button type="button" onClick={() => setSelected(log.id)} aria-label={`打开 ${log.model_id} 请求详情`} className="min-w-0 flex-1 rounded-md py-0.5 text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring">
-              <span className="flex flex-wrap items-center gap-2">
-                <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
-                <Badge variant={status === 'failed' ? 'destructive' : 'secondary'}>{stateLabel(status)}</Badge>
-                <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+    <div className="min-w-0 space-y-6">
+      {path ? (
+        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b bg-background py-3">
+          <Button variant="ghost" className="-ml-2 px-2 text-muted-foreground" onClick={() => { setLocalRoute(''); onBack() }}>
+            <ArrowLeft className="size-4" />返回请求列表
+          </Button>
+          {refreshButton}
+        </div>
+      ) : (
+        <SettingsHeading title="请求与日志" description="查看任务各阶段的记录，点击缩略图预览或下载原文件。">
+          {refreshButton}
+        </SettingsHeading>
+      )}
+      {currentError && <p role="alert" className="rounded-lg bg-destructive-surface p-3 text-sm break-words text-destructive-soft">{currentError}</p>}
+      {path ? (
+        detail?.path === path ? (
+          <RequestDetail key={path} detail={detail.data} upscaleModel={upscaleModel} upscaling={upscaling}
+            upscalePreset={upscalePreset} onUpscalePresetChange={setUpscalePreset}
+            onUpscale={(output, sourceTaskId) => void upscaleOutput(output, sourceTaskId)}
+            onOpenTask={navigateToTask} onEditRegenerate={onEditRegenerate} onRetried={() => setRevision(x => x + 1)} />
+        ) : !detailError && <p role="status" className="py-10 text-center text-sm text-muted-foreground">正在读取请求详情…</p>
+      ) : <div className="space-y-3">
+        <fieldset disabled={Boolean(busy)} className="flex min-w-0 flex-wrap items-center gap-2">
+          <SettingsSearch label="搜索模型、任务 ID 或请求 ID" value={search} className="min-w-0 flex-[1_1_16rem]"
+            onChange={value => { setSearch(value); setSelectedIds([]) }} />
+          <AdminSelect aria-label="按任务状态筛选" className="h-10 w-full sm:w-36" value={filter} disabled={Boolean(busy)}
+            onChange={event => { setFilter(event.target.value); setSelectedIds([]) }}>
+            <option value="">全部状态</option>
+            <option value="active">进行中</option>
+            <option value="completed">已完成</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已停止</option>
+          </AdminSelect>
+        </fieldset>
+        <div className="rounded-xl border bg-card">
+          <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-t-xl border-b bg-card px-2 py-1.5 sm:px-4">
+            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+              <span className="inline-flex size-9 items-center justify-center">
+                <Checkbox checked={allSelected ? true : selectedIds.length ? 'indeterminate' : false}
+                  disabled={locked || !visibleLogs.length} onCheckedChange={toggleAll} aria-label="全选当前列表" />
               </span>
-              <span className="mt-1 block truncate text-xs text-muted-foreground tabular-nums">{new Date(log.created_at).toLocaleString()} · {log.task_id || log.id}</span>
-              {log.error_message && <span className="mt-1 block truncate text-xs text-destructive">{log.error_message}</span>}
-            </button>
-            <div className="relative z-10 shrink-0">
-              {log.preview ? <OutputPreview preview={log.preview} onClick={() => void openPreview(log)} /> : <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />}
-            </div>
+              {selectedIds.length ? <span className="tabular-nums">已选 {selectedIds.length} 条{selectedIds.length === batchLimit && '（已达上限）'}</span> : '全选'}
+            </label>
+            {selectedIds.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="ghost" disabled={locked} onClick={() => setSelectedIds([])}>取消选择</Button>
+                <Button size="sm" variant="outline" disabled={locked} onClick={() => void downloadSelected()}>
+                  <Download className="size-4" />{busy === 'download' ? '打包中…' : '批量下载'}
+                </Button>
+                <Button size="sm" variant="outline" className="text-destructive-soft hover:bg-destructive-surface hover:text-destructive-soft"
+                  disabled={locked} onClick={() => void deleteSelected()}>
+                  <Trash2 className="size-4" />{busy === 'delete' ? '删除中…' : '永久删除'}
+                </Button>
+              </div>
+            ) : (
+              <span role="status" className="pr-2 text-xs text-muted-foreground tabular-nums">
+                {filtered && `匹配 ${visibleLogs.length} 条 · `}已加载 {logs.length} 条
+              </span>
+            )}
           </div>
-        })}</div>
-        {!logs.length && !loading && <p className="p-10 text-center text-sm text-muted-foreground">暂无请求</p>}
-        {hasMore && <Button className="mt-4 w-full" variant="outline" disabled={loading || Boolean(busy)} onClick={() => void list(true)}>加载更多请求</Button>}
-      </CardContent></Card>}
+          <ul className="divide-y" aria-label="请求记录" aria-busy={loading}>
+            {visibleLogs.map(log => {
+              const status = log.task?.status || log.status
+              const message = log.task?.error?.message || log.error_message
+              const checked = selected.has(log.id)
+              return <li key={log.id} className={cn('flex min-w-0 items-center gap-2 px-2 py-2 transition-colors hover:bg-muted/50 sm:gap-3 sm:px-4', checked && 'bg-muted/60')}>
+                <label className="inline-flex h-11 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted">
+                  <Checkbox checked={checked} disabled={locked || (!checked && selectedIds.length >= batchLimit)} onCheckedChange={() => toggleSelected(log.id)} aria-label={`选择 ${log.model_id} ${log.id}`} />
+                </label>
+                <a href={routeHash({ page: 'logs', taskId: requestPrefix + log.id })}
+                  onClick={event => {
+                    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+                    event.preventDefault()
+                    if (!busy) navigateToTask(requestPrefix + log.id)
+                  }}
+                  aria-disabled={Boolean(busy)} aria-label={`打开 ${log.model_id} 请求详情，${stateLabel(status)}，${log.id}`}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-4">
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span title={log.model_id} className="max-w-full truncate text-sm font-medium">{log.model_id}</span>
+                      <RequestStatus status={status} />
+                      <span className="text-xs text-muted-foreground">{log.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
+                    </span>
+                    <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground sm:flex-nowrap">
+                      <time dateTime={log.created_at} className="tabular-nums sm:shrink-0">{new Date(log.created_at).toLocaleString()}</time>
+                      <span className="truncate" title={log.task_id || log.id}>{log.task_id || log.id}</span>
+                    </span>
+                    {message && <span className="mt-1 block truncate text-xs text-destructive-soft" title={message}>{message}</span>}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
+                    <span className="sr-only sm:not-sr-only">详情</span>
+                    <ChevronRight aria-hidden="true" className="size-4" />
+                  </span>
+                </a>
+                {log.preview && <OutputPreview preview={log.preview} onClick={() => openPreview(log)} />}
+              </li>
+            })}
+          </ul>
+          {loading && !logs.length && <p role="status" className="py-10 text-center text-sm text-muted-foreground">正在读取请求记录…</p>}
+          {!visibleLogs.length && !loading && !error && (
+            <EmptyList filtered={filtered} onReset={resetFilters}>暂无请求记录。提交生成任务后，可在这里查看请求详情。</EmptyList>
+          )}
+          {hasMore && <div className="flex justify-center border-t p-3">
+            <Button variant="ghost" disabled={locked} onClick={() => void list(true)}>{loading ? '加载中…' : '加载更多请求'}</Button>
+          </div>}
+        </div>
+      </div>}
     </div>
-    <OutputDialog log={previewLog} detail={previewDetail} loading={previewLoading} error={previewError} onOpenChange={open => { if (!open) { setPreviewLog(null); setPreviewDetail(null); setPreviewError('') } }} />
+    <OutputDialog log={previewLog} detail={previewDetail} loading={previewLoading} error={previewError} upscaleModel={upscaleModel} upscaling={upscaling} upscalePreset={upscalePreset} onUpscalePresetChange={setUpscalePreset} onUpscale={(output, sourceTaskId) => void upscaleOutput(output, sourceTaskId)} onEditRegenerate={onEditRegenerate} onOpenChange={open => { if (!open) { setPreviewLog(null); setPreviewDetail(null); setPreviewError('') } }} />
     {confirmDialog}
   </>
 }

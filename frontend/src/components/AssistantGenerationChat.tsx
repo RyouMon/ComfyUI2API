@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type RefObject } from 'react'
 import {
   AuiIf,
   AssistantRuntimeProvider,
@@ -25,8 +25,8 @@ import { toast } from 'sonner'
 import { stateLabel, terminal, type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
-import { apiModelId, attachmentFile, generationBody, legacySubmission, promptText } from '@/lib/chat-generation'
-import { compatibleMediaMode, configDefaults, mediaLimit, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '@/lib/generation-input'
+import { apiModelId, attachmentFile, buildUpscaleSubmission, generationBody, legacySubmission, promptText, submissionFromRequestDetail } from '@/lib/chat-generation'
+import { compatibleMediaMode, configDefaults, findVideoUpscaleModel, isVideoUpscaleModel, mediaLimit, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '@/lib/generation-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -36,9 +36,12 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
 type MediaKind = 'image' | 'video' | 'audio'
+type PendingDraft = { id: string; detail: any }
 type AssistantGenerationChatProps = {
   models: GenerationModel[]
   maxMediaBytes: number
+  pendingDraft?: PendingDraft | null
+  onConsumePendingDraft?: (id: string) => void
   onOpenTask: (id: string) => void
   onOpenSettings: () => void
 }
@@ -112,6 +115,7 @@ function readDataUrl(file: File, signal?: AbortSignal) {
   })
 }
 
+const ChatCapabilitiesContext = createContext<{ upscaleModel?: GenerationModel }>({})
 
 const MarkdownText = () => <MarkdownTextPrimitive />
 
@@ -190,7 +194,7 @@ function AssistantMessage() {
   return (
     <MessagePrimitive.Root className="flex w-full justify-start py-4">
       <div className="w-full min-w-0 max-w-[min(100%,860px)] space-y-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground"><div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"><Sparkles className="size-4" /></div><span className="shrink-0">ComfyUI2API</span>{meta?.modelName && <Badge variant="outline" data-model-label className="min-w-0 max-w-full justify-start whitespace-normal text-left leading-5 [overflow-wrap:anywhere]">{meta.modelName}</Badge>}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground"><div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"><Sparkles className="size-4" /></div><span className="shrink-0">ComfyUI2API</span>{meta?.modelName && <Badge variant="outline" data-model-label className="min-w-0 max-w-full justify-start whitespace-normal text-left leading-5 [overflow-wrap:anywhere]">{meta.modelName}</Badge>}{meta?.requestConfig?.extraMetadata?.action === 'upscale_2k' && <Badge variant="secondary">2K 超分</Badge>}</div>
         <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
         {persistedError && <p className="break-words text-sm text-destructive">任务创建失败：{persistedError}</p>}
         {meta && <TaskResult meta={meta} messageId={messageId} threadId={aui.threads.getState().mainThreadId} />}
@@ -221,11 +225,15 @@ function UserMessage() {
 }
 
 function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: string; threadId: string }) {
+  const { upscaleModel } = useContext(ChatCapabilitiesContext)
   const done = meta.status === 'completed'
   const failed = meta.status === 'failed'
   const cancelled = meta.status === 'cancelled'
   const active = !terminal(meta.status) && meta.status !== 'unknown'
+  const isUpscaleResult = meta.requestConfig?.extraMetadata?.action === 'upscale_2k' || meta.requestConfig?.resolution === '2K'
+  const canUpscale = done && Boolean(meta.videoUrl) && Boolean(upscaleModel) && !isUpscaleResult
   const [retrying, setRetrying] = useState(false)
+  const [upscaling, setUpscaling] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
@@ -264,6 +272,12 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
       {!active && meta.syncError && <p className="break-words text-sm text-warning">{meta.syncError}</p>}
       {meta.cancelRequested && !terminal(meta.status) && <p className="text-xs text-muted-foreground">正在停止此任务…</p>}
       <div className="flex flex-wrap gap-2">
+        {canUpscale && <Button variant="outline" size="sm" disabled={upscaling} title={`使用 ${upscaleModel?.name || '2K 超分模型'} 对当前视频进行保真 2K 超分`} onClick={() => {
+          setUpscaling(true)
+          const videoName = meta.outputs?.find(output => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`
+          window.dispatchEvent(new CustomEvent('media-gateway:upscale-video', { detail: { threadId, sourceTaskId: meta.taskId, videoUrl: meta.videoUrl, videoName } }))
+          window.setTimeout(() => setUpscaling(false), 600)
+        }}><Sparkles className="size-3.5" />{upscaling ? '正在提交…' : '超分 2K'}</Button>}
         {failed && meta.taskId && <Button variant="outline" size="sm" disabled={retrying} title="从失败断点继续生成，复用已理解的素材与提示词" onClick={() => void handleRetry()}><RefreshCw className={cn('size-3.5', retrying && 'animate-spin')} />{retrying ? '正在重试…' : '重试生成'}</Button>}
         {meta.taskId && <Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-task', { detail: meta.taskId }))}><FolderCog className="size-3.5" />查看任务详情</Button>}
         {!terminal(meta.status) && Boolean(meta.taskId || meta.requestConfig) && <Button variant="ghost" size="sm" disabled={meta.cancelRequested} onClick={() => void chatJobs.stop(threadId, messageId)}><CircleStop className="size-3.5" />停止</Button>}
@@ -415,7 +429,7 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
         <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild><button type="button" aria-label="添加素材" title={modelMediaAccept(model) ? "添加素材" : "当前模型不支持参考素材"} className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45"><Plus className="size-5" /></button></ComposerPrimitive.AddAttachment>
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1"><ComposerPrimitive.Attachments>{({ attachment }) => <AttachmentPreview attachment={attachment} removable incompatible={unsupported.some(item => item.id === attachment.id)} incompatibleReason={attachmentIssue(attachment)} />}</ComposerPrimitive.Attachments></div>
       </div>
-      <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder="输入想法、剧本或上传参考素材…" className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-base leading-7 outline-none placeholder:text-muted-foreground/80 sm:px-6 sm:text-[15px]" />
+      <ComposerPrimitive.Input ref={inputRef} autoFocus submitMode={issue ? "none" : "ctrlEnter"} aria-describedby={issue && hasDraft ? "composer-media-error" : undefined} placeholder={isVideoUpscaleModel(model) ? "可选：补充超分保真要求（留空按默认 2K 保真策略处理），直接拖入或添加待超分视频…" : "输入想法、剧本或上传参考素材…"} className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-base leading-7 outline-none placeholder:text-muted-foreground/80 sm:px-6 sm:text-[15px]" />
       {dropError && <div role="alert" className="mx-4 mb-3 rounded-2xl border border-destructive-border bg-destructive-surface px-3 py-2 text-xs leading-5 text-destructive-soft">{dropError}</div>}
       {issue && hasDraft && <div id="composer-media-error" role="alert" className="mx-4 mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-destructive-border bg-destructive-surface px-3 py-2.5 text-xs">
         <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive-soft"><AlertCircle className="size-3.5" /></span>
@@ -436,9 +450,85 @@ function ChatComposer({ models, config, setConfig, inputRef, maxMediaBytes }: { 
   )
 }
 
-function ChatRuntimeBridge({ models, setConfig, onNotice }: { models: GenerationModel[]; setConfig: (patch: Partial<ChatConfig>) => void; onNotice: (message: string) => void }) {
+function ChatRuntimeBridge({
+  models,
+  maxMediaBytes,
+  chatLoaded,
+  pendingDraft,
+  onConsumePendingDraft,
+  selectThreadForDraft,
+  restoreConfig,
+  focusComposer,
+  onNotice,
+}: {
+  models: GenerationModel[]
+  maxMediaBytes: number
+  chatLoaded: boolean
+  pendingDraft?: PendingDraft | null
+  onConsumePendingDraft?: (id: string) => void
+  selectThreadForDraft: (preferredSessionId?: string) => string
+  restoreConfig: (config: ChatConfig) => void
+  focusComposer: () => void
+  onNotice: (message: string) => void
+}) {
   const aui = useAui()
   const busyRef = useRef(false)
+  const upscaleBusyRef = useRef(false)
+  const handledDraftIdRef = useRef('')
+  const aliveRef = useRef(true)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (!chatLoaded || !pendingDraft || handledDraftIdRef.current === pendingDraft.id) return
+    const draft = pendingDraft
+    handledDraftIdRef.current = draft.id
+    onConsumePendingDraft?.(draft.id)
+    void (async () => {
+      const saved = submissionFromRequestDetail(draft.detail, models)
+      selectThreadForDraft(saved.sessionId)
+      if (saved.modelAvailable) {
+        const { promptOverride: _override, extraMetadata: _extra, ...restConfig } = saved.config
+        restoreConfig(restConfig)
+      }
+      onNotice('正在从请求记录恢复提示词、参数和素材…')
+      const loadedFiles: File[] = []
+      let failedMediaCount = 0
+      for (const attachment of saved.attachments) {
+        try {
+          loadedFiles.push(await attachmentFile(attachment))
+        } catch {
+          failedMediaCount += 1
+        }
+      }
+      if (!aliveRef.current || handledDraftIdRef.current !== draft.id) return
+      await aui.composer.clearAttachments()
+      for (const file of loadedFiles) {
+        if (!aliveRef.current || handledDraftIdRef.current !== draft.id) return
+        try {
+          await aui.composer.addAttachment(file)
+        } catch {
+          failedMediaCount += 1
+        }
+      }
+      if (!aliveRef.current || handledDraftIdRef.current !== draft.id) return
+      aui.composer.setText(saved.prompt)
+      const warnings: string[] = []
+      if (!saved.modelAvailable) warnings.push(`原模型（${saved.requestedModelId || '未知'}）已停用或删除，请重新选择模型`)
+      const totalMissing = saved.missingMediaCount + failedMediaCount
+      if (totalMissing > 0) warnings.push(`${totalMissing} 份历史素材未保存或无法读取，请按需重新添加`)
+      const notice = warnings.length
+        ? `已恢复提示词与可用参数；${warnings.join('；')}。调整后点击“生成”。`
+        : '已从请求记录恢复提示词、参数和素材。可以调整参数后点击“生成”。'
+      onNotice(notice)
+      toast.success('已填入对话输入框', { description: warnings.length ? warnings.join('；') : '可调整参数后点击「生成」' })
+      window.setTimeout(() => focusComposer(), 60)
+    })()
+  }, [aui, chatLoaded, focusComposer, models, onConsumePendingDraft, onNotice, pendingDraft, restoreConfig, selectThreadForDraft])
+
   useEffect(() => {
     let disposed = false
     const handleRegenerate = async (event: Event) => {
@@ -460,26 +550,71 @@ function ChatRuntimeBridge({ models, setConfig, onNotice }: { models: Generation
         const files = await Promise.all(saved.attachments.map(attachment => attachmentFile(attachment as CompleteAttachment)))
         // Never fill another conversation if the user navigated while attachments were loading.
         if (disposed || aui.threads.getState().mainThreadId !== threadId) return
-        if (saved.config) setConfig(saved.config)
+        if (saved.config) {
+          const { promptOverride: _override, extraMetadata: _extra, ...restConfig } = saved.config
+          restoreConfig(restConfig)
+        }
         await aui.composer.clearAttachments()
         for (const file of files) {
           if (disposed || aui.threads.getState().mainThreadId !== threadId) return
           await aui.composer.addAttachment(file)
         }
-        aui.composer.setText(saved.prompt)
+        aui.composer.setText(saved.config?.extraMetadata?.action === 'upscale_2k' ? '' : saved.prompt)
         onNotice(saved.config ? '已恢复原始提示词、参数和素材。可以修改后点击“生成”。' : '已恢复原始提示词和素材；这条旧记录未保存模型参数，请核对后生成。')
       } catch (error) {
         if (!disposed) onNotice(`恢复输入失败：${error instanceof Error ? error.message : String(error)}`)
       } finally { busyRef.current = false }
     }
+    const handleUpscale = async (event: Event) => {
+      if (upscaleBusyRef.current) return
+      const { threadId, sourceTaskId, videoUrl, videoName } = (event as CustomEvent<{ threadId: string; sourceTaskId?: string; videoUrl?: string; videoName?: string }>).detail || {}
+      if (!threadId || !videoUrl || aui.threads.getState().mainThreadId !== threadId) return
+      const upscaleModel = findVideoUpscaleModel(models)
+      if (!upscaleModel) {
+        toast.error('尚未启用 2K 视频超分模型', { description: '请先在设置 → 生成模型中添加并启用 2K 超分模型。' })
+        return
+      }
+      upscaleBusyRef.current = true
+      let responseId = ''
+      try {
+        const submission = buildUpscaleSubmission({
+          threadId,
+          sourceVideoUrl: videoUrl,
+          sourceVideoName: videoName || `${sourceTaskId || 'video'}.mp4`,
+          sourceTaskId,
+          model: upscaleModel,
+        })
+        generationBody(submission.user, submission.config, models, maxMediaBytes)
+        responseId = submission.assistant.id
+        chatJobs.claimLocalSubmission(threadId, responseId)
+        onNotice('')
+        await chatStore.appendPair(threadId, submission.user, submission.assistant)
+        try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId) } catch { /* Selection stays in memory. */ }
+        void chatJobs.tick()
+        toast.success(`已提交 ${submission.config.resolution} 超分任务`, { description: `使用 ${upscaleModel.name} 保真处理原视频` })
+      } catch (error) {
+        if (responseId) chatJobs.releaseLocalSubmission(threadId, responseId)
+        const message = error instanceof Error ? error.message : String(error)
+        onNotice(`未提交超分：${message}`)
+        toast.error('提交 2K 超分失败', { description: message })
+      } finally {
+        upscaleBusyRef.current = false
+      }
+    }
     window.addEventListener('media-gateway:regenerate', handleRegenerate)
-    return () => { disposed = true; window.removeEventListener('media-gateway:regenerate', handleRegenerate) }
-  }, [aui, models, onNotice, setConfig])
+    window.addEventListener('media-gateway:upscale-video', handleUpscale)
+    return () => {
+      disposed = true
+      window.removeEventListener('media-gateway:regenerate', handleRegenerate)
+      window.removeEventListener('media-gateway:upscale-video', handleUpscale)
+    }
+  }, [aui, maxMediaBytes, models, onNotice, restoreConfig])
   return null
 }
 
-export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOpenTask, onOpenSettings }: AssistantGenerationChatProps) {
+export function AssistantGenerationChat({ models: allModels, maxMediaBytes, pendingDraft, onConsumePendingDraft, onOpenTask, onOpenSettings }: AssistantGenerationChatProps) {
   const models = useMemo(() => allModels.filter((model) => model.enabled && model.capabilities?.modes?.length), [allModels])
+  const upscaleModel = useMemo(() => findVideoUpscaleModel(models), [models])
   const [config, setConfigState] = useState<ChatConfig>(() => configDefaults(models.find((model) => model.id === 'minimaxh3-context-ir') || models[0]))
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const focusComposer = useCallback(() => composerInputRef.current?.focus({ preventScroll: true }), [])
@@ -495,6 +630,11 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   const setConfig = useCallback((patch: Partial<ChatConfig>) => setConfigState(current => {
     const next = { ...current, ...((patch.modelId || patch.irProviderId) ? { apiModelId: undefined } : {}), ...patch }
     return patch.modelId ? reconcileGenerationConfig(next, models.find(model => model.id === patch.modelId), models.find(model => model.id === current.modelId)) : next
+  }), [models])
+  const restoreConfig = useCallback((nextConfig: ChatConfig) => setConfigState(current => {
+    const targetModel = models.find(model => model.id === nextConfig.modelId)
+    if (!targetModel) return current
+    return reconcileGenerationConfig({ ...current, ...nextConfig, modelId: targetModel.id, apiModelId: undefined }, targetModel)
   }), [models])
   const selectedModel = models.find((model) => model.id === config.modelId) || models[0]
   useEffect(() => {
@@ -519,6 +659,21 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
     draftThreadIds.current.add(id)
     return id
   }, [])
+  const selectThreadForDraft = useCallback((preferredSessionId?: string) => {
+    const snapshot = chatStore.getSnapshot()
+    let chosen = ''
+    if (preferredSessionId && snapshot.threads.some(thread => thread.id === preferredSessionId && !thread.deleted)) {
+      chosen = preferredSessionId
+    } else if (threadId && !(snapshot.messages[threadId]?.length)) {
+      chosen = threadId
+    } else {
+      chosen = makeDraftThread()
+    }
+    initializedThread.current = true
+    setThreadId(chosen)
+    try { window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, chosen) } catch { /* Selection stays in memory. */ }
+    return chosen
+  }, [makeDraftThread, threadId])
   useEffect(() => {
     chatJobs.configure(models, maxMediaBytes)
     void chatStore.open().then(() => { chatStore.startSync(); chatJobs.start() }).catch(error => setRegenerateNotice(String(error)))
@@ -600,8 +755,19 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
   if (!models.length) return <div className="mx-auto w-full max-w-3xl py-8"><Card><CardHeader><CardTitle>还没有可用的生成模型</CardTitle><CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription></CardHeader><CardContent><Button onClick={onOpenSettings}><Settings2 className="size-4" />打开设置</Button></CardContent></Card></div>
 
   return (
+    <ChatCapabilitiesContext.Provider value={{ upscaleModel }}>
     <AssistantRuntimeProvider runtime={runtime}>
-      <ChatRuntimeBridge models={models} setConfig={setConfig} onNotice={setRegenerateNotice} />
+      <ChatRuntimeBridge
+        models={models}
+        maxMediaBytes={maxMediaBytes}
+        chatLoaded={state.loaded}
+        pendingDraft={pendingDraft}
+        onConsumePendingDraft={onConsumePendingDraft}
+        selectThreadForDraft={selectThreadForDraft}
+        restoreConfig={restoreConfig}
+        focusComposer={focusComposer}
+        onNotice={setRegenerateNotice}
+      />
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {(regenerateNotice || state.error) && <div className="shrink-0 border-b border-primary/15 bg-primary/5 px-4 py-2 text-xs text-primary" role="status">{regenerateNotice || state.error}</div>}
         <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{ '--sidebar-width': '15rem' } as React.CSSProperties}>
@@ -624,5 +790,6 @@ export function AssistantGenerationChat({ models: allModels, maxMediaBytes, onOp
         </SidebarProvider>
       </div>
     </AssistantRuntimeProvider>
+    </ChatCapabilitiesContext.Provider>
   )
 }

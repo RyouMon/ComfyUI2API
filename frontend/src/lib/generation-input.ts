@@ -7,6 +7,14 @@ const kinds: MediaKind[] = ['image', 'video', 'audio']
 const labels = { image: '图片', video: '视频', audio: '音频' }
 export const mediaLimit = (mode: Mode, kind: MediaKind) => mode[`${kind}s` as 'images' | 'videos' | 'audios'] ?? 0
 
+export function isVideoUpscaleModel(model?: GenerationModel): boolean {
+  return Boolean(model && model.config_json?.media_type !== 'image' && model.config_json?.role === 'video_upscale')
+}
+
+export function findVideoUpscaleModel(models: GenerationModel[]): GenerationModel | undefined {
+  return models.find(model => model.enabled && isVideoUpscaleModel(model) && Boolean(model.capabilities?.modes?.length))
+}
+
 export function modelMediaAccept(model?: GenerationModel) {
   return kinds.filter(kind => model?.capabilities?.modes.some(mode => mediaLimit(mode, kind) > 0)).map(kind => `${kind}/*`).join(',')
 }
@@ -22,7 +30,7 @@ export function configDefaults(model?: GenerationModel): ChatConfig {
   return {
     modelId: model?.id || '',
     irProviderId: model?.ir_llms?.[0]?.id,
-    contextIR: true,
+    contextIR: model?.config_json?.default_context_ir !== undefined ? Boolean(model.config_json.default_context_ir) : true,
     modeId: caps?.defaults.mode || caps?.modes[0]?.id || '',
     ratio: defaultGenerationRatio(caps),
     resolution: caps?.defaults.resolution || caps?.resolutions[0] || '',
@@ -37,6 +45,7 @@ export function configDefaults(model?: GenerationModel): ChatConfig {
 export function reconcileGenerationConfig(config: ChatConfig, model?: GenerationModel, previousModel?: GenerationModel): ChatConfig {
   const caps = model?.capabilities
   if (!model || !caps) return config
+  const switchedModel = Boolean(previousModel && previousModel.id !== model.id) || (Boolean(config.modelId) && config.modelId !== model.id)
   const previousMode = previousModel?.capabilities?.modes.find(mode => mode.id === config.modeId)
   const mode = caps.modes.find(mode => mode.id === config.modeId)
     || (previousMode && (previousMode.first_frame || previousMode.last_frame || previousMode.requires_visual) ? caps.modes.find(mode => mode.id === 'reference') : undefined)
@@ -47,11 +56,15 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
     if (!limits) return value
     return Math.min(Math.floor(limits.max / limits.step) * limits.step, Math.max(Math.ceil(limits.min / limits.step) * limits.step, Math.round(value / limits.step) * limits.step))
   }
+  const nextContextIR = switchedModel
+    ? (model.config_json?.default_context_ir !== undefined ? Boolean(model.config_json.default_context_ir) : true)
+    : config.contextIR
   return {
     ...config,
     modelId: model.id,
     irProviderId: providerId,
-    apiModelId: config.modelId !== model.id || (previousModel && previousModel.id !== model.id) || providerId !== config.irProviderId ? undefined : config.apiModelId,
+    apiModelId: switchedModel || providerId !== config.irProviderId ? undefined : config.apiModelId,
+    contextIR: nextContextIR,
     modeId: mode?.id || '',
     ratio: caps.ratios.includes(config.ratio) ? config.ratio : defaultGenerationRatio(caps),
     resolution: caps.resolutions.includes(config.resolution) ? config.resolution : caps.defaults.resolution || caps.resolutions[0],
@@ -60,6 +73,7 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
     width: dimension(config.width), height: dimension(config.height),
     n: config.n && Number.isInteger(config.n) && config.n >= (caps.n?.min || 1) && config.n <= (caps.n?.max || 1) ? config.n : caps.n?.default || 1,
     outputFormat: caps.output_formats?.includes(config.outputFormat || '') ? config.outputFormat : caps.output_formats?.[0] || 'png',
+    ...(switchedModel ? { parameters: undefined, promptOverride: undefined, extraMetadata: undefined } : {}),
   }
 }
 
@@ -79,7 +93,10 @@ export function validateGenerationMedia(model: GenerationModel | undefined, mode
   const imageCount = media.filter(item => item.kind === 'image').length
   const required = Number(Boolean(mode.first_frame)) + Number(Boolean(mode.last_frame))
   if (imageCount < required) return `“${mode.label}”需要 ${required} 张图片，当前已添加 ${imageCount} 张。`
-  if (mode.requires_visual && !media.some(item => item.kind === 'image' || item.kind === 'video')) return mode.videos > 0 ? '请添加至少一张参考图片或一个参考视频。' : '请添加至少一张参考图片，或切换到文本生成。'
+  if (mode.requires_visual && !media.some(item => item.kind === 'image' || item.kind === 'video')) {
+    if (mode.videos > 0 && mode.images === 0) return '请添加需要超分的视频。'
+    return mode.videos > 0 ? '请添加至少一张参考图片或一个参考视频。' : '请添加至少一张参考图片，或切换到文本生成。'
+  }
 }
 
 export function compatibleMediaMode(model: GenerationModel | undefined, modeId: string, media: MediaReference[]) {

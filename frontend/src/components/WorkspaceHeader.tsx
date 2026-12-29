@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { LogOut, MessageCircle, Settings } from 'lucide-react'
 import { AppMark } from './AppMark'
 import { ThemeToggle } from './ThemeToggle'
@@ -7,11 +8,12 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/t
 interface WorkspaceHeaderProps {
   title: string
   isChat: boolean
+  navigationTrigger?: ReactNode
   onSwitchWorkspace: () => void
   onLogout: () => void
 }
 
-export function WorkspaceHeader({ title, isChat, onSwitchWorkspace, onLogout }: WorkspaceHeaderProps) {
+export function WorkspaceHeader({ title, isChat, navigationTrigger, onSwitchWorkspace, onLogout }: WorkspaceHeaderProps) {
   const destination = isChat ? '设置' : '返回对话'
   const SwitchIcon = isChat ? Settings : MessageCircle
 
@@ -19,7 +21,8 @@ export function WorkspaceHeader({ title, isChat, onSwitchWorkspace, onLogout }: 
     <header className="relative z-40 h-16 shrink-0 border-b bg-background/85 backdrop-blur-md supports-[backdrop-filter]:bg-background/75">
       <div className="workspace-frame flex h-full items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <AppMark className="size-8 sm:size-9" />
+          {navigationTrigger}
+          <AppMark className={isChat ? "size-8 sm:size-9" : "hidden size-9 lg:block"} />
           <div className="min-w-0 sm:flex sm:items-center sm:gap-4">
             <span className="block truncate text-sm font-semibold leading-5">ComfyUI2API</span>
             <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border sm:block" />

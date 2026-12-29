@@ -24,6 +24,41 @@ export function normalizeProviderModels(value: unknown): ProviderModel[] {
   })
 }
 
+// Compare only the editable values, including incomplete model rows. The API omits
+// unchanged secrets and may omit defaults or mirror the model list in config_json.
+export function providerEditorFields(value: Record<string, unknown>) {
+  const config = value.config_json as Record<string, unknown> | undefined
+  const models = Array.isArray(value.models) && value.models.length ? value.models : [value.model]
+  return {
+    id: stringValue(value.id),
+    name: stringValue(value.name),
+    base_url: stringValue(value.base_url),
+    chat_path: stringValue(value.chat_path),
+    api_key: stringValue(value.api_key),
+    enabled: value.enabled !== false,
+    proxy_url: stringValue(config?.proxy_url),
+    tls_verify: config?.tls_verify !== false,
+    models: normalizeProviderModels(models),
+  }
+}
+
+export function validateProviderModels(models: ProviderModel[]): { index: number; message: string } | null {
+  const seen = new Map<string, number>()
+  for (const [index, item] of models.entries()) {
+    const id = item.model.trim()
+    if (!id) {
+      if (item.name.trim() || item.max_tokens != null || item.context_length != null) {
+        return { index, message: `请填写第 ${index + 1} 行的模型 ID，或移除此行。` }
+      }
+      continue
+    }
+    const first = seen.get(id)
+    if (first !== undefined) return { index, message: `模型 ID 与第 ${first + 1} 行重复，请修改或移除此行。` }
+    seen.set(id, index)
+  }
+  return seen.size ? null : { index: 0, message: '请至少填写一个模型 ID。' }
+}
+
 export function providerModelsForSave(value: unknown): ProviderModel[] {
   return normalizeProviderModels(value)
     .map((item) => ({
