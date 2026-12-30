@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from comfyui2api.services.admin import AdminStore
+from comfyui2api.workflows.variants import variants
 from tests.support.factories import setup_ir
 
 
@@ -32,11 +35,6 @@ def test_should_validate_selection_when_migrating_legacy_provider_ids(service):
         ]
     finally:
         restored.close()
-
-
-import pytest
-
-from comfyui2api.workflows.variants import variants
 
 
 @pytest.fixture(autouse=True)

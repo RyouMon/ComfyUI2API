@@ -28,8 +28,10 @@ def test_should_stop_before_build_when_full_collection_fails(monkeypatch):
 
     def run(command, **kwargs):
         calls.append(command)
-        return SimpleNamespace(returncode=4)
+        return SimpleNamespace(returncode=4 if "pytest" in command else 0)
 
     monkeypatch.setattr(verify.subprocess, "run", run)
     assert verify.main() == 4
-    assert len(calls) == 1 and "--verify-collection" in calls[0]
+    assert len(calls) == 2
+    assert calls[0][2:] == ["ruff", "check", "src", "scripts", "tests"]
+    assert "--verify-collection" in calls[1]

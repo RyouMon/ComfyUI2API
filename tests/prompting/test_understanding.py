@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from comfyui2api.core.config import Settings
+from comfyui2api.prompting.understanding import (
+    MediaUnderstanding,
+    UnderstandingError,
+    frame_times,
+)
 from tests.support.assertions import wait_task
 from tests.support.factories import png_data_url
 
@@ -223,17 +231,6 @@ def test_should_isolate_cached_results_when_vision_model_changes(env):
     )
     assert t2["status"] == "completed", t2
     assert len(llm.vision_calls) == 2
-
-
-import shutil
-import subprocess
-
-from comfyui2api.core.config import Settings
-from comfyui2api.prompting.understanding import (
-    MediaUnderstanding,
-    UnderstandingError,
-    frame_times,
-)
 
 
 class StubAdmin:

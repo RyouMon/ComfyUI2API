@@ -5,7 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from comfyui2api.workflows.builder import EXPECTED_TEMPLATE_SHA256, _sha256, build_graph
+from comfyui2api.workflows.builder import (
+    EXPECTED_TEMPLATE_SHA256,
+    _sha256,
+    build_graph,
+    order_custom_combo_inputs,
+)
 from comfyui2api.workflows.normalization import VideoRequest, normalize_video_request
 from tests.support.settings import TEMPLATE, make_settings
 
@@ -112,9 +117,6 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 make_settings(Path(tempfile.gettempdir())),
             )
-
-
-from comfyui2api.workflows.builder import order_custom_combo_inputs
 
 
 def test_should_load_combo_options_when_restoring_custom_selection():

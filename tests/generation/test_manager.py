@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -9,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import pytest
 
 from comfyui2api.clients.comfyui import ComfyUIClient
 from comfyui2api.generation.manager import TaskManager
@@ -222,11 +224,6 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 comfy.release_submit.set()
                 await manager.stop()
-
-
-import sqlite3
-
-import pytest
 
 
 @pytest.mark.anyio

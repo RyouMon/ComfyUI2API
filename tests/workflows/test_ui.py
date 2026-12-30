@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import copy
 import json
+from uuid import UUID
 
 import pytest
 
 from comfyui2api.workflows.images import build_image_graph
+from comfyui2api.workflows.ui import api_graph_to_ui_workflow
+from tests.support.settings import TEMPLATE
+from tests.support.ui_workflow import _assert_workflow, _fixture, _sample_object_info
 
 
 @pytest.mark.parametrize(
@@ -41,14 +46,6 @@ def test_should_fill_image_sockets_when_references_have_explicit_order(
         "teal.png",
         "red.png",
     ]
-
-
-import copy
-from uuid import UUID
-
-from comfyui2api.workflows.ui import api_graph_to_ui_workflow
-from tests.support.settings import TEMPLATE
-from tests.support.ui_workflow import _assert_workflow, _fixture, _sample_object_info
 
 
 @pytest.mark.parametrize("name", ["offline", "sockets", "dynamic_combo", "layout"])

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from tests.support.instance_tls import GPU, ROUTE, TABLE
+
 
 def test_should_preserve_workflows_when_migrating_legacy_connections_twice(service):
     _, _, app = service
@@ -56,11 +60,6 @@ def test_should_preserve_workflows_when_migrating_legacy_connections_twice(servi
         assert False, "workflow override must protect the instance"
     except ValueError:
         pass
-
-
-import pytest
-
-from tests.support.instance_tls import GPU, ROUTE, TABLE
 
 
 def test_should_preserve_explicit_tls_flag_when_patch_omits_tls(service):

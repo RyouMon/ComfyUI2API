@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from comfyui2api.clients.llm import OpenAICompatibleClient
 from comfyui2api.main import create_app
+from tests.support.provider_config import TABLE, URL, provider
 from tests.support.settings import make_settings
 
 
@@ -289,12 +292,6 @@ async def test_should_update_references_when_renaming_and_deleting_provider(
             admin.seed_defaults(settings)
             assert admin.get("llm_providers", "mbp-m5max-localai") is None
             assert admin.get("llm_providers", "local-huihui-qwen38-vision") is None
-
-
-from unittest.mock import AsyncMock
-
-from comfyui2api.clients.llm import OpenAICompatibleClient
-from tests.support.provider_config import TABLE, URL, provider
 
 
 @pytest.mark.parametrize(

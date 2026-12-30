@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from comfyui2api.clients.comfyui import ComfyUIClient
+from comfyui2api.clients.comfyui import ComfyUIClient, ComfyUIError
 from comfyui2api.generation.manager import TaskManager
 from comfyui2api.persistence.tasks import TaskStore
+from tests.support.factories import PNG, image_request
 from tests.support.fakes.cancellation import PID, TASK, Backend
 from tests.support.settings import make_settings
 
@@ -138,12 +140,6 @@ async def test_should_continue_confirmation_when_http_caller_disconnects(
     final = await asyncio.wait_for(observe(), timeout=2)
     assert final["cancellation"]["comfyui"]["state"] == "confirmed"
     assert attempts == [PID, PID]
-
-
-from unittest.mock import AsyncMock
-
-from comfyui2api.clients.comfyui import ComfyUIError
-from tests.support.factories import PNG, image_request
 
 
 @pytest.mark.parametrize(

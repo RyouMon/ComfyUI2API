@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import copy
 import unittest
 
+import pytest
+
+from comfyui2api.prompting.guides import presets
 from comfyui2api.prompting.skills.official import (
     SKILL_ID,
     read_official,
 )
+from comfyui2api.prompting.skills.packages import bundle, materialize, normalise
 from comfyui2api.prompting.skills.packages import bundle as skill_bundle
 from comfyui2api.services.admin import AdminStore
 
@@ -25,14 +30,6 @@ class OfficialH3SkillTests(unittest.TestCase):
         )
         self.assertIn("references/ref-en.txt", text)
         self.assertEqual(trace[0]["mode"], "Ref2VA")
-
-
-import copy
-
-import pytest
-
-from comfyui2api.prompting.guides import presets
-from comfyui2api.prompting.skills.packages import bundle, materialize, normalise
 
 
 def package():

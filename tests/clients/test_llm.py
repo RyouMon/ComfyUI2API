@@ -4,10 +4,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
+import pytest
 
-from comfyui2api.clients.llm import OpenAICompatibleClient
+from comfyui2api.clients.llm import LLMError, OpenAICompatibleClient
 from tests.support.fakes.llm import ContextIRTransport
 from tests.support.settings import make_settings
 
@@ -78,13 +80,6 @@ class LLMProtocolTests(unittest.IsolatedAsyncioTestCase):
             payload = transport.requests[0]
             self.assertEqual(payload["response_format"], {"type": "json_object"})
             self.assertNotIn("metadata", payload)
-
-
-from types import SimpleNamespace
-
-import pytest
-
-from comfyui2api.clients.llm import LLMError
 
 
 def test_should_use_configured_proxy_when_creating_client():

@@ -39,7 +39,16 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "--import-mode=importlib"
 
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+extend-exclude = ["src/comfyui2api/prompting/magi2/upstream"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
 [dependency-groups]
 dev = [
     "pytest>=8,<10",
+    "ruff==0.17.6",
 ]

@@ -6,11 +6,13 @@ import time
 from dataclasses import replace
 
 import httpx
+import pytest
 
 from comfyui2api.workflows.normalization import _workflow_items
 from tests.support.assertions import wait
 from tests.support.comfyui_instances import create
 from tests.support.factories import body
+from tests.support.instance_tls import GPU, ROUTE, TABLE
 
 
 def test_should_protect_secrets_and_references_when_editing_instances(service):
@@ -192,11 +194,6 @@ def test_should_cancel_on_original_connection_when_instance_was_edited(service):
         host == "workstation" and auth == "Bearer test-secret"
         for host, auth, _ in cancellation
     )
-
-
-import pytest
-
-from tests.support.instance_tls import GPU, ROUTE, TABLE
 
 
 @pytest.mark.parametrize(

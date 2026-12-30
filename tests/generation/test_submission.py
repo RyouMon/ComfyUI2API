@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
+from contextlib import closing
+from unittest.mock import AsyncMock
 
 import pytest
 
+from comfyui2api.clients.comfyui import ComfyOutput, ComfyUIClient, ComfyUIError
+from comfyui2api.generation.manager import TaskManager
+from comfyui2api.persistence.tasks import TaskStore
 from tests.support.assertions import wait_task
 from tests.support.settings import make_settings
 
@@ -47,15 +54,6 @@ def test_should_reuse_existing_output_when_backend_finished_before_retry(env):
         backend.submit_calls == 1
     )  # Harvested directly from /history/{pid}, no duplicate /prompt!
 
-
-import asyncio
-import sqlite3
-from contextlib import closing
-from unittest.mock import AsyncMock
-
-from comfyui2api.clients.comfyui import ComfyOutput, ComfyUIClient, ComfyUIError
-from comfyui2api.generation.manager import TaskManager
-from comfyui2api.persistence.tasks import TaskStore
 
 TASK_ID = "tsk_submission"
 
@@ -266,6 +264,7 @@ async def test_should_recheck_history_when_prompt_finishes_between_queries(job):
 @pytest.mark.parametrize("status", ["failed", "cancelled", "completed"])
 def test_should_stop_polling_when_task_becomes_terminal(status):
     from types import SimpleNamespace
+
     from comfyui2api.generation.submission import wait_for_outputs
 
     async def poll(pid, *, should_stop, **kwargs):

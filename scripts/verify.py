@@ -8,15 +8,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.quality.graph import scan
 from scripts.quality.layout import check_layout
 from scripts.quality.mirrors import check_tests
 from scripts.quality.ratchet import check, measure
 from scripts.quality.report import file_warnings, metric_summary
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
@@ -69,6 +70,7 @@ def main() -> int:
     if not npm:
         parser.error("npm not found")
     for command, cwd in (
+        ([sys.executable, "-m", "ruff", "check", "src", "scripts", "tests"], ROOT),
         ([sys.executable, "-m", "pytest", "-q", "-ra", "--verify-collection"], ROOT),
         ([npm, "test"], ROOT / "frontend"),
         ([npm, "run", "build"], ROOT / "frontend"),

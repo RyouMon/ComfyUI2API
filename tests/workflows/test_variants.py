@@ -4,8 +4,11 @@ import asyncio
 import json
 import threading
 
+import pytest
+
 from comfyui2api.workflows.variants import variant_id
 from tests.support.assertions import wait
+from tests.support.context_ir_switch import CONFIG, LOCAL, MODEL, generate
 from tests.support.factories import body, setup_ir
 
 
@@ -145,11 +148,6 @@ def test_should_accept_video_variant_when_querying_direct_catalog(service, monke
         == "local-test"
     )
     assert len(variant_id("a" * 120, "b" * 120)) == 120
-
-
-import pytest
-
-from tests.support.context_ir_switch import CONFIG, LOCAL, MODEL, generate
 
 
 @pytest.mark.parametrize(

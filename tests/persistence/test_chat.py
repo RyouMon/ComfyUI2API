@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -8,7 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from comfyui2api.main import create_app
+from comfyui2api.persistence.chat import chat_media_task_id
 from comfyui2api.services.admin import AdminStore
+from tests.support.factories import PNG_BYTES
 from tests.support.settings import make_settings
 
 
@@ -139,13 +143,6 @@ def test_should_merge_progress_and_stop_when_connections_write_concurrently(tmp_
     finally:
         peer.close()
         tab.close()
-
-
-import base64
-import json
-
-from comfyui2api.persistence.chat import chat_media_task_id
-from tests.support.factories import PNG_BYTES
 
 
 def test_should_store_media_on_disk_when_sharing_sessions_between_devices(tmp_path):

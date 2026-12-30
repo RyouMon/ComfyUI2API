@@ -6,6 +6,8 @@ from starlette.requests import Request
 
 from comfyui2api.schemas.images import ImageGenerationRequest
 from comfyui2api.services.task_queries import _detail_original_request
+from tests.support.assertions import wait
+from tests.support.factories import body
 
 
 def test_should_resolve_input_urls_when_details_contain_stored_files():
@@ -46,10 +48,6 @@ def test_should_resolve_input_urls_when_details_contain_stored_files():
     assert parsed.images[0].url.startswith(
         "http://gateway:18888/v1/tasks/tsk_detail/inputs/image-1"
     )
-
-
-from tests.support.assertions import wait
-from tests.support.factories import body
 
 
 def test_should_recover_visual_observations_when_ir_fails(service):

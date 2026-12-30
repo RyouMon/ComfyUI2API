@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import sqlite3
+
+import pytest
+
 from comfyui2api.services.admin import AdminStore
+from tests.support.factories import body
 
 
 def test_should_retain_newest_entries_when_logs_exceed_limit(tmp_path):
@@ -21,13 +26,6 @@ def test_should_retain_newest_entries_when_logs_exceed_limit(tmp_path):
         assert {ids[1], ids[2]} == present
     finally:
         store.close()
-
-
-import sqlite3
-
-import pytest
-
-from tests.support.factories import body
 
 
 @pytest.mark.parametrize("operation", ["INSERT", "UPDATE"])

@@ -20,7 +20,7 @@ uv run --locked python scripts/verify.py --metrics
 uv run --locked python scripts/verify.py --tighten
 git diff -- .quality-baseline.json
 
-# 完整检查，架构、pytest、前端测试、TypeScript 和 Vite 构建依次执行
+# 完整检查，架构、Ruff、pytest、前端测试、TypeScript 和 Vite 构建依次执行
 uv run --locked python scripts/verify.py
 ```
 
@@ -75,6 +75,8 @@ uv run --locked python scripts/verify.py
 本轮收尾扫描了 858 个 Python 函数和 1,268 个前端函数。四项最大值分别为 99、15、15、4。[基线](../../.quality-baseline.json) 的函数超限、旧目录、越层导入和循环边均为空。以 `--metrics` 的当前输出为准。函数按文件路径和限定名识别，同一作用域内的重名或匿名回调按出现顺序追加序号。
 
 检查先将工作树基线与 Git 基准比较，再与当前源码比较。首次引入基线的提交没有历史文件可对照，仍须与源码一致。后续新增例外、提高旧上限、同数替换越层依赖均会失败。函数缩短不能抵消新增分支。仅有改善时默认检查也会要求更新，`--tighten` 只接受收紧，任何退步均拒绝写入。达标或消失的项会删除。
+
+完整检查还使用锁定版本的 Ruff 扫描 `src/`、`scripts/` 和 `tests/`，覆盖导入位置与顺序、语法、未定义名称和未使用的导入等问题。固定的第三方文件单独校验。快速查看指标时可使用 `--metrics`，不会执行 Ruff 和测试。
 
 ## 模块职责与允许的依赖
 

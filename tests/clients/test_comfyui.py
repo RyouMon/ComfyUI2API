@@ -5,10 +5,20 @@ import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 import httpx
+import pytest
 
 from comfyui2api.clients.comfyui import ComfyUIClient
+from comfyui2api.workflows.builder import build_graph
+from tests.support.settings import TEMPLATE
+from tests.support.ui_workflow import (
+    _assert_workflow,
+    _fixture,
+    _sample_object_info,
+    _settings,
+)
 
 
 def settings(**overrides):
@@ -189,20 +199,6 @@ def test_should_allocate_distinct_client_ids_when_submitting_multiple_prompts():
         assert all(item.startswith("comfyui2api-") for item in seen)
 
     asyncio.run(run())
-
-
-from uuid import UUID
-
-import pytest
-
-from comfyui2api.workflows.builder import build_graph
-from tests.support.settings import TEMPLATE
-from tests.support.ui_workflow import (
-    _assert_workflow,
-    _fixture,
-    _sample_object_info,
-    _settings,
-)
 
 
 @pytest.mark.parametrize("supplied", [None, {}, {"id": "original", "nodes": []}])

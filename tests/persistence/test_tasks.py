@@ -3,7 +3,10 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from comfyui2api.persistence.tasks import TaskStore
 from comfyui2api.workflows.normalization import VideoRequest, normalize_video_request
@@ -51,11 +54,6 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(cancelled["cancellation"])
             finally:
                 store.close()
-
-
-from contextlib import closing
-
-import pytest
 
 
 @pytest.mark.parametrize(

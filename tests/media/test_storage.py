@@ -4,7 +4,8 @@ import base64
 import json
 
 from comfyui2api.media.storage import externalize_inline_media, task_input_path
-from tests.support.factories import PNG_BYTES
+from tests.support.assertions import wait
+from tests.support.factories import PNG_BYTES, body
 from tests.support.settings import make_settings
 
 
@@ -30,10 +31,6 @@ def test_should_write_inline_media_when_externalizing_task_request(tmp_path):
     )
     path = task_input_path(settings.task_dir("tsk_media"), transformed["images"][0])
     assert path.read_bytes() == PNG_BYTES
-
-
-from tests.support.assertions import wait
-from tests.support.factories import body
 
 
 def test_should_avoid_loopback_download_when_using_gateway_output(service):

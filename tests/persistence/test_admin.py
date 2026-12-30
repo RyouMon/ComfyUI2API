@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -85,9 +88,6 @@ def test_should_skip_removed_vision_provider_when_upgrading_database(
         admin.close()
 
 
-import json
-
-
 def test_should_preserve_configuration_when_default_model_was_removed(service):
     _, _, app = service
     admin = app.state.admin
@@ -101,10 +101,6 @@ def test_should_preserve_configuration_when_default_model_was_removed(service):
         admin.connection.execute("SELECT * FROM video_models ORDER BY id").fetchall()
         == before
     )
-
-
-import sqlite3
-from contextlib import closing
 
 
 @pytest.fixture

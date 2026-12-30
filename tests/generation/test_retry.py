@@ -4,6 +4,9 @@ import json
 
 import pytest
 
+from comfyui2api.clients.comfyui import ComfyUIClient
+from comfyui2api.generation.manager import TaskManager, TaskStateError
+from comfyui2api.persistence.tasks import TaskStore
 from tests.support.assertions import wait_task
 from tests.support.factories import png_data_url
 from tests.support.settings import make_settings
@@ -108,11 +111,6 @@ def test_should_resume_partial_batch_when_submission_receipt_is_uncertain(env):
     assert len(done["outputs"]) == 2
     assert len(llm.ir_calls) == 1
     assert len(backend.jobs) == 2
-
-
-from comfyui2api.clients.comfyui import ComfyUIClient
-from comfyui2api.generation.manager import TaskManager, TaskStateError
-from comfyui2api.persistence.tasks import TaskStore
 
 
 @pytest.fixture

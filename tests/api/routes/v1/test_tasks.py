@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 import httpx
 
 from comfyui2api.main import create_app
-from tests.support.factories import PNG_BYTES
+from tests.support.factories import PNG_BYTES, body
 from tests.support.fakes.comfyui import MockComfy
 from tests.support.settings import make_settings
 
@@ -73,11 +74,6 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 ) as client:
                     response = await client.post("/v1/videos/vid_missing/cancel")
                     self.assertEqual(response.status_code, 404)
-
-
-import time
-
-from tests.support.factories import body
 
 
 def test_should_target_explicit_cancel_when_subscriber_disconnects(service):

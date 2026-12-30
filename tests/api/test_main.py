@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.support.factories import body
+
 
 def test_should_exclude_legacy_routes_when_publishing_openapi(gateway):
     client, _ = gateway
@@ -22,9 +24,6 @@ def test_should_exclude_legacy_routes_when_publishing_openapi(gateway):
     assert client.post("/v1/videos", json={}).status_code == 404
     for prefix in ("/v1/videos/", "/v1/tasks/"):
         assert client.get(prefix + "missing/events").status_code == 404
-
-
-from tests.support.factories import body
 
 
 def test_should_reject_undeclared_parameters_when_validating_requests(service):
