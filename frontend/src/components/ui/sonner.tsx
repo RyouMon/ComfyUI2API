@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import { Toaster as Sonner } from 'sonner'
-import { useTheme } from '@/components/theme-provider'
+import { useTheme } from './theme-provider'
 
 export function Toaster({ settings = false }: { settings?: boolean }) {
   const { theme } = useTheme()

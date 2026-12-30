@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConfirmOptions } from '@/components/ui/confirm-dialog'
-import { readRoute, routeHash, type EditorNavigation, type Page, type Route } from './settings-route'
+import { readRoute, routeHash, type EditorNavigation, type Page, type Route } from '@/lib/settings-route'
 
 function warnBeforeUnload(event: BeforeUnloadEvent) {
   event.preventDefault()
@@ -32,12 +32,15 @@ export function useSettingsNavigation(confirm: (options: ConfirmOptions) => Prom
     })
   }, [confirm])
 
-  const commit = useCallback((next: Route, position: number) => {
-    index.current = position
-    current.current = next
-    setDirty(false)
-    setRoute(next)
-  }, [setDirty])
+  const commit = useCallback(
+    (next: Route, position: number) => {
+      index.current = position
+      current.current = next
+      setDirty(false)
+      setRoute(next)
+    },
+    [setDirty],
+  )
 
   useEffect(() => {
     history.replaceState({ ...history.state, settingsIndex: index.current }, '')
@@ -49,7 +52,10 @@ export function useSettingsNavigation(confirm: (options: ConfirmOptions) => Prom
         const accepted = await canLeave()
         if (position !== history.state?.settingsIndex) return
         // Return to the original entry on cancellation, leaving both history entries intact.
-        if (!accepted) { history.go(index.current - position); return }
+        if (!accepted) {
+          history.go(index.current - position)
+          return
+        }
       }
       if (routeHash(next) === routeHash(current.current)) index.current = position
       else commit(next, position)
@@ -77,16 +83,28 @@ export function useSettingsNavigation(confirm: (options: ConfirmOptions) => Prom
     else history.pushState(state, '', routeHash(next))
     commit(next, position)
   }
-  const navigate = (page: Page, taskId?: string) => { void go({ page, taskId }) }
+  const navigate = (page: Page, taskId?: string) => {
+    void go({ page, taskId })
+  }
   const navigation: EditorNavigation = {
     editor: route.editor,
-    onOpen: (mode, id = '') => { void go({ page: route.page, editor: { mode, id } }) },
+    onOpen: (mode, id = '') => {
+      void go({ page: route.page, editor: { mode, id } })
+    },
     onBack: () => navigate(route.page),
-    onDone: () => { void go({ page: route.page }, true) },
+    onDone: () => {
+      void go({ page: route.page }, true)
+    },
     onDirtyChange: setDirty,
   }
-  return { route, navigation, navigate, canLeave, reset: () => {
-    history.replaceState({ settingsIndex: index.current }, '', '#overview')
-    commit({ page: 'overview' }, index.current)
-  } }
+  return {
+    route,
+    navigation,
+    navigate,
+    canLeave,
+    reset: () => {
+      history.replaceState({ settingsIndex: index.current }, '', '#overview')
+      commit({ page: 'overview' }, index.current)
+    },
+  }
 }

@@ -305,3 +305,80 @@ test('pre-acceptance fail never overwrites a message that already received a tas
   assert.equal(finalMsg.metadata.custom.status, 'completed')
   assert.equal(finalMsg.metadata.custom.error, undefined)
 })
+
+test('stop from a peer preserves the pending 202 and cancels exactly once', async () => {
+  const { thread, user, assistant } = makePair()
+  const server = makeRemoteChatServer([thread], [user, assistant])
+  const meta = () => server.messages.get(thread.id + ':' + assistant.id).metadata.custom
+
+  const sent = Promise.withResolvers<void>()
+  const accepted = Promise.withResolvers<Response>()
+  const calls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    const path = String(input)
+    const result = server.handleChatApi(path, init)
+    if (result) return result
+    calls.push((init?.method ?? 'GET') + ' ' + path)
+    if (path === '/v1/images/generations') { sent.resolve(); return accepted.promise }
+    if (path === '/v1/tasks/t/cancel') return Response.json({ id: 't', status: 'cancelled', version: 2 })
+    if (path === '/v1/tasks/t') return Response.json({ id: 't', status: 'queued', version: 1 })
+    throw new Error('Unexpected fetch ' + path)
+  }
+
+  let now = 0
+  const stores = ['owner', 'peer'].map(id => new ChatStore(id, { remote: true }))
+  const [owner, peer] = stores.map(store => new ChatJobs({ store, now: () => now, pollIntervalMs: 60_000 }))
+  try {
+    await Promise.all(stores.map(store => store.open()))
+    for (const jobs of [owner, peer]) jobs.configure([imageModel], 10_000_000)
+    owner.claimLocalSubmission(thread.id, assistant.id)
+    owner.start()
+    peer.start()
+    await peer.tick()
+    await sent.promise
+    assert.deepEqual(calls, ['POST /v1/images/generations'])
+
+    now = 12_000 // Beyond the 10 s takeover window while the owner's response is pending.
+    await peer.stop(thread.id, assistant.id)
+    await peer.tick()
+
+    assert.notEqual(meta().status, 'cancelled')
+    assert.equal(meta().cancelRequested,true)
+    accepted.resolve(Response.json({ id: 't', status: 'queued', version: 1 }, { status: 202 }))
+    await owner.tick()
+    await peer.tick()
+    assert.equal(meta().taskId,'t')
+    assert.equal(meta().status,'cancelled')
+    assert.deepEqual(calls,['POST /v1/images/generations','POST /v1/tasks/t/cancel'])
+  } finally {
+    owner.stopAll()
+    peer.stopAll()
+    stores.forEach(store => store.close())
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('a stop before submission sends no generation request', async () => {
+  const {thread,user,assistant} = makePair()
+  const server = makeRemoteChatServer([thread],[user,assistant])
+  const calls: string[] = []
+  globalThis.fetch = async (input,init) => {
+    const result = server.handleChatApi(String(input),init)
+    if (result) return result
+    calls.push(String(input))
+    throw new Error('Unexpected fetch')
+  }
+  const store = new ChatStore('unsubmitted',{remote:true})
+  activeStores.push(store)
+  await store.open()
+  const jobs = new ChatJobs({store})
+  activeJobs.push(jobs)
+  jobs.configure([imageModel],10_000_000)
+  jobs.claimLocalSubmission(thread.id,assistant.id)
+  await jobs.stop(thread.id,assistant.id)
+  jobs.start()
+  await jobs.tick()
+  assert.equal(store.getMessage(thread.id,assistant.id)?.metadata.custom.status,'cancelled')
+  assert.deepEqual(calls,[])
+})

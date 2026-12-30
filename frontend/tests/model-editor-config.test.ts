@@ -40,10 +40,11 @@ test('a restored draft cannot re-enable IR or replace the saved provider list', 
   const draft = { ...model, context_ir_enabled: true, ir_provider_ids: ['stale'], ir_use_all: true }
   const saved = { id: model.id, context_ir_enabled: false, ir_provider_ids: ['local', 'online'] }
   const payload = buildModelSavePayload(draft, saved)
-  assert.equal(payload.context_ir_enabled, false)
-  assert.equal(payload.ir_use_all, false)
-  assert.equal(payload.ir_provider_id, 'local')
-  assert.deepEqual(payload.ir_provider_ids, saved.ir_provider_ids)
+  for (const field of ['context_ir_enabled','ir_use_all','ir_provider_id','ir_provider_ids','ir_provider_ids_json']) {
+    assert.equal(field in payload, false)
+  }
+  const snapshot = { ...draft, updated_at: 'original' }
+  assert.equal(buildModelSavePayload(snapshot,{...saved,updated_at:'newer'}).if_updated_at,'original')
 })
 
 test('a new model defaults to all providers and requires a guide while IR is enabled', () => {

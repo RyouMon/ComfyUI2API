@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { GenerationModel, Mode } from '../src/lib/api.ts'
 import type { ChatConfig, ChatMessage } from '../src/lib/chat-store.ts'
-import { buildDirectUpscaleRequest, buildUpscaleSubmission, generationBody, submissionFromRequestDetail } from '../src/lib/chat-generation.ts'
+import { buildDirectUpscaleRequest, buildUpscaleSubmission, generationBody } from '../src/lib/chat-generation.ts'
+import { submissionFromRequestDetail } from '../src/lib/request-restore.ts'
 import { findVideoUpscaleModel, isVideoUpscaleModel, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
 
 const textMode: Mode = { id: 'text', label: '文本生成', request_mode: 'text', images: 0, videos: 0, audios: 0 }

@@ -15,6 +15,7 @@ type Workflow = {
 type ModelDraft = ProviderSelection & {
   id: string
   name: string
+  updated_at?: string
   comfyui_instance_id?: string
   config_json?: ModelConfigJson
   workflows?: Workflow[]
@@ -38,7 +39,7 @@ function workflowForSave(workflow: Workflow): Workflow {
 
 export function buildModelSavePayload(
   current: ModelDraft,
-  saved?: ProviderSelection & { id: string },
+  saved?: ProviderSelection & { id: string; updated_at?: string },
   models: { id: string }[] = [],
 ) {
   validateModelIdentity(current, saved?.id, models)
@@ -49,6 +50,18 @@ export function buildModelSavePayload(
   if (enabled && !current.config_json?.guide_id) throw new Error('请选择模型指南')
   const providers = selection.ir_provider_ids ?? (selection.ir_provider_id ? [selection.ir_provider_id] : [])
   const workflows = current.workflows ?? current.workflows_json ?? []
+  if (saved) {
+    // Only send editable fields. A restored draft may contain stale IR settings.
+    return {
+      name: current.name,
+      description: current.description,
+      enabled: current.enabled,
+      comfyui_instance_id: current.comfyui_instance_id,
+      config_json: current.config_json,
+      workflows_json: workflows.map(workflowForSave),
+      if_updated_at: current.updated_at ?? saved.updated_at,
+    }
+  }
   return {
     ...current,
     context_ir_enabled: enabled,
