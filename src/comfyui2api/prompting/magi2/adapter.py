@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from comfyui2api.clients.llm import LLMError, OpenAICompatibleClient
-from comfyui2api.prompting.understanding import preview_part
 from comfyui2api.prompting.magi2.upstream.pe_markdown import render_markdown
 from comfyui2api.prompting.magi2.upstream.pe_schemas import I2V_RESPONSE_SCHEMA, T2V_RESPONSE_SCHEMA
+from comfyui2api.prompting.understanding import preview_part
 
 SCHEMAS = {"T2V": T2V_RESPONSE_SCHEMA, "I2V": I2V_RESPONSE_SCHEMA}
 

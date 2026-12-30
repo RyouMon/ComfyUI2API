@@ -1,17 +1,19 @@
 """Model-owned instructions. Only the selected guide and mode enter the LLM context."""
 from __future__ import annotations
+
 import hashlib
 import json
-from comfyui2api.core.resources import ASSETS, PACKAGE
 from typing import Any
+
+from comfyui2api.core.resources import ASSETS, PACKAGE
 from comfyui2api.prompting.skills.official import SKILL_ID
 from comfyui2api.prompting.skills.packages import bundle as skill_bundle
 
 PRESETS = ASSETS / "guides"
 
 def presets() -> list[dict[str, Any]]:
-    from comfyui2api.prompting.skills.packages import materialize
     from comfyui2api.prompting.skills.official import DEFAULT_SYSTEM, read_official
+    from comfyui2api.prompting.skills.packages import materialize
     guides = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(PRESETS.glob("*.json"))]
     guides.insert(0, {"id": "minimax-h3", "name": "MiniMax H3", "description": "官方 H3 Prompt Writing 技能包及可编辑的本地网关适配规则", "enabled": True, "system_prompt": DEFAULT_SYSTEM, "skills_json": [{"id": SKILL_ID, "name": "MiniMax 官方 · H3 Prompt Writing", "enabled": True, "content": read_official("SKILL.md")}]})
     for guide in guides:

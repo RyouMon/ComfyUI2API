@@ -12,8 +12,8 @@ from comfyui2api.clients.comfyui import ComfyUIClient
 from comfyui2api.core.config import Settings
 from comfyui2api.generation.manager import TaskManager
 from comfyui2api.mcp.router import mcp_router
-from comfyui2api.services.admin import AdminStore
 from comfyui2api.persistence.tasks import TaskStore
+from comfyui2api.services.admin import AdminStore
 
 
 def create_app(

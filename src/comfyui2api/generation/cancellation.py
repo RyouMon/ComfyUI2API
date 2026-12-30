@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 import json
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 from comfyui2api.clients.comfyui import ComfyUIClient
 from comfyui2api.core.clock import utc_now
-
 
 # Bound total wall time across polls, monitor restarts and repeated HTTP calls.
 CONFIRMATION_SECONDS = 60

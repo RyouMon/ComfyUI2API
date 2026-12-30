@@ -58,7 +58,10 @@ def render_toonflow(admin, settings):
             _set_video_modes(item, caps)
             videos.extend([mid, profile["id"]])
         models.append(item)
-    dump = lambda v: json.dumps(v, ensure_ascii=False)
+
+    def dump(value):
+        return json.dumps(value, ensure_ascii=False)
+
     text = re.sub(
         r"const MODEL_IDS = .*?;",
         lambda _: "const MODEL_IDS = " + dump(list(dict.fromkeys(videos))) + ";",

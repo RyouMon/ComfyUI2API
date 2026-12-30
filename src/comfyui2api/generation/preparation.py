@@ -6,12 +6,12 @@ import json
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from comfyui2api.workflows.aspect_ratio import resolve_auto_ratio_from_media
 from comfyui2api.clients.llm import LLMError
-from comfyui2api.media.storage import materialize_request
-from comfyui2api.media.videos import prepare_video_inputs
 from comfyui2api.generation import task_audit
 from comfyui2api.generation.run import TaskRun
+from comfyui2api.media.storage import materialize_request
+from comfyui2api.media.videos import prepare_video_inputs
+from comfyui2api.workflows.aspect_ratio import resolve_auto_ratio_from_media
 
 IRRunner = Callable[..., Coroutine[Any, Any, tuple[dict, dict]]]
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from comfyui2api.persistence.admin import AdminRepository
 from comfyui2api.core.audit import safe_json
+from comfyui2api.persistence.admin import AdminRepository
 
 logger = logging.getLogger(__name__)
 

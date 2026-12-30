@@ -6,8 +6,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from comfyui2api.api.security import require_auth as _check_auth
 from comfyui2api.api.routes.admin.request_logs import admin_request
+from comfyui2api.api.security import require_auth as _check_auth
 from comfyui2api.core.audit import safe_json
 
 

@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from comfyui2api.clients.comfyui import ComfyOutput, ComfyUIError
-from comfyui2api.media.images import prepare_image_output
 from comfyui2api.core.clock import utc_now
 from comfyui2api.generation import task_audit
 from comfyui2api.generation.run import TaskRun
+from comfyui2api.media.images import prepare_image_output
 
 VideoProbe = Callable[[Path], Awaitable[dict | None]]
 

@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 
 from comfyui2api.clients.comfyui import ComfyUIClient
-from comfyui2api.workflows.images import build_image_graph
 from comfyui2api.core.paths import task_input_path
-from comfyui2api.workflows.builder import build_graph, order_custom_combo_inputs
 from comfyui2api.generation.run import TaskRun
+from comfyui2api.workflows.builder import build_graph, order_custom_combo_inputs
+from comfyui2api.workflows.images import build_image_graph
 
 Uploads = dict[str, list[dict[str, str]]]
 

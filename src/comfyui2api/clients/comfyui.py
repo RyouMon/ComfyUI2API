@@ -15,6 +15,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import httpx
 
 from comfyui2api.core.config import Settings
+from comfyui2api.core.exceptions import ComfyUIError as ComfyUIError
 from comfyui2api.workflows.ui import api_graph_to_ui_workflow
 
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}
@@ -61,9 +62,6 @@ def prompt_in_queue(queue: dict[str, Any], prompt_id: str) -> bool:
             if isinstance(item, list) and len(item) > 1 and str(item[1]) == prompt_id:
                 return True
     return False
-
-
-from comfyui2api.core.exceptions import ComfyUIError as ComfyUIError
 
 
 @dataclass(frozen=True)

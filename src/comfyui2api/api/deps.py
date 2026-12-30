@@ -6,6 +6,8 @@ from fastapi.security import HTTPBearer
 
 from comfyui2api.api.security import require_auth
 from comfyui2api.schemas.common import ErrorResponse
+from comfyui2api.services.acceptance import GenerationError, accept
+from comfyui2api.services.idempotency import gateway_origins
 
 
 def get_row(request: Request, task_id: str, *, video_only: bool = False) -> dict[str, Any]:
@@ -30,11 +32,6 @@ def fail(status: int, code: str, message: str):
 
 def authenticate(request: Request):
     require_auth(request, request.app.state.settings)
-
-
-
-from comfyui2api.services.acceptance import GenerationError, accept
-from comfyui2api.services.idempotency import gateway_origins
 
 
 async def submit(request, response, body, kind, key):

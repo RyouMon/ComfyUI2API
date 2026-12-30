@@ -7,10 +7,9 @@ import uuid
 from collections import defaultdict
 from typing import Any
 
-from comfyui2api.persistence.admin import AdminRepository
 from comfyui2api.clients.comfyui import ComfyUIClient
+from comfyui2api.core.clock import utc_now
 from comfyui2api.core.config import Settings
-from comfyui2api.prompting.context_ir import run_context_ir
 from comfyui2api.generation import task_audit
 from comfyui2api.generation.cancellation import cancellation_fields, cancellation_outcome
 from comfyui2api.generation.execution import generate_assets, generate_chunks
@@ -18,11 +17,12 @@ from comfyui2api.generation.preparation import prepare_inputs, prepare_prompt
 from comfyui2api.generation.retry import prepare_retry
 from comfyui2api.generation.run import TaskRun, active_task
 from comfyui2api.generation.task_views import TERMINAL_STATUSES, reported_progress, task_payload
-from comfyui2api.prompting.image_ir import run_image_ir
 from comfyui2api.media.storage import externalize_inline_media
-from comfyui2api.persistence.tasks import TaskStore, TaskStoreError
-from comfyui2api.core.clock import utc_now
 from comfyui2api.media.videos import merge_upscaled_chunks, probe_video_info
+from comfyui2api.persistence.admin import AdminRepository
+from comfyui2api.persistence.tasks import TaskStore, TaskStoreError
+from comfyui2api.prompting.context_ir import run_context_ir
+from comfyui2api.prompting.image_ir import run_image_ir
 
 # Keep the original Python import paths available to existing callers.
 __all__ = ["TERMINAL_STATUSES", "TaskManager", "TaskStateError", "reported_progress", "task_payload"]

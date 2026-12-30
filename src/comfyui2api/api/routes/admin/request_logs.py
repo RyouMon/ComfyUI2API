@@ -9,6 +9,7 @@ from starlette.background import BackgroundTask
 
 from comfyui2api.api.security import require_auth as _check_auth
 from comfyui2api.core.audit import enrich_detail
+from comfyui2api.services.archives import export_logs
 
 
 def _request_log_ids(payload: Any) -> list[str]:
@@ -37,11 +38,6 @@ def _request_log_ids(payload: Any) -> list[str]:
 
 def _remove_export_file(path: str) -> None:
     Path(path).unlink(missing_ok=True)
-
-
-
-
-from comfyui2api.services.archives import export_logs
 
 
 async def admin_requests(request: Request, limit: int = 100, offset: int = 0) -> dict[str, Any]:
