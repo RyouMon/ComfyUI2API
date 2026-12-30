@@ -105,7 +105,7 @@ function modeLabel(mode: Mode) {
   if (mode.first_frame && mode.last_frame) return '首尾帧'
   if (mode.first_frame) return '首帧'
   if (mode.last_frame) return '尾帧'
-  if (mode.requires_visual) return mode.label || '参考生成'
+  if (mode.requires_visual || mode.id === 'reference') return mode.label || '参考生成'
   return mode.label || '文本生成'
 }
 
@@ -116,7 +116,7 @@ function ModeIcon({ mode }: { mode: Mode }) {
     {mode.last_frame && <path d="M18 7v10" strokeWidth="2.5" />}
     <path d="m10 9 4 3-4 3" />
   </svg>
-  if (mode.requires_visual) return <Images className={iconClass} />
+  if (mode.requires_visual || mode.id === 'reference') return <Images className={iconClass} />
   return <Type className={iconClass} />
 }
 

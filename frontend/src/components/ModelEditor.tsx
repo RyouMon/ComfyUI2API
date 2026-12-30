@@ -16,7 +16,7 @@ import { Switch } from './ui/switch'
 import { useConfirm } from './ui/confirm-dialog'
 
 const fieldClass = 'h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-base md:text-sm'
-const videoFields = ['prompt', 'video_1', 'input_video', 'video_2', 'video_3', 'image_1', 'audio_1', 'seed', 'duration', 'seconds', 'ratio', 'resolution', 'width', 'height', 'mode', 'media_state', 'filename_prefix', 'keyframe_role', 'ref_image_size', 'generate_audio', 'sampling_profile']
+const videoFields = ['prompt', 'video_1', 'input_video', 'video_2', 'video_3', 'image_1', 'audio_1', 'seed', 'duration', 'seconds', 'ratio', 'resolution', 'width', 'height', 'mode', 'media_state', 'reference_order', 'filename_prefix', 'keyframe_role', 'ref_image_size', 'generate_audio', 'sampling_profile']
 const imageFields = ['prompt', 'negative_prompt', 'seed', 'images', 'image_count', 'n', 'width', 'height', 'ratio', 'resolution', 'filename_prefix']
 const videoResolutionChoices = ['360P', '480P', '720P', '1080P', '2K', 'custom']
 const defaultVideoResolutions = ['360P', '416P', '480P', '540P', '640P', '720P', '768P', '832P', '928P', '1024P', '1080P', 'custom']

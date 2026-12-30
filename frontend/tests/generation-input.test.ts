@@ -82,6 +82,14 @@ test('reference requirements, count limits and size limits stay enforced', () =>
   assert.match(validateGenerationMedia(image, 'reference', Array(17).fill(picture))!, /最多支持 16 个图片/)
   assert.match(validateGenerationMedia(image, 'reference', [picture], 10)!, /素材总大小超过限制/)
   assert.equal(validateGenerationMedia(image, 'text', []), undefined)
+  const audioOnlyRef = { kind: 'audio' as const, name: 'voice.wav', size: 1200 }
+  assert.match(validateGenerationMedia(video, 'reference', [audioOnlyRef])!, /至少一张参考图片或一个参考视频/)
+  const magiVideo: GenerationModel = {
+    ...video,
+    capabilities: { ...video.capabilities!, modes: [text, { ...reference, requires_visual: false }] },
+  }
+  assert.equal(validateGenerationMedia(magiVideo, 'reference', [audioOnlyRef]), undefined)
+  assert.match(validateGenerationMedia(magiVideo, 'reference', [])!, /至少一个参考素材/)
 })
 
 test('unavailable mode/model and provider selections cannot silently inherit old API identities', () => {

@@ -129,8 +129,6 @@ class VideoGenerationRequest(GenerationRequest):
         keyframes = any(role in {"first_frame", "last_frame"} for role in roles)
         if keyframes and any(role.startswith("reference_") for role in roles):
             raise ValueError("首尾帧与全能参考不能混用")
-        if roles and not keyframes and not any(role in {"reference_image", "reference_video"} for role in roles):
-            raise ValueError("全能参考至少需要一张图片或一个视频，不能只有音频")
         if self.mode is not None and self.mode != self.inferred_mode():
             raise ValueError("mode 与 content 中的素材角色不一致")
         return self

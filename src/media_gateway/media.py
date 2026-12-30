@@ -388,9 +388,15 @@ async def materialize_request(
         normalized["first_frame"] = normalized["images"][0]
     if request.get("last_frame") is not None:
         normalized["last_frame"] = normalized["images"][-1]
-    if normalized.get("mode") == "reference" and not normalized.get("images") and not normalized.get("videos"):
-        raise MediaInputError("当前 MiniMax H3 图至少需要一张参考图或一个参考视频")
+    _require_stored_reference(normalized)
     return normalized
+
+
+def _require_stored_reference(normalized: dict[str, Any]) -> None:
+    if normalized.get("mode") != "reference":
+        return
+    if not (normalized.get("images") or normalized.get("videos") or normalized.get("audios")):
+        raise MediaInputError("参考模式至少需要提供一个参考素材")
 
 
 def task_input_path(task_dir: Path, reference: dict[str, Any]) -> Path:

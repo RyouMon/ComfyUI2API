@@ -219,8 +219,6 @@ def normalize_video_request(
             raise ValueError("首尾帧模式不能传入参考视频或参考音频")
     elif len(images) > 9 or len(videos) > 3 or len(audios) > 3:
         raise ValueError("参考模式最多支持 9 张参考图、3 个参考视频和 3 段参考音频")
-    elif not images and not videos:
-        raise ValueError("参考模式至少需要一张参考图或一个参考视频")
     selection_mode = "reference" if normalized_mode_name == "reference" else (
         "first_last" if len(images) == 2 else "last" if images and keyframe_role == "last" else "first" if images else "text"
     )

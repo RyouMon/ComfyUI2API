@@ -47,7 +47,6 @@ def test_unsupported_fields_and_values_rejected(model, base, key, value):
     [ex.picture('first', 'first_frame')],
     [ex.text('a'), ex.picture('a', 'first_frame'), ex.picture('b', 'first_frame')],
     [ex.text('a'), ex.picture('a', 'last_frame'), ex.picture('b')],
-    [ex.text('a'), {'type':'audio_url','audio_url':{'url':'https://example.com/a.wav'},'role':'reference_audio'}],
     [ex.text('a'), {'type':'image_url','image_url':{'url':'file:///C:/image.png'},'role':'reference_image'}],
     [ex.text('a'), {'type':'image_url','image_url':{'url':'data:audio/wav;base64,YQ=='},'role':'reference_image'}],
 ])
@@ -81,6 +80,10 @@ def test_declared_generic_limits_do_not_replace_model_capabilities():
     # The generic protocol does not claim every model has H3's <=15s or n<=4 limits.
     req = VideoGenerationRequest.model_validate({'model':'future-model','content':[ex.text('a')],'duration':30})
     assert req.duration == 30
+    audio_only = VideoGenerationRequest.model_validate({
+        'model':'magi-2','content':[ex.text('a'), {'type':'audio_url','audio_url':{'url':'https://example.com/a.wav'},'role':'reference_audio'}]
+    })
+    assert audio_only.inferred_mode() == 'reference'
     assert ex.H3_CAPS['duration'] == {'min':1,'max':15,'step':1,'default':1}
     assert '360P' in ex.H3_CAPS['resolutions']
 

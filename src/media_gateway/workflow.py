@@ -241,8 +241,8 @@ def _require_media(mode: str, uploaded_media: dict[str, list[dict[str, str]]]) -
         raise WorkflowError("当前 H3 reference 图最多支持 9 张参考图、3 个参考视频和 3 段参考音频")
     if sum(counts.values()) > 15:
         raise WorkflowError("当前 H3 reference 图最多支持 15 个参考素材")
-    if counts["images"] + counts["videos"] == 0:
-        raise WorkflowError("当前 MiniMax H3 图至少需要一张参考图或一个参考视频")
+    if sum(counts.values()) == 0:
+        raise WorkflowError("参考模式至少需要提供一个参考素材")
 
 
 def _media_state(mode: str, uploaded_media: dict[str, list[dict[str, str]]]) -> str:
@@ -347,6 +347,10 @@ def _default_bindings_for_graph(graph: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def _reference_order_json(request: dict[str, Any]) -> str:
+    return json.dumps(request.get('referenceOrder') or [], ensure_ascii=False, separators=(',', ':'))
+
+
 def _binding_value(
     key: str,
     *,
@@ -409,6 +413,7 @@ def _binding_value(
         'height': height,
         'mode': generation_mode,
         'media_state': media_state,
+        'reference_order': _reference_order_json(request),
         'filename_prefix': f'media-gateway/{task_id}',
         'keyframe_role': keyframe_role,
         'ref_image_size': str(request.get('ref_image_size') or 'match'),
@@ -532,6 +537,14 @@ def _is_h3_graph(graph: dict[str, Any]) -> bool:
     )
 
 
+def _require_h3_visual(mode: str, media_state: str) -> None:
+    if mode != 'reference':
+        return
+    parsed = json.loads(media_state)
+    if not parsed.get('images') and not parsed.get('videos'):
+        raise WorkflowError('当前 MiniMax H3 图至少需要一张参考图或一个参考视频')
+
+
 def _apply_h3_compatibility(
     graph: dict[str, Any],
     *,
@@ -549,6 +562,7 @@ def _apply_h3_compatibility(
     keyframe_role: str,
     task_id: str,
 ) -> None:
+    _require_h3_visual(generation_mode, media_state)
     if isinstance(graph.get('2'), dict):
         graph['2']['inputs']['media_state'] = media_state
     if isinstance(graph.get('3'), dict):

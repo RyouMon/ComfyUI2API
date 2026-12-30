@@ -24,6 +24,14 @@ def _with_auto_ratio(ratios: Any) -> list[str]:
     return ["auto", *[r for r in ratios if r != "auto"]]
 
 
+def _apply_reference_overrides(item: dict[str, Any], configured: dict[str, Any]) -> None:
+    for field, key in (("images", "max_images"), ("videos", "max_videos"), ("audios", "max_audios")):
+        if key in configured:
+            item[field] = int(configured[key])
+    if "requires_visual" in configured:
+        item["requires_visual"] = bool(configured["requires_visual"])
+
+
 def _video_modes(mode_ids: list[str], *, role: str, configured: dict[str, Any]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for raw in MODES:
@@ -37,12 +45,7 @@ def _video_modes(mode_ids: list[str], *, role: str, configured: dict[str, Any]) 
                 item["videos"] = int(configured.get("max_videos", 1))
                 item["audios"] = int(configured.get("max_audios", 0))
             else:
-                if "max_images" in configured:
-                    item["images"] = int(configured["max_images"])
-                if "max_videos" in configured:
-                    item["videos"] = int(configured["max_videos"])
-                if "max_audios" in configured:
-                    item["audios"] = int(configured["max_audios"])
+                _apply_reference_overrides(item, configured)
         result.append(item)
     return result
 
@@ -138,6 +141,7 @@ def validate_generation_config(config: dict[str, Any]) -> None:
         items = value.get(key)
         if items is not None and (not isinstance(items, list) or not items or any(not isinstance(x, str) or x not in choices for x in items)):
             raise ValueError(f"generation.{key} 必须是支持的非空选项列表")
+    _validate_requires_visual(value)
     for count_key, upper in (("max_images", 9), ("max_videos", 3), ("max_audios", 3)):
         raw_count = value.get(count_key)
         if raw_count is not None and (type(raw_count) is not int or not 0 <= raw_count <= upper):
@@ -154,6 +158,24 @@ def validate_generation_config(config: dict[str, Any]) -> None:
     t = defaults["duration"]
     if not isinstance(t, (int, float)) or not duration["min"] <= t <= duration["max"] or (t - duration["min"]) % duration["step"]:
         raise ValueError("默认时长不在配置范围内")
+
+
+def _validate_requires_visual(value: dict[str, Any]) -> None:
+    if "requires_visual" in value and not isinstance(value["requires_visual"], bool):
+        raise ValueError("generation.requires_visual 必须是布尔值")
+
+
+def _check_reference_presence(
+    mode: str, mode_cap: dict[str, Any], images: int | None, videos: int | None, audios: int | None,
+) -> None:
+    if images is None and videos is None and audios is None:
+        return
+    vis = (images or 0) + (videos or 0)
+    if mode == "reference" and vis + (audios or 0) == 0:
+        raise ValueError("参考模式至少需要提供一个参考素材")
+    if mode_cap.get("requires_visual") and vis == 0:
+        msg = "该视频超分模型需要提供一个输入视频" if mode_cap["images"] == 0 and mode_cap["videos"] > 0 else "参考模式至少需要一张参考图或一个参考视频"
+        raise ValueError(msg)
 
 
 def validate_selection(
@@ -191,8 +213,7 @@ def validate_selection(
         raise ValueError(
             "该视频模型当前模式不支持参考音频" if mode_cap["audios"] == 0 else f"该视频模型当前模式最多支持 {mode_cap['audios']} 段参考音频"
         )
-    if video_count is not None and mode_cap.get("requires_visual") and mode_cap["images"] == 0 and mode_cap["videos"] > 0 and video_count == 0:
-        raise ValueError("该视频超分模型需要提供一个输入视频")
+    _check_reference_presence(mode, mode_cap, image_count, video_count, audio_count)
 
 
 def image_capabilities(config: dict) -> dict:

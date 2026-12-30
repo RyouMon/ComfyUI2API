@@ -41,6 +41,10 @@ export function configDefaults(model?: GenerationModel): ChatConfig {
   }
 }
 
+function isMediaMode(mode?: Mode): boolean {
+  return Boolean(mode && (mode.first_frame || mode.last_frame || mode.requires_visual || mode.id === 'reference'))
+}
+
 // Keep compatible choices, but commit the model and its dependent fields together.
 export function reconcileGenerationConfig(config: ChatConfig, model?: GenerationModel, previousModel?: GenerationModel): ChatConfig {
   const caps = model?.capabilities
@@ -48,7 +52,7 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
   const switchedModel = Boolean(previousModel && previousModel.id !== model.id) || (Boolean(config.modelId) && config.modelId !== model.id)
   const previousMode = previousModel?.capabilities?.modes.find(mode => mode.id === config.modeId)
   const mode = caps.modes.find(mode => mode.id === config.modeId)
-    || (previousMode && (previousMode.first_frame || previousMode.last_frame || previousMode.requires_visual) ? caps.modes.find(mode => mode.id === 'reference') : undefined)
+    || (isMediaMode(previousMode) ? caps.modes.find(mode => mode.id === 'reference') : undefined)
     || caps.modes.find(mode => mode.id === caps.defaults.mode) || caps.modes[0]
   const providerId = model.ir_llms?.find(provider => provider.id === config.irProviderId)?.id || model.ir_llms?.[0]?.id
   const dimension = (value: number) => {
@@ -77,6 +81,16 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
   }
 }
 
+function checkReferenceMedia(mode: Mode, media: MediaReference[]): string | undefined {
+  if (mode.requires_visual && !media.some(item => item.kind === 'image' || item.kind === 'video')) {
+    if (mode.videos > 0 && mode.images === 0) return '请添加需要超分的视频。'
+    return mode.videos > 0 ? '请添加至少一张参考图片或一个参考视频。' : '请添加至少一张参考图片，或切换到文本生成。'
+  }
+  if (!mode.requires_visual && mode.id === 'reference' && !media.length) {
+    return '请添加至少一个参考素材（图片、视频或音频），或切换到文本生成。'
+  }
+}
+
 export function validateGenerationMedia(model: GenerationModel | undefined, modeId: string, media: MediaReference[], maxBytes = Infinity): string | undefined {
   const mode = model?.capabilities?.modes.find(mode => mode.id === modeId)
   if (!model?.enabled || !mode) return '请先选择可用的生成模型和生成模式。'
@@ -93,10 +107,7 @@ export function validateGenerationMedia(model: GenerationModel | undefined, mode
   const imageCount = media.filter(item => item.kind === 'image').length
   const required = Number(Boolean(mode.first_frame)) + Number(Boolean(mode.last_frame))
   if (imageCount < required) return `“${mode.label}”需要 ${required} 张图片，当前已添加 ${imageCount} 张。`
-  if (mode.requires_visual && !media.some(item => item.kind === 'image' || item.kind === 'video')) {
-    if (mode.videos > 0 && mode.images === 0) return '请添加需要超分的视频。'
-    return mode.videos > 0 ? '请添加至少一张参考图片或一个参考视频。' : '请添加至少一张参考图片，或切换到文本生成。'
-  }
+  return checkReferenceMedia(mode, media)
 }
 
 export function compatibleMediaMode(model: GenerationModel | undefined, modeId: string, media: MediaReference[]) {
