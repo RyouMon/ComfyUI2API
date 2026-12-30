@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendChatMediaReference, loadChatMediaFile, type ChatMediaSource } from '../src/lib/chat-media.ts'
+import { appendChatMediaReference, loadChatMediaFile, type ChatMediaSource } from '../../src/lib/chat-media.ts'
 
 const image: ChatMediaSource = { kind: 'image', name: '参考图.png', url: 'data:image/png;base64,AQIDBA==' }
 
-test('stored image, video and audio attachments retain original bytes, names and media types', async () => {
+test('test_should_preserve_bytes_when_restoring_inputs', async () => {
   for (const [kind, mime, extension] of [['image', 'image/png', 'png'], ['video', 'video/mp4', 'mp4'], ['audio', 'audio/wav', 'wav']] as const) {
     const file = await loadChatMediaFile({ kind, name: `素材.${extension}`, url: `data:${mime};base64,AQIDBA==` })
     assert.equal(file.name, `素材.${extension}`)
@@ -13,7 +13,7 @@ test('stored image, video and audio attachments retain original bytes, names and
   }
 })
 
-test('generated output becomes a usable File with its original name and type', async t => {
+test('test_should_create_file_when_referencing_output', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([4, 3, 2, 1]), { headers: { 'Content-Type': 'application/octet-stream' } }))
   const file = await loadChatMediaFile({ kind: 'image', name: '生成结果.webp', url: '/v1/tasks/test/outputs/output-1' })
   assert.equal(file.name, '生成结果.webp')
@@ -21,7 +21,7 @@ test('generated output becomes a usable File with its original name and type', a
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array([4, 3, 2, 1]))
 })
 
-test('missing outputs and HTML error pages never become image references', async t => {
+test('test_should_reject_html_when_download_fails', async t => {
   const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }))
   await assert.rejects(loadChatMediaFile(image), /HTTP 404/)
   fetchMock.mock.mockImplementation(async () => new Response('<html>Error</html>', { headers: { 'Content-Type': 'text/html' } }))
@@ -30,7 +30,7 @@ test('missing outputs and HTML error pages never become image references', async
   await assert.rejects(loadChatMediaFile(image), /内容为空/)
 })
 
-test('referencing appends the file without replacing existing attachments', async () => {
+test('test_should_append_file_when_attachments_exist', async () => {
   const existing = new File(['existing'], 'existing.png', { type: 'image/png' })
   const attachments = [existing]
   const result = await appendChatMediaReference(image, { isCurrent: () => true, addAttachment: async file => { attachments.push(file) } })
@@ -40,7 +40,7 @@ test('referencing appends the file without replacing existing attachments', asyn
   assert.equal(attachments.length, 2)
 })
 
-test('switching conversations during an output download does not populate another composer', async t => {
+test('test_should_avoid_wrong_composer_when_thread_changes', async t => {
   let release!: (response: Response) => void
   t.mock.method(globalThis, 'fetch', () => new Promise<Response>(resolve => { release = resolve }))
   let currentThread = 'original'

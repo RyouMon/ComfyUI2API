@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import 'fake-indexeddb/auto'
-import { ChatStore, importLegacy, type ChatMessage } from '../src/lib/chat-store.ts'
+import { ChatStore, importLegacy, type ChatMessage } from '../../src/lib/chat-store.ts'
 
 const stores: ChatStore[] = []
 afterEach(() => { stores.splice(0).forEach(store => store.close()) })
@@ -9,7 +9,7 @@ const make = async (name = crypto.randomUUID()) => { const store = new ChatStore
 const user = (threadId = 'A', id = 'u'): ChatMessage => ({ id, threadId, role: 'user', createdAt: new Date().toISOString(), content: [{ type: 'text', text: `request ${id}` }], metadata: { custom: {} } })
 const reply = (threadId = 'A', id = 'a'): ChatMessage => ({ ...user(threadId, id), role: 'assistant', metadata: { custom: { status: 'creating', userMessageId: 'u', requestConfig: { modelId: 'model', modeId: 'first', ratio: '16:9', resolution: '360P', duration: 1, width: 640, height: 360, audio: true } } } })
 
-test('large attachments and original config survive database close/reopen as a complete pair', async () => {
+test('test_should_retain_pair_when_reopening_database', async () => {
   const name = crypto.randomUUID(), store = await make(name)
   const input = user()
   input.attachments = [{ id: 'image', type: 'image', name: 'large.png', status: { type: 'complete' }, content: [{ type: 'image', image: `data:image/png;base64,${'a'.repeat(6_000_000)}` }] }]
@@ -20,7 +20,7 @@ test('large attachments and original config survive database close/reopen as a c
   assert.equal((restored.getSnapshot().messages.A[0].attachments![0].content[0] as any).image.length, 6_000_022)
 })
 
-test('concurrent sends append complete pairs without overwriting the previous messages', async () => {
+test('test_should_append_pairs_when_sending_concurrently', async () => {
   const store = await make()
   await Promise.all(Array.from({ length: 8 }, (_, index) => store.appendPair('A', user('A', `u${index}`), reply('A', `a${index}`))))
   const messages = store.getSnapshot().messages.A
@@ -29,7 +29,7 @@ test('concurrent sends append complete pairs without overwriting the previous me
   for (let index = 0; index < messages.length; index += 2) assert.equal(messages[index + 1].id, messages[index].id.replace('u', 'a'))
 })
 
-test('late task responses remain bound to their own thread and message, even with duplicate message IDs', async () => {
+test('test_should_scope_late_results_when_message_ids_collide', async () => {
   const store = await make()
   await store.appendPair('A', user('A'), reply('A'))
   await store.appendPair('B', user('B'), reply('B'))
@@ -43,7 +43,7 @@ test('late task responses remain bound to their own thread and message, even wit
   assert.equal(store.getMessage('A', 'a')!.metadata.custom.status, 'completed')
 })
 
-test('task updates retain nullable progress and server timestamps', async () => {
+test('test_should_retain_nullable_progress_when_updating_task', async () => {
   const store = await make()
   await store.appendPair('A', user(), reply())
   await store.updateTask('A', 'a', {
@@ -73,7 +73,7 @@ test('task updates retain nullable progress and server timestamps', async () => 
   assert.equal(completed.finishedAt, '2026-11-23T12:01:00Z')
 })
 
-test('failed atomic save leaves neither an orphan response nor a partial user message', async () => {
+test('test_should_roll_back_pair_when_atomic_save_fails', async () => {
   const store = await make()
   const invalid = reply()
   invalid.content = [{ type: 'text', text: () => 'not cloneable' }]
@@ -83,7 +83,7 @@ test('failed atomic save leaves neither an orphan response nor a partial user me
   assert.equal(store.getSnapshot().messages.A, undefined)
 })
 
-test('stop request is durable, scoped to one task, and survives a late acceptance response', async () => {
+test('test_should_keep_stop_when_acceptance_is_late', async () => {
   const store = await make()
   await store.appendPair('A', user(), reply())
   await store.appendPair('A', user('A', 'u2'), reply('A', 'a2'))
@@ -93,7 +93,7 @@ test('stop request is durable, scoped to one task, and survives a late acceptanc
   assert.equal(store.getMessage('A', 'a2')!.metadata.custom.cancelRequested, undefined)
 })
 
-test('legacy orphan success is retained after older failures, original repository is backed up, migration only once', async () => {
+test('test_should_back_up_once_when_migrating_orphans', async () => {
   const prefix = 'media-gateway:assistant-threads:'
   const raw = {
     [`${prefix}threads`]: JSON.stringify([{ id: 'A', title: 'original title' }]),
@@ -120,7 +120,7 @@ test('legacy orphan success is retained after older failures, original repositor
   assert.equal(reopened.getMessage('A', 'new')!.metadata.custom.videoUrl, '/success.mp4')
 })
 
-test('legacy failures with only runtime error metadata stay failures and remain regeneratable', () => {
+test('test_should_keep_errors_when_migrating_failures', () => {
   const prefix = 'media-gateway:assistant-threads:'
   const raw = { [`${prefix}messages:A`]: JSON.stringify({ messages: [
     { parentId: null, message: user() },
@@ -133,7 +133,7 @@ test('legacy failures with only runtime error metadata stay failures and remain 
 })
 
 
-test('IR LLM choice and frozen API variant survive history restore and task updates', async () => {
+test('test_should_restore_ir_variant_when_updating_history', async () => {
   const name=crypto.randomUUID(), store=await make(name)
   const response=reply()
   response.metadata.custom.requestConfig={...response.metadata.custom.requestConfig!,irProviderId:'local',apiModelId:'model:ir:local'}
@@ -146,7 +146,7 @@ test('IR LLM choice and frozen API variant survive history restore and task upda
 })
 
 
-test('remote reload skips redundant publishes when payload is unchanged', async () => {
+test('test_should_skip_publish_when_snapshot_is_unchanged', async () => {
   const originalFetch = globalThis.fetch
   const payload = JSON.stringify({ threads: [{ id: 'T1', title: 'demo', status: 'regular', createdAt: '2026-11-24T00:00:00Z', updatedAt: '2026-11-24T00:00:00Z', messageIds: [] }], messages: [] })
   globalThis.fetch = (async () => new Response(payload, { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
@@ -166,7 +166,7 @@ test('remote reload skips redundant publishes when payload is unchanged', async 
   }
 })
 
-test('breakpoint retry advances a failed task back to active and completed when version increases', async () => {
+test('test_should_advance_retry_when_version_increases', async () => {
   const store = await make()
   await store.appendPair('A', user(), reply())
   await store.updateTask('A', 'a', {
@@ -215,4 +215,86 @@ test('breakpoint retry advances a failed task back to active and completed when 
   const done = store.getMessage('A', 'a')!.metadata.custom
   assert.equal(done.status, 'completed')
   assert.equal(done.outputs?.length, 1)
+})
+
+function snapshot(status: string, version: number) {
+  return {
+    threads: [{ id: 'thread', messageIds: ['reply'] }],
+    messages: [{
+      id: 'reply',
+      threadId: 'thread',
+      role: 'assistant',
+      metadata: { custom: { taskId: 't', status, version } },
+    }],
+  }
+}
+
+test('test_should_ignore_stale_read_when_patch_completes', async t => {
+  const store = new ChatStore('shared', { remote: true })
+  t.after(() => store.close())
+  const running = snapshot('running', 2)
+  const completed = snapshot('completed', 3)
+  let server = running
+  let finishBackgroundRead!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { finishBackgroundRead = resolve })
+  let holdNext = false
+  t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      assert.equal(path, '/admin/chat/sessions/thread/messages/reply')
+      assert.equal(JSON.parse(String(init.body)).message.metadata.custom.status, 'completed')
+      server = completed
+      return Response.json({ message: server.messages[0] })
+    }
+    assert.equal(path, '/admin/chat/state')
+    if (holdNext) {
+      holdNext = false
+      return delayed
+    }
+    return Response.json(server)
+  })
+  await store.open()
+  holdNext = true
+  const pending = store.reload()
+  await store.updateTask('thread', 'reply', { id: 't', status: 'completed', version: 3 })
+  assert.equal(store.getMessage('thread', 'reply')?.metadata.custom.status, 'completed')
+  finishBackgroundRead(Response.json(running))
+  await pending
+  assert.equal(store.getMessage('thread', 'reply')?.metadata.custom.status, 'completed')
+})
+
+test('test_should_ignore_old_errors_when_new_snapshot_arrives', async t => {
+  const store = new ChatStore('shared', { remote: true })
+  t.after(() => store.close())
+  let rejectRead!: (error: Error) => void
+  const delayed = new Promise<Response>((_, reject) => { rejectRead = reject })
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    return calls === 2 ? delayed : Response.json(snapshot('running', calls))
+  })
+  await store.open()
+  const pending = store.reload()
+  await store.reload(true)
+  rejectRead(new Error('temporary network failure'))
+  await pending
+  assert.equal(store.getSnapshot().error, undefined)
+  assert.equal(store.getMessage('thread', 'reply')?.metadata.custom.version, 3)
+})
+
+test('test_should_clear_sync_error_when_content_unchanged', async t => {
+  const store = new ChatStore('shared', { remote: true })
+  t.after(() => store.close())
+  let offline = false
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (offline) throw new Error('offline')
+    return Response.json(snapshot('running', 1))
+  })
+  await store.open()
+  offline = true
+  await assert.rejects(store.reload(), /offline/)
+  assert.match(store.getSnapshot().error ?? '', /offline/)
+  offline = false
+  await store.reload()
+  assert.equal(store.getSnapshot().error, undefined)
+  assert.equal(store.getMessage('thread', 'reply')?.metadata.custom.version, 1)
 })

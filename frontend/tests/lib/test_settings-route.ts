@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readRoute, routeHash } from '../src/lib/settings-route.ts'
+import { readRoute, routeHash } from '../../src/lib/settings-route.ts'
 
-test('the original settings hashes still open their lists and chat is the default', () => {
+test('test_should_resolve_legacy_hashes_when_opening_settings', () => {
   for (const page of ['overview', 'models', 'instances', 'providers', 'guides', 'logs', 'security', 'developer', 'chat']) {
     assert.deepEqual(readRoute('#' + page), { page })
   }
@@ -10,7 +10,7 @@ test('the original settings hashes still open their lists and chat is the defaul
   assert.deepEqual(readRoute('#not-a-page'), { page: 'chat' })
 })
 
-test('create, edit and local draft links preserve IDs including reserved words and special characters', () => {
+test('test_should_round_trip_reserved_ids_when_editing', () => {
   for (const page of ['models', 'providers', 'instances', 'guides'] as const) {
     assert.deepEqual(readRoute('#' + page + '/new'), { page, editor: { mode: 'new', id: '' } })
     for (const id of ['new', 'draft', '模型 #2/50%?x']) {
@@ -24,7 +24,7 @@ test('create, edit and local draft links preserve IDs including reserved words a
   }
 })
 
-test('task and request links round-trip and malformed hashes return to the current section', () => {
+test('test_should_fall_back_when_task_hash_is_malformed', () => {
   for (const taskId of ['task-1', 'request:123', 'a/b #模型']) {
     const route = { page: 'logs' as const, taskId }
     assert.deepEqual(readRoute(routeHash(route)), route)

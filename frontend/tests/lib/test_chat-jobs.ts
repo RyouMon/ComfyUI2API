@@ -1,9 +1,9 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import 'fake-indexeddb/auto'
-import type { GenerationModel } from '../src/lib/api.ts'
-import { ChatStore, type ChatMessage, type ChatThread } from '../src/lib/chat-store.ts'
-import { ChatJobs } from '../src/lib/chat-jobs.ts'
+import type { GenerationModel } from '../../src/lib/api.ts'
+import { ChatStore, type ChatMessage, type ChatThread } from '../../src/lib/chat-store.ts'
+import { ChatJobs } from '../../src/lib/chat-jobs.ts'
 
 const originalFetch = globalThis.fetch
 const activeJobs: ChatJobs[] = []
@@ -116,7 +116,7 @@ function makePair(threadId = 'chat_t1', userId = 'u1', assistantId = 'a1') {
   return { thread, user, assistant }
 }
 
-test('non-owner tab waits for grace window before submitting and skips POST once owner saves taskId', async () => {
+test('test_should_wait_for_owner_when_peer_is_active', async () => {
   const { thread, user, assistant } = makePair()
   const server = makeRemoteChatServer([thread], [user, assistant])
   const calls: string[] = []
@@ -170,7 +170,7 @@ test('non-owner tab waits for grace window before submitting and skips POST once
   assert.equal(calls.filter(c => c === 'POST /v1/images/generations').length, 1)
 })
 
-test('non-owner tab safely takes over after grace window if owner crashed before submitting', async () => {
+test('test_should_take_over_when_owner_disappears', async () => {
   const { thread, user, assistant } = makePair()
   const server = makeRemoteChatServer([thread], [user, assistant])
   let postCount = 0
@@ -210,7 +210,7 @@ test('non-owner tab safely takes over after grace window if owner crashed before
   assert.equal(peerStore.getMessage('chat_t1', 'a1')?.metadata.custom.status, 'completed')
 })
 
-test('409 conflict reloads remote state and adopts existing taskId instead of clobbering the message as failed', async () => {
+test('test_should_adopt_server_id_when_remote_conflicts', async () => {
   const { thread, user, assistant } = makePair()
   const server = makeRemoteChatServer([thread], [user, assistant])
   let clock = 3_000_000
@@ -261,7 +261,7 @@ test('409 conflict reloads remote state and adopts existing taskId instead of cl
   assert.equal(finalMsg.metadata.custom.error, undefined)
 })
 
-test('pre-acceptance fail never overwrites a message that already received a taskId on the server', async () => {
+test('test_should_keep_task_when_stale_submit_fails', async () => {
   const { thread, user, assistant } = makePair()
   const server = makeRemoteChatServer([thread], [user, assistant])
   let clock = 4_000_000
@@ -306,7 +306,7 @@ test('pre-acceptance fail never overwrites a message that already received a tas
   assert.equal(finalMsg.metadata.custom.error, undefined)
 })
 
-test('stop from a peer preserves the pending 202 and cancels exactly once', async () => {
+test('test_should_cancel_once_when_peer_stops_pending_acceptance', async () => {
   const { thread, user, assistant } = makePair()
   const server = makeRemoteChatServer([thread], [user, assistant])
   const meta = () => server.messages.get(thread.id + ':' + assistant.id).metadata.custom
@@ -359,7 +359,7 @@ test('stop from a peer preserves the pending 202 and cancels exactly once', asyn
   }
 })
 
-test('a stop before submission sends no generation request', async () => {
+test('test_should_skip_post_when_stopped_before_submission', async () => {
   const {thread,user,assistant} = makePair()
   const server = makeRemoteChatServer([thread],[user,assistant])
   const calls: string[] = []

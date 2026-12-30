@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildModelSavePayload } from '../src/lib/model-editor-config.ts'
+import { buildModelSavePayload } from '../../src/lib/model-editor-config.ts'
 
 const model = {
   id: 'demo', name: 'Demo', comfyui_instance_id: 'gpu',
@@ -8,7 +8,7 @@ const model = {
   config_json: { guide_id: 'guide', default_context_ir: false },
 }
 
-test('editing a direct model keeps IR off and its saved provider selection without requiring a guide', () => {
+test('test_should_retain_providers_when_ir_is_disabled', () => {
   const edited = buildModelSavePayload({
     ...model, name: 'Renamed', config_json: {}, context_ir_enabled: false,
     ir_provider_ids: ['secondary', 'primary'],
@@ -20,7 +20,7 @@ test('editing a direct model keeps IR off and its saved provider selection witho
   assert.deepEqual(edited.config_json, {})
 })
 
-test('an enabled model keeps the ordered providers independently of its default request setting', () => {
+test('test_should_preserve_order_when_default_is_direct', () => {
   const edited = buildModelSavePayload({
     ...model, context_ir_enabled: true, ir_provider_id: 'b', ir_provider_ids: ['b', 'a'],
   })
@@ -30,13 +30,13 @@ test('an enabled model keeps the ordered providers independently of its default 
   assert.deepEqual(edited.config_json, model.config_json)
 })
 
-test('a legacy selection of one provider does not turn into all providers', () => {
+test('test_should_keep_scope_when_legacy_provider_is_set', () => {
   const edited = buildModelSavePayload({ ...model, context_ir_enabled: true, ir_provider_id: 'single' })
   assert.equal(edited.ir_use_all, false)
   assert.deepEqual(edited.ir_provider_ids, ['single'])
 })
 
-test('a restored draft cannot re-enable IR or replace the saved provider list', () => {
+test('test_should_ignore_ir_overrides_when_restoring_draft', () => {
   const draft = { ...model, context_ir_enabled: true, ir_provider_ids: ['stale'], ir_use_all: true }
   const saved = { id: model.id, context_ir_enabled: false, ir_provider_ids: ['local', 'online'] }
   const payload = buildModelSavePayload(draft, saved)
@@ -47,7 +47,7 @@ test('a restored draft cannot re-enable IR or replace the saved provider list', 
   assert.equal(buildModelSavePayload(snapshot,{...saved,updated_at:'newer'}).if_updated_at,'original')
 })
 
-test('a new model defaults to all providers and requires a guide while IR is enabled', () => {
+test('test_should_require_guide_when_creating_ir_model', () => {
   const draft = { ...model, ir_provider_ids: [] }
   const payload = buildModelSavePayload(draft)
   assert.equal(payload.context_ir_enabled, true)
@@ -56,7 +56,7 @@ test('a new model defaults to all providers and requires a guide while IR is ena
   assert.throws(() => buildModelSavePayload({ ...draft, config_json: {} }), /模型指南/)
 })
 
-test('saving omits blank workflow tokens, keeps explicit legacy credentials and leaves the draft intact', () => {
+test('test_should_omit_blank_secrets_when_saving_workflows', () => {
   const workflows_json = [
     { id: 'first', path: 'one.json', comfyui_token: '' },
     { id: 'second', path: 'two.json', comfyui_token: 'legacy-fixture' },

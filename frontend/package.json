@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-transform-types --test tests/*.test.ts"
+    "test": "node --experimental-transform-types --test --test-isolation=none \"tests/**/test_*.ts\""
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.34",

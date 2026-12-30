@@ -7,9 +7,9 @@ import {
   providerEditorFields,
   providerModelsForSave,
   validateProviderModels,
-} from '../src/lib/provider-models.ts'
+} from '../../src/lib/provider-models.ts'
 
-test('adding an empty provider model keeps the editor row visible', () => {
+test('test_should_retain_row_when_adding_model', () => {
   const models = normalizeProviderModels([
     { model: 'existing-model', name: '现有模型' },
     { model: '', name: '' },
@@ -21,7 +21,7 @@ test('adding an empty provider model keeps the editor row visible', () => {
   ])
 })
 
-test('only fully blank extra provider rows may be omitted on save', () => {
+test('test_should_omit_only_blank_rows_when_saving', () => {
   const valid = { model: 'model-a', name: 'A' }
   const blank = { model: '   ', name: '' }
   assert.equal(validateProviderModels([blank])?.index, 0)
@@ -33,7 +33,7 @@ test('only fully blank extra provider rows may be omitted on save', () => {
   }
 })
 
-test('duplicate model IDs are checked after trimming and point to the first model row', () => {
+test('test_should_identify_duplicate_when_ids_have_spaces', () => {
   const models = normalizeProviderModels([' model-a', 'Model-A', 'model-a '])
   const issue = validateProviderModels(models)
   assert.equal(issue?.index, 2)
@@ -41,7 +41,7 @@ test('duplicate model IDs are checked after trimming and point to the first mode
   assert.equal(validateProviderModels(models.slice(0, 2)), null)
 })
 
-test('saving and testing both use edited provider rows, overriding the old default and mirrored models', () => {
+test('test_should_override_default_when_saving_and_testing', () => {
   const current = {
     id: 'renamed', _savedId: 'existing', model: 'original', models: ['model-a', 'model-b'],
     config_json: { models: ['original'], tls_verify: false },
@@ -57,7 +57,7 @@ test('saving and testing both use edited provider rows, overriding the old defau
   }
 })
 
-test('clearing optional fields and restoring defaults matches the initial provider editor state', () => {
+test('test_should_match_initial_state_when_resetting', () => {
   const initial = { id: 'provider', api_key_configured: true, model: 'model-a' }
   const models = [{ model: 'model-a', name: 'model-a' }]
   const restored = { ...initial, api_key: '', enabled: true, models, config_json: { models, proxy_url: '', tls_verify: true } }
@@ -70,7 +70,7 @@ test('clearing optional fields and restoring defaults matches the initial provid
   }
 })
 
-test('provider model text is preserved while editing and normalized only for save', () => {
+test('test_should_defer_normalization_when_typing', () => {
   const models = normalizeProviderModels([
     { model: ' model-a ', name: ' New name ' },
     { model: '   ', name: '未填写 ID' },
@@ -88,7 +88,7 @@ test('provider model text is preserved while editing and normalized only for sav
   ])
 })
 
-test('model limits are preserved and normalized for save', () => {
+test('test_should_keep_limits_when_saving', () => {
   const models = normalizeProviderModels([
     { model: 'deepseek-chat', name: 'DeepSeek Chat', max_tokens: 8192, context_length: 32768 },
     { model: 'legacy-model', name: 'Legacy', max_tokens: 0, context_length: 'not-a-number' },
@@ -100,7 +100,7 @@ test('model limits are preserved and normalized for save', () => {
   ])
 })
 
-test('creating a new provider with a custom ID uses POST instead of PATCH', () => {
+test('test_should_post_when_creating_with_custom_id', () => {
   const models = providerModelsForSave([{ model: 'qwen4-35b-a3b', name: 'Qwen4 35B' }])
   const request = buildProviderSaveRequest(
     {
@@ -120,7 +120,7 @@ test('creating a new provider with a custom ID uses POST instead of PATCH', () =
   assert.equal('_savedId' in request.payload, false)
 })
 
-test('renaming an existing provider sends PATCH to original ID and preserves secret lookup for test', () => {
+test('test_should_patch_original_when_renaming', () => {
   const models = providerModelsForSave([{ model: 'qwen4-35b-a3b', name: 'Qwen4 35B' }])
   const current = {
     id: 'mbp-m5max-localai',

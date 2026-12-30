@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { GenerationModel, Mode } from '../src/lib/api.ts'
-import type { ChatConfig, ChatMessage } from '../src/lib/chat-store.ts'
-import { generationBody } from '../src/lib/chat-generation.ts'
-import { compatibleMediaMode, configDefaults, defaultGenerationRatio, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../src/lib/generation-input.ts'
+import type { GenerationModel, Mode } from '../../src/lib/api.ts'
+import type { ChatConfig, ChatMessage } from '../../src/lib/chat-store.ts'
+import { generationBody } from '../../src/lib/chat-generation.ts'
+import { compatibleMediaMode, configDefaults, defaultGenerationRatio, modelMediaAccept, reconcileGenerationConfig, validateGenerationMedia } from '../../src/lib/generation-input.ts'
 
 const text: Mode = { id: 'text', label: '文本生成', request_mode: 'text', images: 0, videos: 0, audios: 0 }
 const reference: Mode = { id: 'reference', label: '全能参考', request_mode: 'reference', images: 9, videos: 3, audios: 3, requires_visual: true }
@@ -21,7 +21,7 @@ const config: ChatConfig = { modelId: 'video', apiModelId: 'video:ir:local', irP
 const clip = { kind: 'video' as const, name: 'reference.mp4', size: 3000 }
 const picture = { kind: 'image' as const, name: 'reference.png', size: 1000 }
 
-test('switching from video to image detects the retained video before submission and preserves the source', () => {
+test('test_should_detect_video_when_switching_to_image', () => {
   const media = [clip]
   assert.equal(validateGenerationMedia(video, 'reference', media), undefined)
   const selected = reconcileGenerationConfig({ ...config, modelId: image.id }, image, video)
@@ -31,7 +31,7 @@ test('switching from video to image detects the retained video before submission
   assert.equal(validateGenerationMedia(video, 'reference', media), undefined)
 })
 
-test('model switch synchronously preserves compatible choices and replaces unsupported video parameters', () => {
+test('test_should_retain_choices_when_switching_model', () => {
   const selected = reconcileGenerationConfig({ ...config, n: 9, outputFormat: 'tiff' }, image, video)
   assert.equal(selected.modelId, 'image')
   assert.equal(selected.modeId, 'reference')
@@ -47,13 +47,13 @@ test('model switch synchronously preserves compatible choices and replaces unsup
   assert.equal(validateGenerationMedia(image, selected.modeId, [picture]), undefined)
 })
 
-test('first frame mode maps to image reference mode rather than silently becoming text-only', () => {
+test('test_should_select_reference_when_replacing_first_frame', () => {
   const selected = reconcileGenerationConfig({ ...config, modeId: 'first' }, image, video)
   assert.equal(selected.modeId, 'reference')
   assert.equal(validateGenerationMedia(image, selected.modeId, [picture]), undefined)
 })
 
-test('compatible image settings survive subsequent model reconciliation', () => {
+test('test_should_keep_settings_when_compatible', () => {
   const selected = reconcileGenerationConfig({ ...config, modelId: 'image', apiModelId: 'image:ir:local', resolution: 'custom', width: 1024, height: 768, n: 3, outputFormat: 'webp' }, image, image)
   assert.equal(selected.apiModelId, 'image:ir:local')
   assert.equal(selected.resolution, 'custom')
@@ -64,20 +64,20 @@ test('compatible image settings survive subsequent model reconciliation', () => 
   assert.deepEqual(reconcileGenerationConfig(selected, image), selected)
 })
 
-test('file chooser types follow model capabilities instead of the previous video model', () => {
+test('test_should_update_accept_when_changing_media_type', () => {
   assert.equal(modelMediaAccept(video), 'image/*,video/*,audio/*')
   assert.equal(modelMediaAccept(image), 'image/*')
   assert.equal(modelMediaAccept({ ...image, capabilities: { ...image.capabilities!, modes: [text] } }), '')
 })
 
-test('preflight suggests only a mode compatible with all current references', () => {
+test('test_should_suggest_mode_when_all_references_fit', () => {
   assert.equal(compatibleMediaMode(image, 'text', [picture])?.id, 'reference')
   assert.equal(compatibleMediaMode(image, 'text', [clip]), undefined)
   assert.equal(compatibleMediaMode(video, 'first', [clip])?.id, 'reference')
   assert.equal(compatibleMediaMode(image, 'reference', [])?.id, 'text')
 })
 
-test('reference requirements, count limits and size limits stay enforced', () => {
+test('test_should_enforce_limits_when_validating_references', () => {
   assert.match(validateGenerationMedia(image, 'reference', [])!, /至少一张参考图片/)
   assert.match(validateGenerationMedia(image, 'reference', Array(17).fill(picture))!, /最多支持 16 个图片/)
   assert.match(validateGenerationMedia(image, 'reference', [picture], 10)!, /素材总大小超过限制/)
@@ -92,7 +92,7 @@ test('reference requirements, count limits and size limits stay enforced', () =>
   assert.match(validateGenerationMedia(magiVideo, 'reference', [])!, /至少一个参考素材/)
 })
 
-test('unavailable mode/model and provider selections cannot silently inherit old API identities', () => {
+test('test_should_clear_ids_when_selection_is_unavailable', () => {
   assert.match(validateGenerationMedia(image, 'first', [picture])!, /选择可用/)
   assert.match(validateGenerationMedia({ ...image, enabled: false }, 'reference', [picture])!, /选择可用/)
   const selected = reconcileGenerationConfig({ ...config, irProviderId: 'removed-provider' }, image, video)
@@ -100,7 +100,7 @@ test('unavailable mode/model and provider selections cannot silently inherit old
   assert.equal(selected.apiModelId, undefined)
 })
 
-test('auto ratio and refresh media understanding toggle survive reconciliation and serialize cleanly', () => {
+test('test_should_serialize_flags_when_refreshing_media', () => {
   const autoVideo: GenerationModel = { ...video, capabilities: { ...video.capabilities!, ratios: ['auto', '16:9', '3:4'] } }
   const autoImage: GenerationModel = { ...image, capabilities: { ...image.capabilities!, ratios: ['auto', '1:1', '3:4'] } }
   const reconciled = reconcileGenerationConfig({ ...config, ratio: 'auto', refreshMediaUnderstanding: true }, autoImage, autoVideo)
@@ -129,7 +129,7 @@ test('auto ratio and refresh media understanding toggle survive reconciliation a
   assert.equal('refresh_media_understanding' in directMode, false)
 })
 
-test('frontend defaults both image and video ratio to auto even when backend capability default is concrete', () => {
+test('test_should_prefer_auto_when_capabilities_default_is_concrete', () => {
   const autoVideo: GenerationModel = {
     ...video,
     capabilities: { ...video.capabilities!, ratios: ['auto', '16:9', '9:16', '3:4'], defaults: { ...video.capabilities!.defaults, ratio: '16:9' } },
