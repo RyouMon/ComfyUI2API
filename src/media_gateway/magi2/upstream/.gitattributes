@@ -1,3 +1,0 @@
-# Preserve the pinned upstream bytes, including the spaces in the I2V template.
-* text eol=lf
-prompts/i2v.md whitespace=-blank-at-eol
