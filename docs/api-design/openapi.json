@@ -171,13 +171,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -737,13 +737,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -1257,13 +1257,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -1615,13 +1615,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -1842,13 +1842,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -2146,13 +2146,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -2553,13 +2553,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -2796,7 +2796,7 @@
         ],
         "responses": {
           "200": {
-            "description": "二进制文件；使用同一 Bearer Token。",
+            "description": "二进制文件；使用同一长期 API Key。",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -2833,13 +2833,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -3137,7 +3137,7 @@
         ],
         "responses": {
           "200": {
-            "description": "二进制文件；使用同一 Bearer Token。",
+            "description": "二进制文件；使用同一长期 API Key。",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -3174,13 +3174,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -3672,13 +3672,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -4099,13 +4099,13 @@
             }
           },
           "401": {
-            "description": "Token 缺失或无效。",
+            "description": "API Key 缺失或无效。",
             "content": {
               "application/json": {
                 "example": {
                   "error": {
                     "code": "UNAUTHORIZED",
-                    "message": "Token 缺失或无效。",
+                    "message": "API Key 缺失或无效。",
                     "retryable": false,
                     "details": []
                   },
@@ -4617,6 +4617,39 @@
       },
       "IRCapability": {
         "properties": {
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "llm_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Model"
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -4672,7 +4705,7 @@
           "ratios": {
             "items": {
               "type": "string",
-              "pattern": "^[1-9][0-9]*:[1-9][0-9]*$"
+              "pattern": "^(auto|[1-9][0-9]*:[1-9][0-9]*)$"
             },
             "type": "array",
             "title": "Ratios"
@@ -4823,18 +4856,42 @@
             "description": "期望输出的准确图片数量，最大值由模型声明。不能把供应商 max_images 当成精确 n。任务 completed 必须恰好有 n 个主图片结果；部分失败时保留已有产物并返回 failed。",
             "default": 1
           },
+          "context_ir": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Ir",
+            "description": "是否执行 Context IR；省略时默认使用管理台已配置的 LLM，传 false 可直接把提示词交给工作流。"
+          },
+          "refresh_media_understanding": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Media Understanding",
+            "description": "是否忽略素材理解缓存，强制重新理解本次请求的全部参考素材并更新缓存。省略或传 false 时自动复用未变化素材的历史理解缓存。"
+          },
           "ratio": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[1-9][0-9]*:[1-9][0-9]*$"
+                "pattern": "^(auto|[1-9][0-9]*:[1-9][0-9]*)$"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Ratio",
-            "description": "比例；可选值与默认值来自模型 capabilities.ratios。与明确 width/height 互斥。"
+            "description": "比例；可选值与默认值来自模型 capabilities.ratios。传 auto 时优先保持参考图/视频的原始比例，纯文本时自动决定或回退模型默认比例。与明确 width/height 互斥。"
           },
           "resolution": {
             "anyOf": [
@@ -4945,6 +5002,21 @@
       },
       "ImageModel": {
         "properties": {
+          "base_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Model Id",
+            "description": "平台内的生成模型 ID。IR 模型按所选 LLM 展开为独立 API 模型。"
+          },
           "id": {
             "type": "string",
             "maxLength": 120,
@@ -5165,6 +5237,18 @@
             "type": "array",
             "title": "Limitations",
             "description": "例如视频为抽帧网格观察；尚未实现音频理解时明确 skipped，不以频谱冒充内容理解。"
+          },
+          "cached": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached",
+            "description": "是否直接复用了素材理解缓存。"
           }
         },
         "additionalProperties": false,
@@ -5839,7 +5923,7 @@
           "ratios": {
             "items": {
               "type": "string",
-              "pattern": "^[1-9][0-9]*:[1-9][0-9]*$"
+              "pattern": "^(auto|[1-9][0-9]*:[1-9][0-9]*)$"
             },
             "type": "array",
             "title": "Ratios"
@@ -6011,18 +6095,42 @@
             "title": "Duration",
             "description": "整数秒；省略使用模型默认值。当前 H3 模型为 1–15 秒、步长 1，包含 1 秒；通用协议不把 15 秒写死为所有模型上限。"
           },
+          "context_ir": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Ir",
+            "description": "是否执行 Context IR；省略时默认使用管理台已配置的 LLM，传 false 可直接把提示词交给工作流。"
+          },
+          "refresh_media_understanding": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Media Understanding",
+            "description": "是否忽略素材理解缓存，强制重新理解本次请求的全部参考素材并更新缓存。省略或传 false 时自动复用未变化素材的历史理解缓存。"
+          },
           "ratio": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[1-9][0-9]*:[1-9][0-9]*$"
+                "pattern": "^(auto|[1-9][0-9]*:[1-9][0-9]*)$"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Ratio",
-            "description": "比例；可选值与默认值来自模型 capabilities.ratios。与明确 width/height 互斥。"
+            "description": "比例；可选值与默认值来自模型 capabilities.ratios。传 auto 时优先保持参考图/视频的原始比例，纯文本时自动决定或回退模型默认比例。与明确 width/height 互斥。"
           },
           "resolution": {
             "anyOf": [
@@ -6159,6 +6267,21 @@
       },
       "VideoModel": {
         "properties": {
+          "base_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Model Id",
+            "description": "平台内的生成模型 ID。IR 模型按所选 LLM 展开为独立 API 模型。"
+          },
           "id": {
             "type": "string",
             "maxLength": 120,
@@ -6270,7 +6393,7 @@
     "securitySchemes": {
       "GatewayBearer": {
         "type": "http",
-        "description": "正式接口使用 ComfyUI2API Token。设计预览不校验 Token，也不会创建或停止任务。",
+        "description": "正式接口使用 ComfyUI2API 长期 API Key（Authorization: Bearer 或 X-API-Key）。设计预览不校验 API Key，也不会创建或停止任务。",
         "scheme": "bearer"
       }
     }

@@ -1,6 +1,20 @@
 from __future__ import annotations
 
+import json
+
 from tests.support.factories import body
+from tests.support.settings import ROOT
+
+
+def test_should_preserve_public_schema_when_serving_openapi(gateway):
+    client, _ = gateway
+    expected = json.loads(
+        (ROOT / "tests/fixtures/production.openapi.json").read_text(encoding="utf-8")
+    )
+    actual = client.get("/openapi.json").json()
+    # The service name is configurable. Preserve all other contract fields.
+    actual["info"]["title"] = expected["info"]["title"]
+    assert actual == expected
 
 
 def test_should_exclude_legacy_routes_when_publishing_openapi(gateway):

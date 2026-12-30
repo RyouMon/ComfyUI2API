@@ -1,8 +1,8 @@
 # ComfyUI2API 媒体 API 设计草案 v1
 
-状态：`draft-not-implemented`。核对日期：2026-11-11。
+本目录保存独立预览的请求、响应与生命周期示例。生产入口和预览入口共享 `src/comfyui2api/schemas`。预览不会导入生产入口 `comfyui2api.main`，也不会访问服务数据、LLM 或 ComfyUI。合法的业务请求返回 501，结构非法的请求可返回 422。Swagger 禁止试运行。
 
-这是请求/响应与生命周期契约，尚未替换生产接口。定义来自 `src/comfyui2api/schemas` 的独立 FastAPI/Pydantic 声明。预览进程没有 production lifespan，不导入 `comfyui2api`，不访问服务数据、LLM 或 ComfyUI。所有业务路由仅返回 501；Swagger 禁止试运行。结构非法的请求仍可返回标准 422，用于契约测试。
+预览与生产分别维护快照，预览只展示草案中的操作。生产接口以网关的 `/openapi.json` 为准。修改共享定义后运行导出脚本，核对差异，并运行 `uv run --locked python -m pytest tests/preview tests/api/test_main.py`。
 
 ## 展示与导出
 

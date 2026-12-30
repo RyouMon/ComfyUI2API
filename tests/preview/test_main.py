@@ -6,6 +6,12 @@ from fastapi.testclient import TestClient
 
 from comfyui2api.preview import examples as ex
 from comfyui2api.preview.main import app
+from tests.support.settings import ROOT
+
+
+def test_should_match_exported_document_when_loading_preview_schema():
+    exported = ROOT / "docs/api-design/openapi.json"
+    assert app.openapi() == json.loads(exported.read_text(encoding="utf-8"))
 
 
 def test_should_omit_streaming_routes_when_exporting_the_draft():
