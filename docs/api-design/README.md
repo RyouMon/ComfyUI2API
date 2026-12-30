@@ -2,14 +2,14 @@
 
 状态：`draft-not-implemented`。核对日期：2026-11-11。
 
-这是请求/响应与生命周期契约，尚未替换生产接口。定义来自 `src/comfyui2api_contract` 的独立 FastAPI/Pydantic 声明。预览进程没有 production lifespan，不导入 `media_gateway`，不访问服务数据、LLM 或 ComfyUI。所有业务路由仅返回 501；Swagger 禁止试运行。结构非法的请求仍可返回标准 422，用于契约测试。
+这是请求/响应与生命周期契约，尚未替换生产接口。定义来自 `src/comfyui2api/schemas` 的独立 FastAPI/Pydantic 声明。预览进程没有 production lifespan，不导入 `comfyui2api`，不访问服务数据、LLM 或 ComfyUI。所有业务路由仅返回 501；Swagger 禁止试运行。结构非法的请求仍可返回标准 422，用于契约测试。
 
 ## 展示与导出
 
 ```powershell
 Set-Location D:\Projects\ComfyUI2API
 .\.venv\Scripts\python.exe docs\api-design\export.py
-.\.venv\Scripts\python.exe -m uvicorn comfyui2api_contract.api:app --app-dir src --host 127.0.0.1 --port 19142
+.\.venv\Scripts\python.exe -m uvicorn comfyui2api.preview.main:app --app-dir src --host 127.0.0.1 --port 19142
 ```
 
 - Swagger：`http://127.0.0.1:19142/docs`

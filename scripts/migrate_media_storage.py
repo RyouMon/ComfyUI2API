@@ -19,8 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from media_gateway.config import Settings  # noqa: E402
-from media_gateway.media import externalize_inline_media  # noqa: E402
+from comfyui2api.core.config import Settings  # noqa: E402
+from comfyui2api.media.storage import externalize_inline_media  # noqa: E402
 
 
 def _settings(data_dir: Path, db_path: Path) -> Settings:

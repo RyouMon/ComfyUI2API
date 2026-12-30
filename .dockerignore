@@ -1,7 +1,16 @@
 frontend/node_modules
 frontend/dist
+artifacts
+build
+dist
+.venv
+.agents
+.codex
+frontend/.impeccable
 data
 __pycache__
+**/__pycache__
+**/*.egg-info
 *.py[cod]
 .ruff_cache
 .pytest_cache

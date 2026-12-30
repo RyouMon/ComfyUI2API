@@ -50,6 +50,8 @@ Thumbs.db
 .idea/
 
 # Generated packaging and TypeScript metadata
+/build/
+/dist/
 *.egg-info/
 *.tsbuildinfo
 frontend/vite.config.js

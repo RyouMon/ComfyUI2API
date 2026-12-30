@@ -18,15 +18,21 @@ dependencies = [
   "uvicorn[standard]>=0.23,<1",
 ]
 
+[tool.setuptools.package-dir]
+"" = "src"
+scripts = "scripts"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["comfyui2api", "comfyui2api.*"]
+namespaces = false
 
-
-
+[tool.setuptools.cmdclass]
+build_py = "scripts.build_assets.BuildWithAssets"
 
 [tool.setuptools.package-data]
-media_gateway = ["assets/*.ts", "assets/guides/*.json", "assets/workflows/*.json", "assets/official/h3-prompt-writing/*", "assets/official/h3-prompt-writing/references/*"]
-"media_gateway.magi2.upstream" = ["prompts/*.md", "LICENSE", "NOTICE"]
+comfyui2api = ["assets/*.ts", "assets/guides/*.json", "assets/workflows/*.json", "assets/official/h3-prompt-writing/*", "assets/official/h3-prompt-writing/references/*"]
+"comfyui2api.prompting.magi2.upstream" = ["prompts/*.md", "LICENSE", "NOTICE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

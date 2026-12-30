@@ -33,15 +33,19 @@ COPY src ./src
 # Windows Git may check out the upstream repository with CRLF line endings.
 # These files carry byte-level provenance hashes, so normalize them before the
 # application verifies the recorded upstream SHA256 values.
-RUN python -c 'from pathlib import Path; root=Path("/app/src/media_gateway/assets/official/h3-prompt-writing"); paths=[root/"SKILL.md",root/"references/base-en.txt",root/"references/ref-en.txt"]; [p.write_bytes(p.read_bytes().replace(b"\r\n",b"\n")) for p in paths]'
-RUN python -c 'from pathlib import Path; import hashlib,json; root=Path("/app/src/media_gateway/assets/official/h3-prompt-writing"); manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8-sig")); checks=[(root/item["path"],item) for item in manifest["files"]]; bad=[(str(p),len(p.read_bytes()),hashlib.sha256(p.read_bytes()).hexdigest(),item["bytes"],item["sha256"]) for p,item in checks if len(p.read_bytes()) != item["bytes"] or hashlib.sha256(p.read_bytes()).hexdigest() != item["sha256"]]; raise SystemExit("official asset hash mismatch: " + repr(bad) if bad else 0)'
+RUN python -c 'from pathlib import Path; root=Path("/app/src/comfyui2api/assets/official/h3-prompt-writing"); paths=[root/"SKILL.md",root/"references/base-en.txt",root/"references/ref-en.txt"]; [p.write_bytes(p.read_bytes().replace(b"\r\n",b"\n")) for p in paths]'
+RUN python -c 'from pathlib import Path; import hashlib,json; root=Path("/app/src/comfyui2api/assets/official/h3-prompt-writing"); manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8-sig")); checks=[(root/item["path"],item) for item in manifest["files"]]; bad=[(str(p),len(p.read_bytes()),hashlib.sha256(p.read_bytes()).hexdigest(),item["bytes"],item["sha256"]) for p,item in checks if len(p.read_bytes()) != item["bytes"] or hashlib.sha256(p.read_bytes()).hexdigest() != item["sha256"]]; raise SystemExit("official asset hash mismatch: " + repr(bad) if bad else 0)'
 COPY workflow ./workflow
+COPY MANIFEST.in ./
+COPY scripts/build_assets.py ./scripts/
+COPY docs/api-design/*.html ./docs/api-design/
+COPY docs/api-reference/volcengine-ark/vendor ./docs/api-reference/volcengine-ark/vendor
 COPY scripts/docker-network-entrypoint.sh /usr/local/bin/docker-network-entrypoint
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 
-RUN chmod 0755 /usr/local/bin/docker-network-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/docker-network-entrypoint && chmod 0755 /usr/local/bin/docker-network-entrypoint
 
 RUN pip install --no-deps --no-build-isolation .
 
 EXPOSE 18888
-CMD ["uvicorn", "media_gateway.main:app", "--host", "0.0.0.0", "--port", "18888"]
+CMD ["uvicorn", "comfyui2api.main:app", "--host", "0.0.0.0", "--port", "18888"]

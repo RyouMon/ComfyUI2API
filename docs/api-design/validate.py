@@ -5,7 +5,7 @@ sys.path.insert(0,str(root/'artifacts/api-design/tooling'))
 sys.path.insert(0,str(root/'src'))
 from openapi_spec_validator import validate
 from jsonschema import Draft202012Validator
-from comfyui2api_contract.api import app
+from comfyui2api.preview.main import app
 spec=app.openapi()
 validate(spec)
 

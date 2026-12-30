@@ -1,0 +1,4 @@
+include scripts/build_assets.py
+include workflow/API模板.json workflow/原始工作流.json
+include docs/api-design/index.html docs/api-design/design.html
+include docs/api-reference/volcengine-ark/vendor/*
