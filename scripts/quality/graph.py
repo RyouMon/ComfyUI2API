@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from .layout import frozen_source
 from .python_metrics import measure_functions
 
 Graph = dict[str, set[str]]
@@ -49,7 +50,8 @@ def python_graph(root: Path) -> tuple[Graph, Functions]:
         package = module if path.endswith("/__init__.py") else module.rpartition(".")[0]
         source = (root / path).read_bytes()
         tree = ast.parse(source, filename=path)
-        functions.update(measure_functions(path, source, tree))
+        if not frozen_source(Path(path), source):
+            functions.update(measure_functions(path, source, tree))
         targets = set()
         for name in _imports(tree, package, modules):
             top = name.split(".")[0]
