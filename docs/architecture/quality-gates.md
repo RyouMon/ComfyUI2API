@@ -1,6 +1,6 @@
 # ComfyUI2API 渐进式重构与架构检查
 
-第一阶段保护任务受理、视频兼容接口和共享会话。第二阶段拆分任务执行、重试、取消、工作流画布转换和管理配置写入。保留单进程网关、SQLite、现有 URL 和请求格式。检查仅覆盖下表中标为已接入的范围。
+生产入口为 `comfyui2api.main:app`，独立契约预览为 `comfyui2api.preview.main:app`。后端只有一个应用包。启动脚本和自定义容器命令需随版本一起切换，旧 Python 包名已移除。客户端继续使用原来的 HTTP 路径、请求体、MCP 工具和鉴权方式。网关仍是单进程 FastAPI 应用，沿用 SQLite 与原数据目录。
 
 ## 日常使用
 
@@ -28,7 +28,7 @@ uv run --locked python scripts/verify.py
 
 ### 如何判断劣化
 
-[扫描器](../../scripts/quality/graph.py) 读取 `src/**/*.py` 的 AST，包括函数内和条件分支里的导入。[前端扫描器](../../frontend/scripts/architecture.mjs) 通过 TypeScript 编译器和项目 tsconfig 解析 `frontend/src` 中的 JS、TS 及其 JSX、模块和声明文件。类型导入、重新导出、字面量动态导入与 require 也计入。前端本地导入路径必须可解析且落在该源码目录内。脚本、测试、CSS、JSON、外部依赖、运行时拼接路径和隐式包初始化不计入依赖图。
+[扫描器](../../scripts/quality/graph.py) 读取 `src/**/*.py` 的 AST，包括函数内和条件分支里的导入。[前端扫描器](../../frontend/scripts/architecture.mjs) 通过 TypeScript 编译器和项目 tsconfig 解析 `frontend/src` 中的 JS、TS 及其 JSX、模块和声明文件。类型导入、重新导出、字面量动态导入与 require 也计入。前端本地导入路径必须可解析且落在该源码目录内。脚本、测试、CSS、JSON、外部依赖、运行时拼接路径和隐式包初始化不计入依赖图。MAGI-2 的固定上游代码仍参与导入分析，只有内容与清单匹配时才豁免函数指标。
 
 | 已接入的规则 | 阻断条件 |
 | --- | --- |
@@ -36,6 +36,7 @@ uv run --locked python scripts/verify.py
 | 依赖方向 | 出现新的越层导入。按来源文件与目标文件逐条比较，旧模块也受检查 |
 | 循环依赖 | 出现新的环内有向边。即使环的总数相同、或只在旧环里添加一条捷径也会失败 |
 | 函数指标 | 按函数和指标分别检查。有效行数超过 100、认知复杂度超过 15、圈复杂度超过 15 或控制流嵌套超过 4 层。已有超限项只能持平或降低 |
+| 测试结构与收集 | 被测模块、测试目录或文件不匹配，名称不合规、重复、空壳或声明的测试未被实际收集 |
 | 兼容性和回归 | 生产 v1 操作集合、旧客户端行为、故障与并发场景及现有测试失败，或前端类型检查、生产构建失败 |
 
 **文件行数仅提示审查。** 超过 500 个物理行显示 `large`，超过 1,000 行显示 `very large`，按行数降序输出一次。统计含注释和空行，LF 和 CRLF 一致。新增、增长或缩短文件都不会单独改变退出码、写入基线或触发 `--tighten`。收到提示时检查职责和变更是否集中，按职责决定是否拆分。文件内的函数和导入仍执行上表的检查。
@@ -71,35 +72,54 @@ uv run --locked python scripts/verify.py
 - 嵌套 4 层对应整体 P99。降到 3 层会多标出 29 个函数，其中 28 个已有其他指标超限。保留独立上限以防新代码引入过深分支。
 - 旧的 350 行文件门槛会标出 20 个文件。改为软预警后共有 12 个文件超过 500 行，其中 2 个超过 1,000 行。只有这两级提示使用文件行数。
 
-[基线](../../.quality-baseline.json) 使用 schema 2，当前保留 47 个历史目录例外、16 条越层导入和 6 条环内有向边。首次用新规则重扫 `b6d6920`，为涉及超限项的匿名回调补名，逐项核对分数后按本阶段改善收紧。每个函数按文件路径和限定名识别，同一作用域内重名或匿名回调按出现顺序追加 `#2` 等后缀。迁移文件、重命名或插入同名回调可能改变标识，提交前应复核差异。
+本轮收尾扫描了 858 个 Python 函数和 1,268 个前端函数。四项最大值分别为 99、15、15、4。[基线](../../.quality-baseline.json) 的函数超限、旧目录、越层导入和循环边均为空。以 `--metrics` 的当前输出为准。函数按文件路径和限定名识别，同一作用域内的重名或匿名回调按出现顺序追加序号。
 
 检查先将工作树基线与 Git 基准比较，再与当前源码比较。首次引入基线的提交没有历史文件可对照，仍须与源码一致。后续新增例外、提高旧上限、同数替换越层依赖均会失败。函数缩短不能抵消新增分支。仅有改善时默认检查也会要求更新，`--tighten` 只接受收紧，任何退步均拒绝写入。达标或消失的项会删除。
 
-### 新模块放在哪里
+## 模块职责与允许的依赖
 
-目录规划和旧文件的逻辑归属由 [boundaries.py](../../scripts/quality/boundaries.py) 统一定义。已存在的同名平铺模块在切换成包前需整体迁移或改名，避免 Python 同名模块与包遮蔽。
+[目录检查](../../scripts/quality/layout.py) 限定 `src/` 下唯一应用包为 [comfyui2api](../../src/comfyui2api/)。允许解释器缓存和安装生成的元数据。包初始化文件只允许空内容或文档字符串，`__main__.py` 仅启动 Uvicorn。入口在 [main.py](../../src/comfyui2api/main.py) 创建服务并管理生命周期。[依赖规则](../../scripts/quality/boundaries.py) 定义各层的直接导入白名单，同层也不得产生循环。
 
-| 后端目录 | 职责与边界 |
+| 目录 | 职责 |
 | --- | --- |
-| `src/comfyui2api_contract/` | 共享类型不依赖网关。独立预览入口可以使用 FastAPI |
-| `src/media_gateway/main.py`、包入口 | 组装配置、服务和路由。新接口放在 `api/` 或 `mcp/`，避免继续扩大入口 |
-| `api/`、`mcp/` | 负责各自的协议和鉴权，可调用生成服务。禁止新增双方互引及直接导入持久层或 SQLite |
-| `generation/` | 接受、调度和查询任务。可调用持久层、工作流、素材、提示词和客户端，禁止依赖 HTTP 框架 |
-| `workflows/`、`core/` | 工作流规则依赖共享类型和基础定义，禁止依赖接口、存储和外部客户端 |
-| `prompting/`、`media/`、`clients/`、`integrations/` | 各自收拢模型编排、素材处理、上游通信、第三方集成。新代码不反向调用 HTTP 接口 |
-| `persistence/` | 负责事务、迁移、数据访问。允许 SQLite 和基础定义，禁止引入上层业务流程 |
+| `api/main.py`、`api/deps.py`、`api/routes/` | 组装 HTTP 路由、依赖与认证。管理、v1 和兼容路由分开放置 |
+| `schemas/`、`preview/` | 契约定义与离线预览。预览仅依赖契约和 HTTP 框架，导入时不连接数据库 |
+| `mcp/`、`mcp/tools/` | 会话、协议、工具和预览。MCP 与 HTTP 路由不互引，不直接访问持久层 |
+| `services/`、`integrations/` | 服务层复用受理、幂等、查询和配置逻辑。Toonflow 通过集成层导出 |
+| `generation/` | 任务调度、准备、上游提交、产物、重试与取消，不依赖传输协议层 |
+| `workflows/`、`core/` | 工作流仅依赖基础模块与契约。基础模块不依赖其他业务层 |
+| `media/`、`prompting/`、`clients/` | 媒体处理、IR 和外部连接。HTTP 客户端仅在允许的适配层调用 |
+| `persistence/` | SQLite、迁移和事务。仅依赖基础模块，可由服务层与执行层调用 |
 
-前端组合入口使用 `app/`，业务组件与状态优先归入 `features/<业务>/`。不同业务目录之间禁止直接导入。共享布局放入 `components/layout/`，控件放入 `components/ui/`。控件仅可依赖其他控件及基础工具或 hooks。现有 `lib/` 中的聊天、接口等逻辑按业务辅助模块处理，不能反向依赖组件。已有的平铺业务组件随功能变更逐步迁移。
+前端由 `App.tsx`、`main.tsx` 和 `app/` 组合页面。`features/<业务>/` 之间禁止互相导入。业务可使用 `components/layout/`、`components/ui/` 与 `lib/`。布局可依赖通用控件，通用控件和业务库只能依赖共享基础工具。跨页面协作用显式回调或共用业务库。
+
+## 测试镜像与命名
+
+| 被测模块 | 唯一测试文件 |
+| --- | --- |
+| `src/comfyui2api/generation/manager.py` | `tests/generation/test_manager.py` |
+| `src/comfyui2api/api/routes/v1/videos.py` | `tests/api/routes/v1/test_videos.py` |
+| `scripts/quality/graph.py` | `tests/scripts/quality/test_graph.py` |
+| `frontend/src/features/models/ModelForm.tsx` | `frontend/tests/features/models/test_ModelForm.ts` |
+| `frontend/scripts/architecture.mjs` | `frontend/tests/scripts/test_architecture.ts` |
+| `toonflow/mediaGateway.ts` | `tests/toonflow/test_media_gateway.py` |
+
+每个业务模块都有一个测试文件，每个测试文件都有确定归属。跨模块场景按它验证的入口归档。测试名写成 `test_task_should_reuse_id_when_replayed` 或 `test_should_reuse_id_when_replayed`。主语可省略，行为和条件必须非空，使用小写字母、数字和单下划线。`should` 和 `when` 各出现一次且顺序固定。前端用顶层 `test('…', callback)`，名称必须为字面量。
+
+- [Python 静态检查](../../scripts/quality/mirrors.py) 与 [pytest 收集核对](../../scripts/quality/pytest_rules.py) 分开运行。全量检查带 `--verify-collection`，参数化用例按定义核对。单独调试某个测试时省略该参数。
+- [前端检查](../../frontend/scripts/test-rules.mjs) 同时核对 TypeScript 语法树和 Node 实际运行的文件名、用例名及结果。跳过和待办用例不能通过。React 视图测试使用 Vite 在进程中加载组件，不需要开发服务器。
+- 通用夹具放在 `tests/support/`、`frontend/tests/support/` 或 pytest 的 `conftest.py`。禁止测试文件互相导入。固定 JSON 样本放在 `tests/fixtures/`。空初始化文件、受限的启动器和 [MAGI-2 固定文件](../../scripts/quality/vendor.json) 不要求配对。清单校验统一换行后计算 SHA-256，新增、移除或修改固定文件均触发检查。
+- 静态检查约束路径、名称和已知空壳，不能判断断言是否充分。功能变更仍需复现业务失败，补充对应的行为断言。
 
 ## 第一阶段行为约定
 
 1. 新任务及失败重试在 SQLite 提交后立即交给无界内存队列，再尝试更新日志。首次审计记录创建失败时不会受理任务。后续日志故障会回滚审计事务并记录标识及异常类型，任务状态继续由 TaskStore 决定。恢复后的后续更新可以补回关联。持续故障期间审计详情可能缺失，进程中断仍使用启动扫库恢复。
 2. 兼容的视频查询、下载和取消接口继续隐藏在 OpenAPI 之外。仅处理可见的视频。删除后查询与下载返回 404，同一幂等键重放返回 410，不清理其他会话可能引用的文件。
-3. 聊天 PATCH 在 SQLite 写事务内读取当前消息，基于现有任务 ID、版本与终态合并，过期写回返回已保存的消息。保留停止意图，允许失败任务在更高版本重试。客户端忽略已被新快照取代的读取结果。普通消息编辑仍沿用原覆盖语义，无新增数据库字段。
+3. 聊天 PATCH 在 SQLite 写事务内读取当前消息，基于现有任务 ID、版本与终态合并，过期写回返回已保存的消息。保留停止意图，允许失败任务在更高版本重试。客户端忽略已被新快照取代的读取结果。普通消息编辑仍沿用原覆盖语义。启动时为旧库的聊天消息补充 `retry_floor`，旧版本的取消意图不能覆盖已开始的重试。
 
 ## 第二阶段任务执行
 
-[TaskManager](../../src/media_gateway/tasks.py) 仍负责队列、worker、客户端选择、取消监视和任务生命周期。对外保留原有任务入口和任务表示。每次执行创建独立的 `TaskRun`，任务状态和断点仍以 SQLite 为准。下表各模块位于 [generation/](../../src/media_gateway/generation/)。
+[TaskManager](../../src/comfyui2api/generation/manager.py) 仍负责队列、worker、客户端选择、取消监视和任务生命周期。对外保留原有任务入口和任务表示。每次执行创建独立的 `TaskRun`，任务状态和断点仍以 SQLite 为准。下表各模块位于 [generation/](../../src/comfyui2api/generation/)。
 
 | 模块 | 职责与需要保留的行为 |
 | --- | --- |
@@ -114,24 +134,11 @@ uv run --locked python scripts/verify.py
 
 取消请求和上游提交共用每个任务的锁。若上游返回产物时取消仍待确认，原 worker 会保留结果并等待监视器的结论。确认已停止时丢弃结果，上游已完成时继续发布。等待期间会释放任务锁，仍占用一个 worker 名额。调用取消接口的协程被中断后，网关仍会核实已提交的停止请求。监视器与 worker 均由同一进程管理。
 
-### 任务执行基线变动
-
-| 入口 | 有效行数 | 认知复杂度 | 圈复杂度 | 最大嵌套 |
-| --- | ---: | ---: | ---: | ---: |
-| `TaskManager._process` | 213 → 24 | 197 → 13 | 89 → 11 | 6 → 2 |
-| `TaskManager._process_chunked_video` → `generate_chunks` | 197 → 33 | 126 → 13 | 57 → 11 | 6 → 2 |
-| `TaskManager.retry` | 53 → 21 | 41 → 4 | 25 → 5 | 4 → 1 |
-| `TaskManager.cancel` | 47 → 18 | 51 → 7 | 27 → 8 | 5 → 1 |
-
-表格比较各流程入口，所有提取出来的函数也独立受检。`generation/` 内单函数最高为 33 有效行、认知复杂度 13、圈复杂度 11、嵌套 3 层。全库超限函数从 131 个降至 127 个，移除 13 条指标例外，没有提高阈值或新增架构例外。
-
-改动上述模块时可先运行 `uv run --locked python -m pytest -q tests -k "test_generation_"`。完整检查另含 REST、MCP、旧视频接口、真实 SQLite、断点重试及媒体处理测试。
-
 ## 第二阶段工作流画布转换
 
-调用方继续使用 [ui_workflow.py](../../src/media_gateway/ui_workflow.py) 中的 `api_graph_to_ui_workflow(graph, object_info=None, *, workflow_id=None)`。该入口组装 LiteGraph v0.4 结果。ComfyUI 提交时仍通过 `extra_data.extra_pnginfo.workflow` 传递画布。调用方显式传入工作流字典时直接转发，包括空字典。
+调用方继续使用 [ui_workflow.py](../../src/comfyui2api/workflows/ui.py) 中的 `api_graph_to_ui_workflow(graph, object_info=None, *, workflow_id=None)`。该入口组装 LiteGraph v0.4 结果。ComfyUI 提交时仍通过 `extra_data.extra_pnginfo.workflow` 传递画布。调用方显式传入工作流字典时直接转发，包括空字典。
 
-| [workflows/litegraph/](../../src/media_gateway/workflows/litegraph/) 模块 | 职责 |
+| [workflows/litegraph/](../../src/comfyui2api/workflows/litegraph/) 模块 | 职责 |
 | --- | --- |
 | `graph.py` | 筛选 API 节点，分配正整数 ID，识别真实连线和普通列表值 |
 | `specs.py` | 解析 `object_info` 的输入顺序、字段类型、默认值及动态选项定义 |
@@ -141,7 +148,7 @@ uv run --locked python scripts/verify.py
 
 ### 固定样本与维护方式
 
-运行 `uv run --locked python -m pytest -q tests/test_ui_workflow.py`。重构前用原实现记录了[五组完整输出](../../tests/fixtures/ui_workflow/)。测试只读取样本，按 JSON 序列化顺序比较，区分 `false`、`0` 和 `0.0`。固定样本显式传入工作流 ID，另测默认 UUID 和实际提交请求体。
+运行 `uv run --locked python -m pytest -q tests/workflows/test_ui.py tests/workflows/litegraph`。重构前用原实现记录了[五组完整输出](../../tests/fixtures/ui_workflow/)。测试只读取样本，按 JSON 序列化顺序比较，区分 `false`、`0` 和 `0.0`。固定样本显式传入工作流 ID，另测默认 UUID 和实际提交请求体。
 
 - `offline.json` 覆盖数字 ID 冲突、子图、无定义节点、种子控件和无效连线。
 - `sockets.json` 覆盖部分节点定义、共享输出、多种插槽、上传占位和连线类型回退。
@@ -151,15 +158,11 @@ uv run --locked python scripts/verify.py
 
 修改规则时先检查输入和输出差异。输入字典顺序会影响 ID 分配、插槽与控件位置，不能按键名重排。只有明确改变预期行为时才更新相应样本，并在审查中说明差异。工作流 ID 省略或为空字符串时仍生成新的 UUID。
 
-### 画布转换基线变动
-
-入口的有效行数从 212 降至 27，认知复杂度从 194 降至 3，圈复杂度从 70 降至 4，嵌套深度从 6 降至 1。入口及所有拆出的函数中，四项最高值分别为 27、13、12 和 3。移除 5 个历史超限函数的 10 条指标例外，全库超限函数从 127 个降至 122 个。保留旧入口的目录归属，依赖规则与各项阈值不变。
-
 ## 第二阶段管理配置写入
 
-[AdminStore.upsert(table, payload, item_id=None)](../../src/media_gateway/admin_store.py) 保留原调用方式。入口在同一把锁下读取旧行、分派校验并写入。SQLite 连接上下文统一提交或回滚，提交后仍通过 `get` 返回脱敏结果。自动创建旧版工作流引用的实例、修改提供商 ID 和同步模型引用都随各自主记录一起提交。实体处理函数不能自行提交。
+[AdminStore.upsert(table, payload, item_id=None)](../../src/comfyui2api/persistence/admin.py) 保留原调用方式。入口在同一把锁下读取旧行、分派校验并写入。SQLite 连接上下文统一提交或回滚，提交后仍通过 `get` 返回脱敏结果。自动创建旧版工作流引用的实例、修改提供商 ID 和同步模型引用都随各自主记录一起提交。实体处理函数不能自行提交。
 
-| [persistence/](../../src/media_gateway/persistence/) 模块 | 职责 |
+| [persistence/](../../src/comfyui2api/persistence/) 模块 | 职责 |
 | --- | --- |
 | `configurations.py`、`json_fields.py` | 限定六张表和可写列，处理新增、部分更新、时间戳和 JSON 列编解码。请求控制字段不进入 SQL |
 | `instances.py` | 校验实例地址和认证，保留或清除令牌。将旧连接归入实例表，保存模型默认实例和工作流覆盖项，受理任务时还原连接 |
@@ -168,57 +171,38 @@ uv run --locked python scripts/verify.py
 | `workflows.py`、`bindings.py` | 读写工作流和输入绑定，保留旧版标量 PATCH 修改第一个工作流的行为。绑定传空数组表示清空，传 `null` 恢复自动推断 |
 | `content.py` | 规范化模型指南的技能包。普通提示技能和系统提示词直接按可写列保存，省略字段沿用原值或 SQLite 默认值 |
 
-地址规范化、提供商 ID 解析和时间戳放在 [core/](../../src/media_gateway/core/)。原 `instances.py` 仍提供健康检查和旧导入路径。生成配置校验和技能包规范化由 `AdminStore` 传入，新增持久层模块不反向导入业务层或 `AdminStore`。
+地址规范化、提供商 ID 解析和时间戳放在 [core/](../../src/comfyui2api/core/)。实例健康检查由 `services/instances.py` 提供。生成配置校验和技能包规范化由 `AdminStore` 传入，新增持久层模块不反向导入业务层或 `AdminStore`。
 
 ### SQLite 回归与兼容约定
 
-运行 `uv run --locked python -m pytest -q tests/upsert`。这组[回归测试](../../tests/upsert/)使用临时 SQLite 文件和生产建表逻辑。事务测试通过触发器在实例已写入、第二个模型引用即将更新时分别中断写入，并用独立连接对比原始行，随后重试。测试同时检查公开读回、内部凭据和重新打开数据库后的状态。
+运行 `uv run --locked python -m pytest -q tests/persistence tests/api/routes/admin`。这组[回归测试](../../tests/persistence/)使用临时 SQLite 文件和生产建表逻辑。事务测试通过触发器在实例已写入、第二个模型引用即将更新时分别中断写入，并用独立连接对比原始行，随后重试。测试同时检查公开读回、内部凭据和重新打开数据库后的状态。
 
 - ComfyUI 实例省略令牌或传空字符串都会保留旧值，只有 `clear_token=true` 显式清除。
 - LLM 提供商省略密钥会保留旧值。HTTP PATCH 传空密钥时路由回填旧值，直接调用 `upsert` 传空字符串则清除密钥。
-- 公开 OpenAPI 不包含管理配置路由。检查 HTTP 兼容性时还要跑 `tests/test_llm_provider_persistence.py` 和 `tests/test_comfyui_instances.py`，完整检查已包含这些测试。
-
-### 配置写入基线变动
-
-`AdminStore.upsert` 有效行数从 170 降至 19，认知复杂度从 161 降至 11，圈复杂度从 91 降至 11，最大嵌套从 5 层降至 2 层。入口、分派函数和新增模块的四项最高值分别为 36、15、13 和 3。全库超限函数从 122 个降至 115 个，移除 16 条函数指标例外。消除 3 条越层导入以及 `admin_store.py` 和 `instances.py` 互相导入的 2 条环内有向边。各项阈值和单文件行数软预警规则不变。
+- 公开 OpenAPI 不包含管理配置路由。检查 HTTP 兼容性时还要跑 `tests/api/routes/admin/test_providers.py` 和 `tests/api/routes/admin/test_instances.py`，完整检查已包含这些测试。
 
 ## 第二阶段配置一致性
 
 ### 配置校验与兼容
 
-管理配置写入只接受 JSON 对象形式的请求体。以下校验失败时返回 HTTP 422，错误码位于 `detail.code`，保存接口使用 `CONFIG_INVALID`。写入失败保留原始记录、关联引用与密钥。旧数据库沿用原表结构，本次升级不会批量重写配置。
+管理配置写入只接受 JSON 对象形式的请求体。以下校验失败时返回 HTTP 422，错误码位于 `detail.code`，保存接口使用 `CONFIG_INVALID`。写入失败保留原始记录、关联引用与密钥。原有实体沿用既有配置表结构，本次升级不会批量重写配置。
 
 | 配置 | 写入和运行规则 | 回归用例 |
 | --- | --- | --- |
-| LLM 高级配置 | `config_json` 可传对象或编码对象的 JSON 字符串。省略时沿用原值。显式传入格式错误的 JSON、空字符串、非对象或非法模型目录时拒绝写入。连接测试在发出请求前使用同一套高级配置校验，配置错误返回 `LLM_CONFIG_INVALID` | [提供商读写与试连](../../tests/upsert/test_provider_config.py) |
-| Context IR | 模型的 `context_ir_enabled` 决定是否允许 IR。关闭时保留供应商选择，目录不公开执行方式和供应商，新任务始终直通。启用时单次请求仍可传 `context_ir: false` 跳过。不改变已受理任务的快照或幂等重放结果 | [REST 视频、图片与 MCP](../../tests/upsert/test_context_ir_switch.py) |
-| ComfyUI TLS | 显式提交的 `tls_verify` 只接受 JSON 布尔值。新建默认开启，部分更新时省略该字段会保留 SQLite 里的 0 或 1 | [实例配置](../../tests/upsert/test_instance_tls.py) |
-| 扩展参数 Schema | 无扩展参数时可省略 `parameters_schema`。显式声明时必须符合 JSON Schema 2020-12，根类型为 `object` 且 `additionalProperties` 为 `false`。允许空的 `properties`。校验错误不会回显整份 Schema | [Schema 与绑定校验](../../tests/upsert/test_parameter_validation.py) |
-| 工作流输入绑定 | 声明 Schema 后，每个启用工作流都要独立覆盖全部属性。停用项可缺少绑定，重新启用时必须补齐。任何工作流都不能添加未声明的扩展参数。仅有离线路径时检查绑定结构与键唯一性，存在 API 图时还检查节点和输入字段 | [多工作流与离线文件](../../tests/upsert/test_parameter_validation.py) |
+| LLM 高级配置 | `config_json` 可传对象或编码对象的 JSON 字符串。省略时沿用原值。显式传入格式错误的 JSON、空字符串、非对象或非法模型目录时拒绝写入。连接测试在发出请求前使用同一套高级配置校验，配置错误返回 `LLM_CONFIG_INVALID` | [提供商读写与试连](../../tests/api/routes/admin/test_providers.py) |
+| Context IR | 模型的 `context_ir_enabled` 决定是否允许 IR。关闭时保留供应商选择，目录不公开执行方式和供应商，新任务始终直通。启用时单次请求仍可传 `context_ir: false` 跳过。不改变已受理任务的快照或幂等重放结果 | [REST 视频、图片与 MCP](../../tests/api/routes/v1/test_videos.py) |
+| ComfyUI TLS | 显式提交的 `tls_verify` 只接受 JSON 布尔值。新建默认开启，部分更新时省略该字段会保留 SQLite 里的 0 或 1 | [实例配置](../../tests/persistence/test_instances.py) |
+| 扩展参数 Schema | 无扩展参数时可省略 `parameters_schema`。显式声明时必须符合 JSON Schema 2020-12，根类型为 `object` 且 `additionalProperties` 为 `false`。允许空的 `properties`。校验错误不会回显整份 Schema | [Schema 与绑定校验](../../tests/persistence/test_workflows.py) |
+| 工作流输入绑定 | 声明 Schema 后，每个启用工作流都要独立覆盖全部属性。停用项可缺少绑定，重新启用时必须补齐。任何工作流都不能添加未声明的扩展参数。仅有离线路径时检查绑定结构与键唯一性，存在 API 图时还检查节点和输入字段 | [多工作流与离线文件](../../tests/persistence/test_workflows.py) |
 
 提供商的 `config_json` 仍按整个高级配置对象替换。更新其中一个选项时，调用方应一并提交需要保留的其他高级字段。模型目录单独处理，未提交新目录且未更换主模型时保留全部模型、顺序及额度。历史损坏的 JSON 仍可读取主模型，编辑时需显式提交修复后的配置，避免在修改名称等无关字段时丢失原始内容。
 
-管理端模型编辑器保存时沿用服务端的 IR 状态和供应商顺序，恢复本地草稿也遵循该规则。新建模型仍默认启用 IR 并使用全部供应商。对话的 `default_context_ir` 只是请求默认值。运行 `npm test --prefix frontend` 可覆盖[编辑器保存测试](../../frontend/tests/model-editor-config.test.ts)，后端回归仍使用 `uv run --locked python -m pytest -q tests/upsert`。
+管理端模型编辑器保存时沿用服务端的 IR 状态和供应商顺序，恢复本地草稿也遵循该规则。新建模型仍默认启用 IR 并使用全部供应商。对话的 `default_context_ir` 只是请求默认值。运行 `npm test --prefix frontend` 可覆盖[编辑器保存测试](../../frontend/tests/lib/test_model-editor-config.ts)，后端回归仍使用 `uv run --locked python -m pytest -q tests/persistence tests/api/routes/admin`。
 
-### 配置一致性基线变动
+## 第三阶段的运行约束
 
-[模型目录](../../src/media_gateway/workflows/model_catalog.py) 由 REST、MCP 和 Toonflow 导出共用，消除 Toonflow 对 REST 模块的一条越层导入。全库超限函数从 115 个降至 112 个，移除 6 条函数指标例外。以下各行比较入口及其迁移后的对应函数。
-
-| 函数 | 认知复杂度 | 圈复杂度 |
-| --- | ---: | ---: |
-| `create_app.test_llm_provider` | 32 → 11 | 19 → 9 |
-| `accept` | 21 → 11 | 21 → 11 |
-| `public_model` | 32 → 7 | 25 → 7 |
-
-另收紧 `create_app` 和 `ModelForm` 的有效行数基线，分别从 621 降至 609、从 260 降至 255。保留原阈值和单文件软预警。
-
-## 后续接入计划
-
-以下均为待办，尚未作为本阶段的阻断条件。
-
-| 配合的重构阶段 | 工具和覆盖范围 | 收紧条件 |
-| --- | --- | --- |
-| 共享受理和查询服务 | 对生产 OpenAPI 做字段级兼容检查，补 REST 与 MCP 同键同任务测试。Ruff、ESLint 和 Pyright 从新模块接入 | 新增破坏性契约差异、静态错误为零。每迁完一个入口就删除对应的越层例外 |
-| 拆分存储和工作流 | pytest-cov、c8 统计行和分支覆盖，加入 SQLite 升级和回滚样本、前后端绑定样本、默认模板独立安装测试 | 固定工具与环境后记录水位，增量行覆盖目标 80%，全局覆盖率不得下降 |
-| 继续拆分配置读取和前端业务模块 | 用 Knip、deptry、jscpd 检查孤儿代码、依赖和重复 | 延续逐函数检查，优先治理配置读取和前端状态同步，逐组消除历史循环 |
-| 开发与发布流程 | 在独立任务中接入 Gitleaks、依赖审计、actionlint、ShellCheck 与容器构建烟测 | 先评估历史误报，禁止新增密钥和已确认高风险依赖。依赖联网的审计与本地确定性检查分开 |
+- 显式指定的最后一家 LLM 提供商仍被引用时，删除返回 HTTP 409。禁用的工作流、实例和无法解析的历史模型不能让其他有效模型从公共目录消失。REST、MCP 与 Toonflow 使用相同的模型目录。
+- 模型部分更新仅写入可修改字段。提供 `if_updated_at` 时在同一事务内检查版本，过期修改返回 HTTP 409。旧客户端仍可省略该字段。
+- 任务与任务事件原子写入。写入失败按事务回滚，临时数据库故障后 worker 可继续处理任务。重试在队列和历史记录之间再次核对上游任务，避免重复提交。
+- 取消状态跨重启沿用首次请求时间。上游已不可见时，等待确认窗口为 60 秒。聊天端在收到受理响应前也能记住另一客户端的停止意图。
+- [独立安装测试](../../tests/scripts/test_build_assets.py) 在源码目录以外验证 wheel、模板哈希、离线预览、官方技能、Toonflow 导出、生产启动和健康探针。部署前另检查容器的启动命令、数据卷、迁移、队列状态与 API 契约。

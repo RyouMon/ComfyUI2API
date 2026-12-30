@@ -284,7 +284,7 @@ npm ci --prefix frontend
 npm run build --prefix frontend
 
 # 3. 启动网关服务
-uv run uvicorn media_gateway.main:app --host 0.0.0.0 --port 18888
+uv run uvicorn comfyui2api.main:app --host 0.0.0.0 --port 18888
 ```
 
 ---
@@ -410,7 +410,7 @@ curl -X POST http://127.0.0.1:18888/v1/tasks/{task_id}/cancel \
 - **全能参考、尾帧和首尾帧**保留原提示词，具体支持的输入由工作流决定。已有完整提示词时，也可以传 `context_ir: false` 跳过增强。
 
 > [!IMPORTANT]
-> 随附的 **MAGI-2 模板、Schema 和渲染器**受 [MAGI Model Community License Agreement v1.0](src/media_gateway/magi2/upstream/LICENSE) 及其附录 1 约束。商用须另获书面授权，未经书面许可不得用相关材料或输出训练其他模型。再分发时须保留许可与 [NOTICE](src/media_gateway/magi2/upstream/NOTICE)、标明修改并向接收方传达相同限制。
+> 随附的 **MAGI-2 模板、Schema 和渲染器**受 [MAGI Model Community License Agreement v1.0](src/comfyui2api/prompting/magi2/upstream/LICENSE) 及其附录 1 约束。商用须另获书面授权，未经书面许可不得用相关材料或输出训练其他模型。再分发时须保留许可与 [NOTICE](src/comfyui2api/prompting/magi2/upstream/NOTICE)、标明修改并向接收方传达相同限制。
 
 ---
 
@@ -521,9 +521,22 @@ AUTH_COOKIE_SECURE=false
 ```text
 ComfyUI2API/
 ├── src/
-│   ├── media_gateway/           # FastAPI 网关核心（任务队列、Context IR、多模态理解、审计、认证、实例管理）
-│   │   └── assets/              # 内置官方模型指南（Model Guides）、H3 技能包与 Toonflow 导出模板
-│   └── comfyui2api_contract/    # 生产 v1 API 契约模型与 OpenAPI 示例定义
+│   └── comfyui2api/
+│       ├── main.py
+│       ├── api/                    # deps.py, routes/admin/, routes/v1/
+│       ├── schemas/
+│       ├── preview/
+│       ├── mcp/
+│       ├── services/
+│       ├── generation/
+│       ├── workflows/
+│       ├── persistence/
+│       ├── prompting/
+│       ├── media/
+│       ├── clients/
+│       ├── integrations/
+│       ├── core/
+│       └── assets/
 ├── frontend/                    # React 19 + TypeScript + Tailwind CSS v4 + assistant-ui 对话与管理台
 ├── workflow/                    # 默认 ComfyUI API 工作流模板与说明
 ├── docs/                        # 验收报告、API 设计文档与 README 展示截图
@@ -536,7 +549,7 @@ ComfyUI2API/
 
 ### 运行测试与构建验证
 
-首次开发时运行 `uv sync --locked --python 3.12` 和 `npm ci --prefix frontend`。完整媒体测试需要 FFmpeg 和 FFprobe。详见[架构检查、基线收紧与后续接入计划](docs/architecture/quality-gates.md)。
+首次开发时运行 `uv sync --locked --python 3.12` 和 `npm ci --prefix frontend`。完整媒体测试需要 FFmpeg 和 FFprobe。详见[架构边界、测试目录与命名规则](docs/architecture/quality-gates.md)。
 
 ```bash
 # 与 CI 共用的完整检查，日常只检查架构可加 --architecture-only

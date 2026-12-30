@@ -284,7 +284,7 @@ npm ci --prefix frontend
 npm run build --prefix frontend
 
 # 3. Start the gateway server
-uv run uvicorn media_gateway.main:app --host 0.0.0.0 --port 18888
+uv run uvicorn comfyui2api.main:app --host 0.0.0.0 --port 18888
 ```
 
 ---
@@ -410,7 +410,7 @@ Save the **MAGI-2** (`magi-2`) guide. In **Generation Models**, select the guide
 - **Reference, last-frame and paired-keyframe requests** keep the original prompt. Supported inputs depend on your workflow. Send `context_ir: false` to bypass enhancement for an existing prompt.
 
 > [!IMPORTANT]
-> The bundled **MAGI-2** templates, schemas and renderer are subject to the [MAGI Model Community License Agreement v1.0](src/media_gateway/magi2/upstream/LICENSE), including Annex 1. Commercial use requires separate written authorization. Using the materials or outputs to train other models requires prior written permission. Redistribution requires retaining the license and [NOTICE](src/media_gateway/magi2/upstream/NOTICE), identifying modifications and passing the same restrictions on to recipients.
+> The bundled **MAGI-2** templates, schemas and renderer are subject to the [MAGI Model Community License Agreement v1.0](src/comfyui2api/prompting/magi2/upstream/LICENSE), including Annex 1. Commercial use requires separate written authorization. Using the materials or outputs to train other models requires prior written permission. Redistribution requires retaining the license and [NOTICE](src/comfyui2api/prompting/magi2/upstream/NOTICE), identifying modifications and passing the same restrictions on to recipients.
 
 ---
 
@@ -521,9 +521,22 @@ These projects focus on stateless API wrapping or in-ComfyUI plugins and do not 
 ```text
 ComfyUI2API/
 ├── src/
-│   ├── media_gateway/           # FastAPI core (task queue, Context IR, media understanding, audit, auth, instances)
-│   │   └── assets/              # Built-in official Model Guides, H3 skill bundle, and Toonflow adapter template
-│   └── comfyui2api_contract/    # Production v1 API Pydantic models & OpenAPI contract examples
+│   └── comfyui2api/
+│       ├── main.py
+│       ├── api/                    # deps.py, routes/admin/, routes/v1/
+│       ├── schemas/
+│       ├── preview/
+│       ├── mcp/
+│       ├── services/
+│       ├── generation/
+│       ├── workflows/
+│       ├── persistence/
+│       ├── prompting/
+│       ├── media/
+│       ├── clients/
+│       ├── integrations/
+│       ├── core/
+│       └── assets/
 ├── frontend/                    # React 19 + TypeScript + Tailwind CSS v4 + assistant-ui workbench & console
 ├── workflow/                    # Default ComfyUI API workflow template & notes
 ├── docs/                        # Acceptance records, API design specs, and README screenshots
@@ -536,7 +549,7 @@ ComfyUI2API/
 
 ### Running Tests & Builds
 
-Run `uv sync --locked --python 3.12` and `npm ci --prefix frontend` first. Install FFmpeg and FFprobe for the full media tests. See the [architecture checks and rollout plan (Chinese)](docs/architecture/quality-gates.md).
+Run `uv sync --locked --python 3.12` and `npm ci --prefix frontend` first. Install FFmpeg and FFprobe for the full media tests. See the [architecture and test conventions (Chinese)](docs/architecture/quality-gates.md).
 
 ```bash
 # Run the same checks as CI. Add --architecture-only for a fast local check.

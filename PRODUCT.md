@@ -61,7 +61,7 @@ ComfyUI2API 是隔离 ComfyUI 复杂性的抽象层。它把底层画布、工�
 
 - 项目根目录 `README.md` 记录了产品定位、主要能力、模型与指南、部署方式和 API 使用信息。
 - `frontend/` 包含 React 19、Vite、TypeScript 管理台与生成对话界面。
-- `src/media_gateway/` 包含任务、媒体、工作流、模型、LLM、实例、认证、审计和 API 等后端模块。
+- `src/comfyui2api/` 包含任务、媒体、工作流、模型、LLM、实例、认证、审计和 API 等后端模块。
 - `tests/` 与 `frontend/tests/` 包含 API、任务、媒体、模型、技能包和前端交互测试。
 - 仓库没有已确认的产品案例、客户证明、公开基准、定价或品牌视觉规范。未来界面工作不应虚构这些内容。
 
