@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AuiIf,
   AssistantRuntimeProvider,
   ThreadListItemPrimitive,
   ThreadListPrimitive,
@@ -12,11 +11,13 @@ import { MessageSquare, Plus, Settings2, Trash2, X } from 'lucide-react'
 import { type GenerationModel } from '@/lib/api'
 import { ChatState, type ChatConfig } from '@/lib/chat-store'
 import { configDefaults, findVideoUpscaleModel, reconcileGenerationConfig } from '@/lib/generation-input'
+import { SidebarUserMenu } from '@/components/layout/SidebarUserMenu'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupLabel,
   SidebarHeader,
@@ -37,10 +38,12 @@ import { ChatComposer } from './ChatComposer'
 type AssistantGenerationChatProps = {
   models: GenerationModel[]
   maxMediaBytes: number
+  authRequired?: boolean
   pendingDraft?: PendingDraft | null
   onConsumePendingDraft?: (id: string) => void
   onOpenTask: (id: string) => void
   onOpenSettings: () => void
+  onLogout?: () => void
 }
 
 function ChatEmptyState({ onSelect }: { onSelect: () => void }) {
@@ -71,7 +74,15 @@ function Suggestion({ text, onSelect }: { text: string; onSelect: () => void }) 
   )
 }
 
-function ConversationSidebar() {
+function ConversationSidebar({
+  authRequired,
+  onOpenSettings,
+  onLogout,
+}: {
+  authRequired?: boolean
+  onOpenSettings: () => void
+  onLogout?: () => void
+}) {
   const hasThreads = useAuiState((state) => state.threads.threadIds.length > 0)
   const { setOpenMobile } = useSidebar()
   return (
@@ -132,6 +143,19 @@ function ConversationSidebar() {
             </SidebarMenu>
           </SidebarGroup>
         </SidebarContent>
+        <SidebarFooter className="border-t border-sidebar-border p-2">
+          <SidebarUserMenu
+            authRequired={authRequired}
+            onOpenSettings={() => {
+              setOpenMobile(false)
+              onOpenSettings()
+            }}
+            onLogout={() => {
+              setOpenMobile(false)
+              onLogout?.()
+            }}
+          />
+        </SidebarFooter>
       </ThreadListPrimitive.Root>
     </Sidebar>
   )
@@ -140,10 +164,12 @@ function ConversationSidebar() {
 export function AssistantGenerationChat({
   models: allModels,
   maxMediaBytes,
+  authRequired,
   pendingDraft,
   onConsumePendingDraft,
   onOpenTask,
   onOpenSettings,
+  onLogout,
 }: AssistantGenerationChatProps) {
   const models = useMemo(() => allModels.filter((model) => model.enabled && model.capabilities?.modes?.length), [allModels])
   const upscaleModel = useMemo(() => findVideoUpscaleModel(models), [models])
@@ -211,6 +237,7 @@ export function AssistantGenerationChat({
     runtime,
     models,
     maxMediaBytes,
+    authRequired,
     state,
     pendingDraft,
     onConsumePendingDraft,
@@ -223,6 +250,8 @@ export function AssistantGenerationChat({
     config,
     setConfig,
     composerInputRef,
+    onOpenSettings,
+    onLogout,
   })
 }
 
@@ -231,6 +260,7 @@ type RenderConversationOptions = {
   runtime: ReturnType<typeof useChatRuntime>
   models: GenerationModel[]
   maxMediaBytes: number
+  authRequired: boolean | undefined
   state: ChatState
   pendingDraft: PendingDraft | null | undefined
   onConsumePendingDraft: ((id: string) => void) | undefined
@@ -243,6 +273,8 @@ type RenderConversationOptions = {
   config: ChatConfig
   setConfig: (patch: Partial<ChatConfig>) => any
   composerInputRef: React.RefObject<HTMLTextAreaElement | null>
+  onOpenSettings: () => void
+  onLogout: (() => void) | undefined
 }
 
 function renderConversation({
@@ -250,6 +282,7 @@ function renderConversation({
   runtime,
   models,
   maxMediaBytes,
+  authRequired,
   state,
   pendingDraft,
   onConsumePendingDraft,
@@ -262,6 +295,8 @@ function renderConversation({
   config,
   setConfig,
   composerInputRef,
+  onOpenSettings,
+  onLogout,
 }: RenderConversationOptions) {
   return (
     <ChatCapabilitiesContext.Provider value={{ upscaleModel }}>
@@ -284,7 +319,7 @@ function renderConversation({
             </div>
           )}
           <SidebarProvider className="relative min-h-0 flex-1 overflow-hidden" style={{ '--sidebar-width': '15rem' } as React.CSSProperties}>
-            <ConversationSidebar />
+            <ConversationSidebar authRequired={authRequired} onOpenSettings={onOpenSettings} onLogout={onLogout} />
             <ThreadPrimitive.Root className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <div className="flex h-12 shrink-0 items-center gap-2 px-3">
                 <SidebarTrigger aria-label="切换会话列表" title="切换会话列表" />
@@ -296,16 +331,9 @@ function renderConversation({
                 <ChatEmptyState onSelect={focusComposer} />
                 <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
               </ThreadPrimitive.Viewport>
-              <AuiIf condition={(state) => !state.thread.isEmpty}>
-                <div className="shrink-0 border-t border-border/60 bg-background/95 px-1 pb-3 pt-3 backdrop-blur sm:px-4 sm:pb-4">
-                  <ChatComposer models={models} config={config} setConfig={setConfig} inputRef={composerInputRef} maxMediaBytes={maxMediaBytes} />
-                </div>
-              </AuiIf>
-              <AuiIf condition={(state) => state.thread.isEmpty}>
-                <div className="shrink-0 px-1 pb-4 pt-2 sm:px-4 sm:pb-8">
-                  <ChatComposer models={models} config={config} setConfig={setConfig} inputRef={composerInputRef} maxMediaBytes={maxMediaBytes} />
-                </div>
-              </AuiIf>
+              <div className="shrink-0 px-1 pb-4 pt-2 sm:px-4 sm:pb-6">
+                <ChatComposer models={models} config={config} setConfig={setConfig} inputRef={composerInputRef} maxMediaBytes={maxMediaBytes} />
+              </div>
             </ThreadPrimitive.Root>
           </SidebarProvider>
         </div>

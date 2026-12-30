@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Activity, Bot, ChevronRight, Code2, FileJson, LayoutDashboard, Menu, RefreshCw, Server, ShieldCheck, Wrench } from 'lucide-react'
+import { SidebarUserMenu } from '@/components/layout/SidebarUserMenu'
 import { WorkspaceHeader } from '@/components/layout/WorkspaceHeader'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useConfirm } from '@/components/ui/confirm-dialog'
@@ -57,7 +58,6 @@ type VideoModel = {
   context_ir_enabled: boolean
   ir_provider_id?: string | null
   ir_provider_ids?: string[]
-  system_prompt_id?: string | null
   enabled: boolean
   workflows: Workflow[]
   workflows_json?: Workflow[]
@@ -66,15 +66,11 @@ type VideoModel = {
 }
 
 type Bootstrap = {
-  service: string
-  version: string
   counts: Record<string, number>
   comfyuiInstances: ComfyUIInstance[]
   llmProviders: any[]
   videoModels: VideoModel[]
   modelPresets?: any[]
-  skills: any[]
-  systemPrompts: any[]
   modelGuides: any[]
   maxMediaBytes: number
 }
@@ -112,6 +108,7 @@ function App() {
   const [pendingRegenerate, setPendingRegenerate] = useState<{ id: string; detail: any } | null>(null)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [authState, setAuthState] = useState<'checking' | 'required' | 'authenticated'>('checking')
+  const [authRequired, setAuthRequired] = useState(true)
   const openTask = (id: string) => navigate('logs', id)
   const editAndRegenerate = (detail: any) => {
     setPendingRegenerate({ id: createId(), detail })
@@ -123,19 +120,14 @@ function App() {
 
   useWorkspaceNavigation({ active, setChatMounted, setMobileNavOpen, route, mobileNavOpen })
 
-  const { login, logout, handlePasswordChanged } = sessionActions({ setAuthState, setChatMounted, canLeave, setData, reset })
+  const { login, logout, handlePasswordChanged } = sessionActions({ setAuthState, setAuthRequired, setChatMounted, canLeave, setData, reset })
 
   const refresh = refreshSettings(setLoadError, setData, data)
-  useSessionCheck(setAuthState, authState, refresh)
+  useSessionCheck(setAuthState, setAuthRequired, authState, refresh)
 
   const { save, remove }: { save: SaveFunction; remove: RemoveFunction } = settingsActions(refresh, confirm)
 
-  if (authState === 'checking')
-    return (
-      <div className="bg-background flex min-h-screen items-center justify-center">
-        <RefreshCw aria-label="正在检查登录状态" className="text-primary size-6 animate-spin" />
-      </div>
-    )
+  if (authState === 'checking') return <BootstrapStatus error="" refresh={refresh} checking />
   if (authState === 'required')
     return (
       <>
@@ -145,8 +137,8 @@ function App() {
     )
   if (!data) return <BootstrapStatus error={loadError} refresh={refresh} />
   const isChat = active === 'chat'
-  const title = isChat ? '对话式媒体创作' : nav.find((item) => item.id === active)!.label
-  const { mobileMenu, settingsNavigation } = renderNavigation({ active, setMobileNavOpen, navigate, loadError, data, mobileNavOpen })
+  const title = isChat ? '' : nav.find((item) => item.id === active)!.label
+  const { mobileMenu, settingsNavigation } = renderNavigation({ active, setMobileNavOpen, navigate, mobileNavOpen, authRequired, logout })
 
   return (
     <>
@@ -157,7 +149,6 @@ function App() {
           isChat={isChat}
           navigationTrigger={!isChat && mobileMenu}
           onSwitchWorkspace={() => navigate(isChat ? 'overview' : 'chat')}
-          onLogout={() => void logout()}
         />
         {/* Keep the conversation and its composer mounted once visited so drafts survive hopping to settings. */}
         {chatMounted && (
@@ -166,10 +157,12 @@ function App() {
               <AssistantGenerationChat
                 models={data.videoModels}
                 maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024}
+                authRequired={authRequired}
                 pendingDraft={pendingRegenerate}
                 onConsumePendingDraft={(id) => setPendingRegenerate((current) => (current?.id === id ? null : current))}
                 onOpenTask={openTask}
                 onOpenSettings={() => navigate('overview')}
+                onLogout={() => void logout()}
               />
             </Suspense>
           </main>
@@ -368,13 +361,14 @@ function useWorkspaceNavigation({ active, setChatMounted, setMobileNavOpen, rout
 
 type SessionActionsOptions = {
   setAuthState: React.Dispatch<React.SetStateAction<'checking' | 'required' | 'authenticated'>>
+  setAuthRequired: React.Dispatch<React.SetStateAction<boolean>>
   setChatMounted: React.Dispatch<React.SetStateAction<boolean>>
   canLeave: () => Promise<boolean>
   setData: React.Dispatch<React.SetStateAction<Bootstrap | null>>
   reset: () => void
 }
 
-function sessionActions({ setAuthState, setChatMounted, canLeave, setData, reset }: SessionActionsOptions) {
+function sessionActions({ setAuthState, setAuthRequired, setChatMounted, canLeave, setData, reset }: SessionActionsOptions) {
   const login = async (password: string): Promise<string | null> => {
     try {
       const response = await fetch('/auth/login', {
@@ -384,6 +378,7 @@ function sessionActions({ setAuthState, setChatMounted, canLeave, setData, reset
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) return typeof payload?.detail === 'object' ? payload.detail.message || '密码错误' : payload?.detail || '密码错误'
+      setAuthRequired(payload?.required !== false)
       setAuthState('authenticated')
       return null
     } catch {
@@ -420,6 +415,7 @@ function sessionActions({ setAuthState, setChatMounted, canLeave, setData, reset
 
 function useSessionCheck(
   setAuthState: React.Dispatch<React.SetStateAction<'checking' | 'required' | 'authenticated'>>,
+  setAuthRequired: React.Dispatch<React.SetStateAction<boolean>>,
   authState: string,
   refresh: () => Promise<void>,
 ) {
@@ -428,8 +424,12 @@ function useSessionCheck(
     void fetch('/auth/session', { headers: { Accept: 'application/json' } })
       .then(async (response) => {
         if (!activeRequest) return
-        if (response.ok) setAuthState('authenticated')
-        else setAuthState('required')
+        if (response.ok) {
+          const payload = await response.json().catch(() => ({}))
+          if (!activeRequest) return
+          setAuthRequired(payload?.required !== false)
+          setAuthState('authenticated')
+        } else setAuthState('required')
       })
       .catch(() => {
         if (activeRequest) setAuthState('required')
@@ -447,12 +447,16 @@ type RenderNavigationOptions = {
   active: string
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>
   navigate: (page: Page, taskId?: string) => void
-  loadError: string
-  data: Bootstrap
   mobileNavOpen: boolean
+  authRequired: boolean
+  logout: () => Promise<void>
 }
 
-function renderNavigation({ active, setMobileNavOpen, navigate, loadError, data, mobileNavOpen }: RenderNavigationOptions) {
+function renderNavigation({ active, setMobileNavOpen, navigate, mobileNavOpen, authRequired, logout }: RenderNavigationOptions) {
+  const handleLogout = () => {
+    setMobileNavOpen(false)
+    void logout()
+  }
   const settingsNavigation = (
     <>
       <nav aria-label="设置导航" className="space-y-1">
@@ -481,12 +485,8 @@ function renderNavigation({ active, setMobileNavOpen, navigate, loadError, data,
           </div>
         ))}
       </nav>
-      <div className="mt-auto flex items-center justify-between gap-2 border-t px-3 py-4 text-xs text-muted-foreground">
-        <span className="flex items-center gap-2">
-          <span className={cn('size-1.5 rounded-full', loadError ? 'bg-warning' : 'bg-success')} aria-hidden="true" />
-          {loadError ? '刷新失败' : '配置中心在线'}
-        </span>
-        <span className="tabular-nums">v{data.version}</span>
+      <div className="mt-auto border-t border-sidebar-border py-3">
+        <SidebarUserMenu authRequired={authRequired} onLogout={handleLogout} />
       </div>
     </>
   )
@@ -559,7 +559,7 @@ function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Page
 
 export default App
 
-function BootstrapStatus({ error, refresh }: { error: string; refresh: () => Promise<void> }) {
+function BootstrapStatus({ error, refresh, checking = false }: { error: string; refresh: () => Promise<void>; checking?: boolean }) {
   if (error)
     return (
       <div className="grid min-h-svh place-content-center justify-items-center gap-4 px-5 text-center">
@@ -573,7 +573,7 @@ function BootstrapStatus({ error, refresh }: { error: string; refresh: () => Pro
 
   return (
     <div className="bg-background flex min-h-screen items-center justify-center">
-      <RefreshCw aria-label="正在加载配置" className="text-primary size-6 animate-spin" />
+      <RefreshCw aria-label={checking ? '正在检查登录状态' : '正在加载配置'} className="text-primary size-6 animate-spin" />
     </div>
   )
 }

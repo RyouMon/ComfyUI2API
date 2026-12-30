@@ -55,8 +55,6 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
         "comfyui_instances": AdminStore.list_comfyui_instances,
         "llm_providers": AdminStore.list_llm_providers,
         "video_models": AdminStore.list_video_models,
-        "prompt_skills": AdminStore.list_skills,
-        "system_prompts": AdminStore.list_system_prompts,
         "model_guides": AdminStore.list_guides,
     }[table]
     router.add_api_route(f"/admin/{route_name}", config_list_route(table, list_method), include_in_schema=False, methods=["GET"], name=f"list_{route_name}", operation_id=f"list_{route_name}")

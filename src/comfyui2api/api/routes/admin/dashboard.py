@@ -17,7 +17,15 @@ async def admin_bootstrap(request: Request) -> dict[str, Any]:
     from comfyui2api.workflows.variants import llm_options
     providers = {p["id"]: p for p in admin.list_llm_providers()}
     models = [{**p, "ir_llms": llm_options(p, providers)} for p in admin.list_video_models()]
-    return {"service": settings.service_name, "version": "1.0.0", "counts": admin.counts(), "comfyuiInstances": admin.list_comfyui_instances(), "llmProviders": list(providers.values()), "videoModels": models, "modelPresets": model_presets(), "skills": admin.list_skills(), "systemPrompts": admin.list_system_prompts(), "modelGuides": admin.list_guides(), "maxMediaBytes": settings.max_media_bytes, "understandingDefaults": {"vision_provider_id": settings.media_vision_provider_id, "asr_provider_id": settings.media_asr_provider_id, "asr_model": settings.media_asr_model}}
+    return {
+        "counts": admin.counts(),
+        "comfyuiInstances": admin.list_comfyui_instances(),
+        "llmProviders": list(providers.values()),
+        "videoModels": models,
+        "modelPresets": model_presets(),
+        "modelGuides": admin.list_guides(),
+        "maxMediaBytes": settings.max_media_bytes,
+    }
 
 
 async def export_toonflow(request: Request):
