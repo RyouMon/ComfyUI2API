@@ -1,4 +1,5 @@
 """Deterministic function metrics for Python source, without importing the code."""
+
 from __future__ import annotations
 
 import ast
@@ -11,8 +12,12 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _TRY = (ast.Try, getattr(ast, "TryStar", ast.Try))  # except* starts in Python 3.11.
 _TRIVIA = {
-    tokenize.ENCODING, tokenize.ENDMARKER, tokenize.INDENT, tokenize.DEDENT,
-    tokenize.COMMENT, tokenize.NL,
+    tokenize.ENCODING,
+    tokenize.ENDMARKER,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.COMMENT,
+    tokenize.NL,
 }
 
 
@@ -127,7 +132,9 @@ class _Complexity:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             # Python evaluates defaults when the enclosing scope defines the function.
             self.block(node.args.defaults, depth)
-            self.block((value for value in node.args.kw_defaults if value is not None), depth)
+            self.block(
+                (value for value in node.args.kw_defaults if value is not None), depth
+            )
             return
         if isinstance(node, ast.ClassDef):
             return
@@ -175,7 +182,9 @@ class _Complexity:
             self.block(ast.iter_child_nodes(node), depth)
 
 
-def measure_functions(path: str, source: bytes, tree: ast.Module) -> dict[str, dict[str, int]]:
+def measure_functions(
+    path: str, source: bytes, tree: ast.Module
+) -> dict[str, dict[str, int]]:
     """Count nested definitions in a function's size, but score each body separately."""
     code, decorators, elifs = _source_lines(source)
     ordinary = code - decorators
@@ -183,7 +192,9 @@ def measure_functions(path: str, source: bytes, tree: ast.Module) -> dict[str, d
     for key, node in _functions(tree, path + "::"):
         # A lambda inside a decorator still has its own body to measure.
         eligible = code if node.lineno in decorators else ordinary
-        lines = sum(line in eligible for line in range(node.lineno, node.end_lineno + 1))
+        lines = sum(
+            line in eligible for line in range(node.lineno, node.end_lineno + 1)
+        )
         score = _Complexity(elifs)
         if isinstance(node, ast.Lambda):
             score.visit(node.body, 0)

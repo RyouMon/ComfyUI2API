@@ -1,4 +1,5 @@
 """Build source graphs without importing the application or running frontend code."""
+
 from __future__ import annotations
 
 import ast
@@ -29,8 +30,13 @@ def _imports(tree: ast.AST, package: str, modules: dict[str, str]):
             if node.level:
                 parents = package.split(".")
                 if node.level > len(parents):
-                    raise ValueError(f"relative import outside {package} at line {node.lineno}")
-                prefix = ".".join(parents[:len(parents) + 1 - node.level] + ([prefix] if prefix else []))
+                    raise ValueError(
+                        f"relative import outside {package} at line {node.lineno}"
+                    )
+                prefix = ".".join(
+                    parents[: len(parents) + 1 - node.level]
+                    + ([prefix] if prefix else [])
+                )
             for alias in node.names:
                 child = f"{prefix}.{alias.name}"
                 # 'from . import tasks' denotes the module, 'from .tasks import X' a symbol.
@@ -57,9 +63,11 @@ def python_graph(root: Path) -> tuple[Graph, Functions]:
             top = name.split(".")[0]
             if name in modules:
                 targets.add(modules[name])
+            elif top in {"comfyui2api_contract", "media_gateway"}:
+                raise ValueError(f"ARCH004 {path}: removed package {name}")
             elif top in packages:
                 raise ValueError(f"{path}: unresolved local import {name}")
-            elif top in {"fastapi", "starlette", "sqlite3", "uvicorn"}:
+            elif top in {"fastapi", "starlette", "sqlite3", "uvicorn", "httpx"}:
                 targets.add(top)
         graph[path] = targets
     return graph, functions
@@ -68,14 +76,18 @@ def python_graph(root: Path) -> tuple[Graph, Functions]:
 def frontend_graph(root: Path) -> tuple[Graph, Functions]:
     result = subprocess.run(
         ["node", str(SCRIPT), str(root / "frontend")],
-        check=False, capture_output=True, encoding="utf-8",
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
     )
     if result.returncode:
         raise ValueError(result.stderr.strip())
     payload = json.loads(result.stdout)
     if not payload["graph"]:
         raise ValueError("no frontend sources")
-    return {path: set(edges) for path, edges in payload["graph"].items()}, payload["functions"]
+    return {path: set(edges) for path, edges in payload["graph"].items()}, payload[
+        "functions"
+    ]
 
 
 def scan(root: Path) -> tuple[Graph, Functions]:

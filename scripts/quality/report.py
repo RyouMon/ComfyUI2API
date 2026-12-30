@@ -1,4 +1,5 @@
 """Non-blocking diagnostics for the architecture check."""
+
 from __future__ import annotations
 
 from math import ceil
@@ -29,15 +30,25 @@ def file_warnings(root: Path, graph: Graph) -> list[str]:
 def metric_summary(functions: Functions) -> list[str]:
     """Nearest-rank percentiles include every function, even small callbacks."""
     lines = []
-    for label, prefix in (("Python", "src/"), ("Frontend", "frontend/src/"), ("All", "")):
+    for label, prefix in (
+        ("Python", "src/"),
+        ("Frontend", "frontend/src/"),
+        ("All", ""),
+    ):
         rows = [row for name, row in functions.items() if name.startswith(prefix)]
         if not rows:
             continue
-        above = sum(any(row[key] > limit for key, limit in LIMITS.items()) for row in rows)
-        lines.append(f"{label}: functions={len(rows)}, above at least one limit={above}")
+        above = sum(
+            any(row[key] > limit for key, limit in LIMITS.items()) for row in rows
+        )
+        lines.append(
+            f"{label}: functions={len(rows)}, above at least one limit={above}"
+        )
         for key, limit in LIMITS.items():
             values = sorted(row[key] for row in rows)
-            p90, p95, p99 = (values[ceil(len(rows) * p / 100) - 1] for p in (90, 95, 99))
+            p90, p95, p99 = (
+                values[ceil(len(rows) * p / 100) - 1] for p in (90, 95, 99)
+            )
             lines.append(
                 f"  {key}: p90={p90}, p95={p95}, p99={p99}, max={values[-1]}, "
                 f"above {limit}={sum(value > limit for value in values)}"

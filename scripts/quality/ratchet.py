@@ -1,4 +1,5 @@
 """Measure repository debt and reject both new violations and increased allowances."""
+
 from __future__ import annotations
 
 import json
@@ -26,7 +27,11 @@ def measure(graph: Graph, functions: Functions) -> dict:
         "schema": SCHEMA,
         "limits": LIMITS.copy(),
         **{
-            rule: {name: values[rule] for name, values in functions.items() if values[rule] > limit}
+            rule: {
+                name: values[rule]
+                for name, values in functions.items()
+                if values[rule] > limit
+            }
             for rule, limit in LIMITS.items()
         },
         "legacyPaths": legacy,
@@ -46,7 +51,9 @@ def validate(data: dict) -> None:
         ):
             raise ValueError(f"invalid {key} allowance")
     for key in SETS:
-        if not isinstance(data[key], list) or not all(isinstance(s, str) for s in data[key]):
+        if not isinstance(data[key], list) or not all(
+            isinstance(s, str) for s in data[key]
+        ):
             raise ValueError(f"invalid {key} list")
         if data[key] != sorted(set(data[key])):
             raise ValueError(f"{key} must be sorted and unique")
@@ -90,6 +97,12 @@ def check(root: Path, current: dict, *, base: str, tighten: bool) -> list[str]:
         return errors
 
     if not tighten:
-        return ["Architecture improved. Run scripts/verify.py --tighten and commit the smaller baseline."]
-    path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        return [
+            "Architecture improved. Run scripts/verify.py --tighten and commit the smaller baseline."
+        ]
+    path.write_text(
+        json.dumps(current, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     return []

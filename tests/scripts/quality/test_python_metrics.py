@@ -1,4 +1,5 @@
-"""Executable examples for the local Python metric conventions."""
+from __future__ import annotations
+
 import ast
 from textwrap import dedent
 
@@ -19,7 +20,7 @@ def metrics(lines, cognitive, cyclomatic, depth):
     }
 
 
-def test_physical_code_lines_include_signatures_structure_and_docstrings():
+def test_should_count_signatures_and_docstrings_when_measuring_effective_lines():
     source = '''
         @decorate(
             123,
@@ -41,7 +42,7 @@ def test_physical_code_lines_include_signatures_structure_and_docstrings():
     assert scan(dedent(source).replace("\n", "\r\n")) == expected
 
 
-def test_qualified_scopes_count_nested_source_but_not_child_decisions():
+def test_should_exclude_child_decisions_when_measuring_nested_scopes():
     assert scan("""
         class Runner:
             async def run(self):
@@ -64,7 +65,7 @@ def test_qualified_scopes_count_nested_source_but_not_child_decisions():
     }
 
 
-def test_elif_is_flat_but_an_if_inside_else_is_nested():
+def test_should_distinguish_elif_from_nested_if_when_computing_depth():
     assert scan("""
         def choose(xs):
             for x in xs:
@@ -80,7 +81,7 @@ def test_elif_is_flat_but_an_if_inside_else_is_nested():
     """) == {"src/demo.py::choose": metrics(11, 1 + 2 + 1 + 1 + 3 + 1, 5, 3)}
 
 
-def test_boolean_sequences_count_runs_and_individual_decisions():
+def test_should_count_runs_and_branches_when_boolean_operators_repeat():
     assert scan("""
         def check(a, b, c, d):
             return a and (b and c) and d
@@ -92,7 +93,7 @@ def test_boolean_sequences_count_runs_and_individual_decisions():
     }
 
 
-def test_nested_defaults_run_in_the_enclosing_function_but_the_body_does_not():
+def test_should_attribute_defaults_to_parent_when_scanning_nested_functions():
     assert scan("""
         def outer(x, flag):
             async def nested(a=x or 1, *, b=x if flag else 0, c):
@@ -105,7 +106,7 @@ def test_nested_defaults_run_in_the_enclosing_function_but_the_body_does_not():
     }
 
 
-def test_comprehensions_follow_equivalent_nested_loops_and_filters():
+def test_should_count_nested_loops_and_filters_when_scanning_comprehensions():
     assert scan("""
         async def pairs(rows):
             return {
@@ -116,7 +117,7 @@ def test_comprehensions_follow_equivalent_nested_loops_and_filters():
     """) == {"src/demo.py::pairs": metrics(6, 1 + 2 + 1 + 3 + 4 + 5, 7, 5)}
 
 
-def test_handlers_and_match_cases_have_separate_decision_and_nesting_rules():
+def test_should_apply_separate_rules_when_scanning_handlers_and_match_cases():
     assert scan("""
         async def parse(items):
             try:
