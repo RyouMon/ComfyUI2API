@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import asyncio
 import base64
-import time
 
 import pytest
 
@@ -34,12 +34,13 @@ def test_should_hide_from_both_routes_when_video_is_deleted(gateway):
     task_id = accepted.json()["id"]
     task = f"/v1/tasks/{task_id}"
     legacy = f"/v1/videos/{task_id}"
-    deadline = time.monotonic() + 10
-    while True:
-        result = client.get(task).json()
-        if result["status"] in {"completed", "failed"} or time.monotonic() > deadline:
-            break
-        time.sleep(0.05)
+    # Visibility depends on a published output. Wait for the worker on its own
+    # loop so concurrent media encoding does not turn this into a speed test.
+    async def wait_for_publication():
+        await asyncio.wait_for(client.app.state.manager.queue.join(), timeout=60)
+
+    client.portal.call(wait_for_publication)
+    result = client.get(task).json()
     assert result["status"] == "completed", result
     assert client.get(legacy).json()["video_url"] == legacy + "/content"
     assert client.get(legacy + "/content").content == b"MOCK-MP4"
