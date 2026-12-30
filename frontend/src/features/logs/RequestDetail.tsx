@@ -1,74 +1,23 @@
-import { useState } from 'react'
-import { ArrowUpRight, CircleCheck, Download, Loader2, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AlertCircle, ArrowUpRight, Check, ChevronDown, Download, Loader2, Minus, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import { api, terminal, stateLabel, type GenerationModel } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
-import { type ResultOutput, type UpscalePresetMode, isAlreadyUpscaled } from './records'
+import {
+  type ResultOutput,
+  type StageArtifactKind,
+  type TimelineItem,
+  type UpscalePresetMode,
+  buildEventTimeline,
+  computeTaskTotalDuration,
+  formatDateTime,
+  isAlreadyUpscaled,
+} from './records'
 import { RequestStatus } from './RequestStatus'
-
-const json = (x: unknown) => JSON.stringify(x ?? null, null, 2)
-
-function JsonBlock({ title, value }: { title: string; value: unknown }) {
-  const [expanded, setExpanded] = useState(false)
-  return (
-    <details className="min-w-0 rounded-lg border" onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary className="cursor-pointer rounded-lg bg-muted/20 px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-ring">
-        {title}
-      </summary>
-      {expanded && (
-        <pre tabIndex={0} aria-label={title} className="max-h-[480px] overflow-auto whitespace-pre-wrap break-all p-4 font-mono text-xs leading-6">
-          {json(value)}
-        </pre>
-      )}
-    </details>
-  )
-}
-
-function Fields({ value }: { value: Record<string, unknown> }) {
-  return (
-    <dl className="grid overflow-hidden rounded-lg border sm:grid-cols-2">
-      {Object.entries(value).map(([key, item]) => (
-        <div key={key} className="min-w-0 border-b p-3 even:bg-muted/20">
-          <dt className="text-xs text-muted-foreground">{key}</dt>
-          <dd className="mt-1 whitespace-pre-wrap break-all text-sm">{typeof item === 'object' ? json(item) : String(item ?? '—')}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-function Media({ item }: { item: any }) {
-  return (
-    <div className="min-w-0 rounded-lg border p-3">
-      <div className="mb-3">
-        <p className="truncate text-sm font-medium" title={item.name}>
-          {item.name}
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {({ image: '图片', video: '视频', audio: '音频' } as any)[item.kind]} {item.index} ·{' '}
-          {({ reference: '参考', first_frame: '首帧', last_frame: '尾帧' } as any)[item.role]} · {item.mime_type}
-        </p>
-      </div>
-      {item.url ? (
-        <>
-          {item.kind === 'image' && <img loading="lazy" src={item.url} alt={item.name} className="h-44 w-full rounded object-contain bg-muted/20" />}
-          {item.kind === 'video' && <video controls preload="metadata" src={item.url} className="h-44 w-full rounded bg-black" />}
-          {item.kind === 'audio' && <audio controls preload="metadata" src={item.url} className="w-full" />}
-          <a className="mt-3 inline-flex items-center gap-1 text-xs underline underline-offset-4" href={item.url} download={item.name}>
-            <Download className="size-3" />
-            下载原素材
-          </a>
-        </>
-      ) : (
-        <p className="text-xs text-muted-foreground">任务未保存此素材，原始描述见请求 JSON。</p>
-      )}
-    </div>
-  )
-}
+import { Fields, StageArtifactBody, type StageArtifactContext, hasStageArtifact, json, stageSummaryHint } from './RequestStageArtifacts'
 
 function GeneratedOutput({
   output,
@@ -119,13 +68,15 @@ function GeneratedOutput({
   )
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-3">
-      <h3 className="text-sm font-semibold">{title}</h3>
-      {children}
-    </section>
-  )
+function useLiveNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
 }
 
 export function RequestDetail({
@@ -154,37 +105,50 @@ export function RequestDetail({
     ir = detail.context_ir,
     report = detail.understanding || ir?.media_understanding
   const taskStatus = task.status || detail.status
+  const now = useLiveNow(!terminal(taskStatus))
   const taskProgress =
     task.progress === 0 && !terminal(task.status) ? '进度待同步' : typeof task.progress === 'number' ? `${task.progress}%` : '进度待同步'
-  const final = detail.final_fields || {},
-    { prompt, ...fields } = final
-  const {
-    isUpscaleRecord,
-    canUpscale,
-    primaryVideo,
-    supportsPresetSwitch,
-    sourceTaskId,
-    outputs,
-  }: {
-    isUpscaleRecord: boolean
-    canUpscale: boolean
-    primaryVideo: ResultOutput | undefined
-    supportsPresetSwitch: boolean
-    sourceTaskId: any
-    outputs: ResultOutput[]
-  } = requestOptions(task, detail, upscaleModel, taskStatus)
-  const artifact = (path: string) => `/admin/tasks/${detail.task_id}/files/${path.split('/').map(encodeURIComponent).join('/')}`
-  const inputText = inputPrompt(detail)
+  const { prompt, ...fields } = detail.final_fields || {}
+  const { isUpscaleRecord, canUpscale, primaryVideo, supportsPresetSwitch, sourceTaskId, outputs } = requestOptions(
+    task,
+    detail,
+    upscaleModel,
+    taskStatus,
+  )
   const { retryTask, saveReport } = reportActions(detail, retrying, setRetrying, onRetried)
-  const cacheSummary = cacheMessage(report)
+  const timelineOptions = {
+    taskStatus,
+    completedAt: task.completed_at,
+    updatedAt: task.updated_at,
+    createdAt: detail.created_at,
+    startedAt: task.started_at,
+    now,
+  }
+  const totalDuration = computeTaskTotalDuration(detail.events, timelineOptions)
+  const timeline = resolveTimelineItems(detail, taskStatus, timelineOptions)
+  const artifactCtx: StageArtifactContext = {
+    detail,
+    task,
+    ir,
+    report,
+    cacheSummary: cacheMessage(report),
+    inputText: inputPrompt(detail),
+    prompt,
+    fields,
+    outputs,
+    hasIrStage: timeline.some((item) => item.artifactKind === 'ir'),
+    artifactUrl: (path: string) => `/admin/tasks/${detail.task_id}/files/${path.split('/').map(encodeURIComponent).join('/')}`,
+  }
+
   return (
-    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
+    <div className="min-w-0 space-y-6 [overflow-wrap:anywhere]">
       {renderRequestHeader({
         detail,
         isUpscaleRecord,
         taskStatus,
         task,
         taskProgress,
+        totalDuration,
         canUpscale,
         primaryVideo,
         onUpscale,
@@ -200,31 +164,259 @@ export function RequestDetail({
         onEditRegenerate,
         saveReport,
       })}
-      <Tabs defaultValue="input" className="min-w-0 gap-5">
-        <TabsList aria-label="请求详情" className="h-auto max-w-full flex-wrap justify-start gap-1 [&>button]:min-h-10 sm:[&>button]:min-h-9">
-          <TabsTrigger value="input">原始输入</TabsTrigger>
-          <TabsTrigger value="understanding">素材理解</TabsTrigger>
-          <TabsTrigger value="ir">提示词与字段</TabsTrigger>
-          <TabsTrigger value="comfy">ComfyUI 提交</TabsTrigger>
-          <TabsTrigger value="output">结果与阶段</TabsTrigger>
-        </TabsList>
-        {renderInput(inputText, detail)}
-        {renderUnderstanding(report, cacheSummary, detail, artifact)}
-        {renderPrompt(prompt, ir, fields, detail)}
-        {renderExecution(detail)}
-        {renderOutputHistory({ outputs, canUpscale, upscaling, onUpscale, detail, task })}
-      </Tabs>
+      {renderDetailSections({ detail, task, outputs, canUpscale, upscaling, onUpscale, timeline, artifactCtx, totalDuration })}
     </div>
   )
 }
 
-type RenderOutputHistoryOptions = {
+type RenderDetailSectionsOptions = {
+  detail: any
+  task: any
   outputs: ResultOutput[]
   canUpscale: boolean
   upscaling: boolean | undefined
   onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
-  detail: any
-  task: any
+  timeline: TimelineItem[]
+  artifactCtx: StageArtifactContext
+  totalDuration: string
+}
+
+function renderDetailSections({
+  detail,
+  task,
+  outputs,
+  canUpscale,
+  upscaling,
+  onUpscale,
+  timeline,
+  artifactCtx,
+  totalDuration,
+}: RenderDetailSectionsOptions) {
+  return (
+    <>
+      {outputs.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold">生成结果</h3>
+          <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
+            {outputs.map((output, index) => (
+              <GeneratedOutput
+                key={output.id}
+                output={output}
+                index={index}
+                count={outputs.length}
+                canUpscale={canUpscale}
+                upscaling={upscaling}
+                onUpscale={(item) => onUpscale?.(item, detail.task_id || undefined)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold">执行流程与阶段产物</h3>
+          <span className="text-xs text-muted-foreground">点击阶段展开查看输入、提示词、工作流或输出记录</span>
+        </div>
+        <div className="divide-y divide-border/70 rounded-xl border bg-card">
+          {timeline.map((item, index) => renderTimelineRow(item, index, timeline.length, artifactCtx))}
+        </div>
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-sm font-semibold">任务时间与文件概览</h3>
+        <Fields
+          value={{
+            创建时间: formatDateTime(detail.created_at),
+            开始时间: formatDateTime(task.started_at),
+            完成时间: formatDateTime(task.completed_at),
+            总耗时: totalDuration,
+            最后更新: formatDateTime(task.updated_at || detail.updated_at),
+            输出文件: outputs.map((output) => output.filename || output.id).join('\n') || task.video_path || '—',
+          }}
+        />
+      </section>
+    </>
+  )
+}
+
+function hasWorkflowFallback(detail: any): boolean {
+  const comfy = detail.comfyui
+  return Boolean(comfy?.workflow_id || comfy?.bindings?.length || comfy?.workflow || detail.mode !== 'context-ir')
+}
+
+function resolveTimelineItems(detail: any, taskStatus: string | undefined, options: Parameters<typeof buildEventTimeline>[1]): TimelineItem[] {
+  if (detail.events?.length) return buildEventTimeline(detail.events, options)
+  const ended = terminal(taskStatus)
+  const candidates: Array<{ show: boolean; title: string; kind: StageArtifactKind; at?: string; terminal?: boolean; failed?: boolean }> = [
+    { show: true, title: '原始输入', kind: 'input', at: detail.created_at },
+    { show: Boolean(detail.understanding || detail.context_ir?.media_understanding), title: '理解素材', kind: 'understanding' },
+    { show: Boolean(detail.mode === 'context-ir' || detail.context_ir || detail.ir_trace), title: '编写提示词', kind: 'ir' },
+    { show: hasWorkflowFallback(detail), title: '构建工作流', kind: 'workflow' },
+    { show: Boolean(detail.comfyui?.prompt_id || detail.comfyui?.submission), title: '提交 ComfyUI', kind: 'submit' },
+    {
+      show: Boolean(detail.task_id || detail.output || detail.error_message),
+      title: ended ? stateLabel(taskStatus) : '执行状态',
+      kind: 'result',
+      at: detail.task?.completed_at || detail.task?.updated_at,
+      terminal: ended,
+      failed: taskStatus === 'failed' || Boolean(detail.error_message),
+    },
+  ]
+  return candidates
+    .filter((entry) => entry.show)
+    .map((entry) => ({
+      event: { at: entry.at || '', status: taskStatus },
+      stageKey: entry.kind,
+      title: entry.title,
+      active: false,
+      failed: Boolean(entry.failed),
+      terminal: Boolean(entry.terminal),
+      artifactKind: entry.kind,
+    }))
+}
+
+function renderTimelineNodeIcon(item: TimelineItem) {
+  if (item.active) {
+    return (
+      <span className="relative z-10 flex size-6 items-center justify-center rounded-full bg-primary/12 text-primary ring-1 ring-primary/35">
+        <Loader2 aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+      </span>
+    )
+  }
+  if (item.failed) {
+    return (
+      <span className="relative z-10 flex size-6 items-center justify-center rounded-full bg-destructive-surface text-destructive-soft ring-1 ring-destructive-border">
+        <AlertCircle aria-hidden="true" className="size-3.5" />
+      </span>
+    )
+  }
+  if (item.event.status === 'cancelled') {
+    return (
+      <span className="relative z-10 flex size-6 items-center justify-center rounded-full bg-muted text-muted-foreground ring-1 ring-border">
+        <Minus aria-hidden="true" className="size-3.5" />
+      </span>
+    )
+  }
+  return (
+    <span
+      className={cn(
+        'relative z-10 flex size-6 items-center justify-center rounded-full ring-1',
+        item.terminal ? 'bg-success-surface text-success ring-success-border' : 'bg-muted/60 text-foreground/80 ring-border',
+      )}
+    >
+      <Check aria-hidden="true" className="size-3.5" />
+    </span>
+  )
+}
+
+function renderTimelineSpine(item: TimelineItem, index: number, total: number) {
+  const lineRange = index === 0 ? 'before:top-6 before:bottom-0' : index === total - 1 ? 'before:top-0 before:h-6' : 'before:inset-y-0'
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        'relative flex w-10 shrink-0 justify-center pt-3.5',
+        total > 1 && 'before:absolute before:left-1/2 before:w-px before:-translate-x-1/2 before:bg-border/80 group-open/stage:before:hidden',
+        total > 1 && lineRange,
+      )}
+    >
+      {renderTimelineNodeIcon(item)}
+    </div>
+  )
+}
+
+function durationBadgeStyle(item: TimelineItem): string {
+  if (item.active) return 'bg-primary/10 text-primary'
+  if (item.terminal) return 'border border-border/80 bg-muted/40 text-foreground'
+  return 'bg-muted/60 text-muted-foreground'
+}
+
+export function collapseStagePreservingTop(
+  details: { open: boolean },
+  summary: { getBoundingClientRect: () => { top: number } },
+  scrollPane: { scrollTop: number; style: { overflowAnchor: string } },
+): void {
+  const targetTop = summary.getBoundingClientRect().top
+  const previousAnchor = scrollPane.style.overflowAnchor
+  scrollPane.style.overflowAnchor = 'none'
+  details.open = false
+  const adjustment = summary.getBoundingClientRect().top - targetTop
+  if (Math.abs(adjustment) > 0.5) {
+    scrollPane.scrollTop += adjustment
+  }
+  const restore = () => {
+    scrollPane.style.overflowAnchor = previousAnchor
+  }
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(restore)
+  } else {
+    restore()
+  }
+}
+
+function handleStageSummaryClick(event: React.MouseEvent<HTMLElement>) {
+  const summary = event.currentTarget
+  const details = summary.parentElement as HTMLDetailsElement | null
+  if (!details?.open) return
+  const scrollPane = summary.closest<HTMLElement>('[data-settings-scroll]')
+  if (!scrollPane) return
+  event.preventDefault()
+  collapseStagePreservingTop(details, summary, scrollPane)
+}
+
+function renderTimelineRow(item: TimelineItem, index: number, total: number, ctx: StageArtifactContext) {
+  const expandable = Boolean(item.artifactKind && hasStageArtifact(item.artifactKind, ctx))
+  const hint = stageSummaryHint(item.artifactKind, ctx)
+  const timeText = item.event.at ? formatDateTime(item.event.at) : ''
+  const spine = renderTimelineSpine(item, index, total)
+
+  const headerContent = (
+    <div className="flex min-w-0 flex-1 flex-col gap-1 py-3.5 pr-3.5 sm:pr-4">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <span className={cn('text-sm font-medium', item.failed && 'text-destructive-soft')}>{item.title}</span>
+          {hint && <span className="truncate text-xs text-muted-foreground">{hint}</span>}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2.5 tabular-nums">
+          {timeText && <span className="hidden text-xs text-muted-foreground md:inline">{timeText}</span>}
+          {item.durationLabel && <span className={cn('rounded-md px-2 py-0.5 text-xs font-medium', durationBadgeStyle(item))}>{item.durationLabel}</span>}
+          {expandable ? (
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open/stage:rotate-180"
+            />
+          ) : (
+            <span aria-hidden="true" className="size-4 shrink-0" />
+          )}
+        </div>
+      </div>
+      {timeText && <span className="text-xs tabular-nums text-muted-foreground md:hidden">{timeText}</span>}
+      {item.event.detail && <p className="mt-0.5 text-xs leading-5 text-destructive-soft">{item.event.detail}</p>}
+    </div>
+  )
+
+  if (!expandable || !item.artifactKind) {
+    return (
+      <div key={index} className="flex items-stretch pl-1.5 first:rounded-t-[11px] last:rounded-b-[11px] sm:pl-2">
+        {spine}
+        {headerContent}
+      </div>
+    )
+  }
+
+  return (
+    <details key={index} className="group/stage">
+      <summary
+        onClick={handleStageSummaryClick}
+        className="flex cursor-pointer list-none items-stretch bg-card pl-1.5 transition-colors group-first/stage:rounded-t-[11px] group-last/stage:group-[:not([open])]/stage:rounded-b-[11px] group-open/stage:sticky group-open/stage:top-[var(--detail-sticky-top,0px)] group-open/stage:z-10 group-open/stage:border-b group-open/stage:border-border/70 group-open/stage:bg-[color-mix(in_oklab,var(--muted)_18%,var(--card))] group-open/stage:shadow-xs hover:bg-[color-mix(in_oklab,var(--muted)_38%,var(--card))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:pl-2 [&::-webkit-details-marker]:hidden"
+      >
+        {spine}
+        {headerContent}
+      </summary>
+      <div className="bg-muted/15 px-3.5 py-4 group-last/stage:rounded-b-[11px] sm:pl-12 sm:pr-5">
+        <StageArtifactBody kind={item.artifactKind} ctx={ctx} />
+      </div>
+    </details>
+  )
 }
 
 function reportActions(
@@ -257,286 +449,13 @@ function reportActions(
   return { retryTask, saveReport }
 }
 
-function renderOutputHistory({ outputs, canUpscale, upscaling, onUpscale, detail, task }: RenderOutputHistoryOptions) {
-  return (
-    <TabsContent value="output" className="space-y-5">
-      {outputs.length ? (
-        <div className={cn('grid min-w-0 gap-4', outputs.length > 1 && 'sm:grid-cols-2')}>
-          {outputs.map((output, index) => (
-            <GeneratedOutput
-              key={output.id}
-              output={output}
-              index={index}
-              count={outputs.length}
-              canUpscale={canUpscale}
-              upscaling={upscaling}
-              onUpscale={(item) => onUpscale?.(item, detail.task_id || undefined)}
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">{terminal(task.status) ? '此任务未产生输出。' : '结果生成后会自动显示在这里。'}</p>
-      )}
-      <Section title="任务阶段时间线">
-        <div className="space-y-3">
-          {detail.events?.length ? (
-            detail.events.map((event: any, i: number) => (
-              <div key={i} className="flex items-start gap-3 rounded-lg border p-3">
-                <CircleCheck className="mt-0.5 size-4 text-muted-foreground" />
-                <div>
-                  <p className="text-sm font-medium">
-                    {stateLabel(event.stage)} · {stateLabel(event.status)}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">{new Date(event.at).toLocaleString()}</p>
-                  {event.detail && <p className="mt-1 text-sm text-destructive">{event.detail}</p>}
-                </div>
-              </div>
-            ))
-          ) : (
-            <p className="text-sm text-muted-foreground">此旧任务未记录逐阶段时间，以下为已保存的开始和完成时间。</p>
-          )}
-        </div>
-      </Section>
-      <Fields
-        value={{
-          开始时间: task.started_at,
-          完成时间: task.completed_at,
-          最后更新: task.updated_at,
-          输出文件: outputs.map((output) => output.filename || output.id).join('\n') || task.video_path,
-        }}
-      />
-      <JsonBlock title="任务输出与错误" value={{ output: task.output || detail.output, error: task.error, cancellation: task.cancellation }} />
-    </TabsContent>
-  )
-}
-
-function renderExecution(detail: any) {
-  return (
-    <TabsContent value="comfy" className="space-y-5">
-      <Fields
-        value={{
-          'ComfyUI 实例': detail.comfyui?.instance_name,
-          '实例 ID': detail.comfyui?.instance_id,
-          'ComfyUI 地址': detail.comfyui?.address,
-          工作流: detail.comfyui?.workflow_id,
-          'ComfyUI Prompt ID': detail.comfyui?.prompt_id,
-          输出节点: detail.comfyui?.output_node_id,
-        }}
-      />
-      <Section title="实际写入工作流的字段">
-        <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-muted/30">
-              <tr>
-                <th className="p-3">统一字段</th>
-                <th className="p-3">节点输入</th>
-                <th className="p-3">最终值</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(detail.comfyui?.bindings || []).map((b: any) => (
-                <tr key={b.key} className="border-t align-top">
-                  <td className="p-3">{b.key}</td>
-                  <td className="p-3">
-                    {b.node_id}.{b.field}
-                  </td>
-                  <td className="max-w-lg whitespace-pre-wrap break-words p-3">{typeof b.value === 'string' ? b.value : json(b.value)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Section>
-      <JsonBlock title="ComfyUI 提交记录" value={detail.comfyui?.submission || '旧任务未保存提交时间；Prompt ID 和实际工作流见上方'} />
-      <JsonBlock title="工作流参数与校验信息" value={detail.comfyui?.metadata} />
-      <JsonBlock title="完整 ComfyUI API JSON" value={detail.comfyui?.workflow} />
-      <div className="flex flex-wrap gap-2">
-        {(detail.downloads || []).map((x: any) => (
-          <Button key={x.name} asChild size="sm" variant="outline">
-            <a href={x.url} download>
-              <Download className="size-3" />
-              {x.name}
-            </a>
-          </Button>
-        ))}
-      </div>
-    </TabsContent>
-  )
-}
-
-function renderPrompt(prompt: any, ir: any, fields: any, detail: any) {
-  return (
-    <TabsContent value="ir" className="space-y-5">
-      <Section title="最终提示词">
-        <p className="whitespace-pre-wrap break-words rounded-lg border bg-card p-4 text-sm leading-7">
-          {prompt || ir?.prompt || '尚未编写最终提示词'}
-        </p>
-      </Section>
-      <Section title="最终生成字段">
-        <Fields value={fields} />
-      </Section>
-      {ir?.prompt_sections && (
-        <Section title="官方提示词各字段">
-          <Fields value={ir.prompt_sections} />
-        </Section>
-      )}
-      {(detail.ir_trace?.skills || ir?.skills)?.length > 0 && (
-        <Section title="本次实际使用的技能">
-          {(detail.ir_trace?.skills || ir.skills).map((skill: any) => (
-            <div key={skill.id} className="space-y-2 rounded-lg border p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-sm font-medium">{skill.name}</p>
-                {skill.repository && <Badge variant="outline">{skill.official ? '官方原文' : '官方基础上修改'}</Badge>}
-                {skill.mode && <Badge variant="secondary">{skill.mode}</Badge>}
-              </div>
-              {skill.source_url && (
-                <a href={skill.source_url} target="_blank" rel="noreferrer" className="text-xs underline">
-                  {skill.repository}
-                </a>
-              )}
-              {skill.commit && <p className="break-all font-mono text-xs text-muted-foreground">版本 {skill.commit}</p>}
-              <JsonBlock title="技能版本与文件校验" value={skill} />
-            </div>
-          ))}
-        </Section>
-      )}
-
-      {detail.mode === 'context-ir' && (
-        <>
-          <Fields
-            value={{
-              'LLM 提供商': ir?.provider_id || detail.ir_trace?.provider_id,
-              'LLM 模型': ir?.provider_model || detail.ir_trace?.provider_model,
-              编排说明: ir?.notes,
-              引用安排: ir?.references,
-              模型指南: detail.ir_trace?.guide_id || detail.ir_trace?.skills?.[0]?.guide_id,
-            }}
-          />
-          <JsonBlock title="素材与意图：实际交给 IR 的输入" value={ir?.input} />
-          <JsonBlock title="LLM 系统提示词与请求消息" value={detail.ir_trace?.messages || '旧任务未保存调用消息快照'} />
-          <JsonBlock title="LLM 调用统计" value={detail.ir_trace?.llm} />
-          <JsonBlock title="LLM 原始返回" value={detail.ir_trace?.response || '旧任务未保存原始响应'} />
-          <JsonBlock title="Context IR 结构化输出" value={ir} />
-        </>
-      )}
-    </TabsContent>
-  )
-}
-
-function renderUnderstanding(report: any, cacheSummary: string, detail: any, artifact: (path: string) => string) {
-  return (
-    <TabsContent value="understanding" className="space-y-4">
-      <p className="text-sm text-muted-foreground">
-        {report
-          ? `状态：${report.status} · 已读取 ${report.completed ?? report.assets?.length ?? 0} / ${report.total ?? 0} 份素材${cacheSummary ? ` · ${cacheSummary}` : ''}`
-          : detail.mode === 'context-ir'
-            ? '素材理解尚未开始，或旧任务未记录理解结果。'
-            : '直连模式使用用户完整提示词，不运行素材理解。'}
-      </p>
-      {report?.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {report.error}
-        </p>
-      )}
-      {(report?.assets || []).map((asset: any) => (
-        <Card key={asset.id}>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="text-base">{asset.name || asset.id}</CardTitle>
-              {asset.cache && <Badge variant="outline">{asset.cache.hit ? '缓存命中' : asset.cache.refreshed ? '已刷新缓存' : '首次理解'}</Badge>}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {asset.id} · {asset.role} · {asset.status}
-            </p>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {asset.dimensions && <Fields value={asset.dimensions} />}
-            {asset.visual && (
-              <>
-                <p className="text-xs text-muted-foreground">
-                  视觉模型：{asset.visual.provider_id} / {asset.visual.model}
-                </p>
-                {asset.artifacts?.[0] && (
-                  <img
-                    loading="lazy"
-                    alt="视觉模型实际读取的图片"
-                    src={artifact(asset.artifacts[0])}
-                    className="max-h-72 w-full rounded object-contain"
-                  />
-                )}
-                <p className="whitespace-pre-wrap text-sm leading-7">{asset.visual.description}</p>
-                <JsonBlock title="图片观察和不确定项" value={asset.visual} />
-              </>
-            )}
-            {(asset.visual_pages || []).map((page: any, i: number) => (
-              <Section key={page.artifact || i} title={`视频抽帧 · 第 ${i + 1} 页`}>
-                <a href={artifact(page.artifact)} target="_blank" rel="noreferrer">
-                  <img
-                    loading="lazy"
-                    alt={`视频抽帧网格 ${i + 1}`}
-                    src={artifact(page.artifact)}
-                    className="max-h-[520px] w-full rounded object-contain"
-                  />
-                </a>
-                <p className="text-xs text-muted-foreground">
-                  取样时间：{page.timestamps?.join('、')} 秒 · {page.provider_id} / {page.model}
-                </p>
-                <p className="whitespace-pre-wrap text-sm leading-7">{page.description}</p>
-                <JsonBlock title="本页观察与抽样信息" value={page} />
-              </Section>
-            ))}
-            {asset.sampling && <JsonBlock title="视频抽样覆盖范围" value={asset.sampling} />}
-            {asset.audio && (
-              <Section title="音轨处理">
-                <p className="text-sm">
-                  {asset.audio.transcript ||
-                    asset.audio.text ||
-                    (asset.audio.status === 'no_audio_stream' ? '视频没有音轨' : '语音转写及基础音量信息见下方记录')}
-                </p>
-                <JsonBlock title="音频处理结果" value={asset.audio} />
-              </Section>
-            )}
-          </CardContent>
-        </Card>
-      ))}
-      {report && <JsonBlock title="完整素材理解报告" value={report} />}
-    </TabsContent>
-  )
-}
-
-function renderInput(inputText: any, detail: any) {
-  return (
-    <TabsContent value="input" className="space-y-5">
-      <Section title="用户原始文本">
-        <p className="whitespace-pre-wrap break-words rounded-lg border bg-card p-4 text-sm leading-7">{inputText || '无文本记录'}</p>
-      </Section>
-      <Section title={`原始素材 · ${(detail.media || []).length} 个`}>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {(detail.media || []).map((x: any) => (
-            <Media key={x.id} item={x} />
-          ))}
-        </div>
-        {!detail.media?.length && <p className="text-sm text-muted-foreground">此请求没有参考素材。</p>}
-      </Section>
-      <Fields
-        value={Object.fromEntries(
-          ['model', 'mode', 'duration', 'seconds', 'ratio', 'resolution', 'generateAudio', 'refresh_media_understanding', 'referenceOrder']
-            .filter((k) => detail.input?.[k] !== undefined)
-            .map((k) => [k, detail.input[k]]),
-        )}
-      />
-      <JsonBlock title="原始 API 请求（媒体数据另行预览）" value={detail.input} />
-      <JsonBlock title="规范化请求" value={detail.normalized} />
-    </TabsContent>
-  )
-}
-
 type RenderRequestHeaderOptions = {
   detail: any
   isUpscaleRecord: boolean
   taskStatus: any
   task: any
   taskProgress: string
+  totalDuration: string
   canUpscale: boolean
   primaryVideo: ResultOutput | undefined
   onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
@@ -559,6 +478,7 @@ function renderRequestHeader({
   taskStatus,
   task,
   taskProgress,
+  totalDuration,
   canUpscale,
   primaryVideo,
   onUpscale,
@@ -583,11 +503,14 @@ function renderRequestHeader({
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
         <time dateTime={detail.created_at} className="tabular-nums">
-          {new Date(detail.created_at).toLocaleString()}
+          {formatDateTime(detail.created_at)}
         </time>
         <span>{detail.mode === 'context-ir' ? 'Context IR' : '直连'}</span>
-        {task.stage && <span>{stateLabel(task.stage)}</span>}
-        {detail.task_id && (!terminal(taskStatus) || typeof task.progress === 'number') && <span className="tabular-nums">{taskProgress}</span>}
+        {!terminal(taskStatus) && task.stage && <span>{stateLabel(task.stage)}</span>}
+        {detail.task_id && !terminal(taskStatus) && <span className="tabular-nums">{taskProgress}</span>}
+        {totalDuration !== '—' && (
+          <span className="tabular-nums">{totalDuration.startsWith('已耗时') ? totalDuration : `总耗时 ${totalDuration}`}</span>
+        )}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>

@@ -1,16 +1,26 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { api, terminal, type GenerationModel } from '@/lib/api'
 import { buildDirectUpscaleRequest } from '@/lib/chat-generation'
 import { type ConfirmOptions } from '@/components/ui/confirm-dialog'
 import { toast } from 'sonner'
 import { type LogRow, batchLimit, pageSize, type UpscalePresetMode, type ResultOutput, UPSCALE_PRESET_PARAMS } from './records'
 
+export type LogPagination = {
+  requested: boolean
+  offset: number
+  seq: number
+  loading: boolean
+  loadingMore: boolean
+}
+
+export const preloadMargin = '0px 0px 360px 0px'
+
 type UseRequestDetailOptions = {
   path: string
   setPreviewLog: React.Dispatch<React.SetStateAction<LogRow | null>>
   setDetail: React.Dispatch<React.SetStateAction<{ path: string; data: any } | null>>
   setDetailError: React.Dispatch<React.SetStateAction<string>>
-  listRequested: React.RefObject<boolean>
+  pagination: React.RefObject<LogPagination>
   list: (append?: boolean) => Promise<void>
   setDetailLoading: React.Dispatch<React.SetStateAction<boolean>>
   revision: number
@@ -21,7 +31,7 @@ export function useRequestDetail({
   setPreviewLog,
   setDetail,
   setDetailError,
-  listRequested,
+  pagination,
   list,
   setDetailLoading,
   revision,
@@ -31,7 +41,7 @@ export function useRequestDetail({
     else {
       setDetail(null)
       setDetailError('')
-      if (!listRequested.current) void list()
+      if (!pagination.current.requested) void list()
     }
   }, [path])
   useEffect(() => {
@@ -208,38 +218,85 @@ export function usePreview({ previewLog, setPreviewDetail, setPreviewError, setP
   return openPreview
 }
 
+function mergeLogRows(current: LogRow[], rows: LogRow[], append: boolean): LogRow[] {
+  if (!append) return rows
+  const existing = new Set(current.map((row) => row.id))
+  return [...current, ...rows.filter((row) => !existing.has(row.id))]
+}
+
 type LoadLogPageOptions = {
-  listRequested: React.RefObject<boolean>
+  pagination: React.RefObject<LogPagination>
   setLoading: React.Dispatch<React.SetStateAction<boolean>>
+  setLoadingMore: React.Dispatch<React.SetStateAction<boolean>>
   setError: React.Dispatch<React.SetStateAction<string>>
-  logs: LogRow[]
   setLogs: React.Dispatch<React.SetStateAction<LogRow[]>>
   setHasMore: React.Dispatch<React.SetStateAction<boolean>>
   setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>
 }
 
-export function loadLogPage({ listRequested, setLoading, setError, logs, setLogs, setHasMore, setSelectedIds }: LoadLogPageOptions) {
+export function loadLogPage({
+  pagination,
+  setLoading,
+  setLoadingMore,
+  setError,
+  setLogs,
+  setHasMore,
+  setSelectedIds,
+}: LoadLogPageOptions) {
   return async (append = false) => {
-    listRequested.current = true
-    setLoading(true)
+    const page = pagination.current
+    if (append && (page.loading || page.loadingMore)) return
+    page.requested = true
+    const seq = ++page.seq
+    const offset = append ? page.offset : 0
+    page.loading = !append
+    page.loadingMore = append
+    setLoading(!append)
+    setLoadingMore(append)
     setError('')
     try {
-      const result = await api(`/admin/requests?limit=${pageSize}&offset=${append ? logs.length : 0}`)
+      const result = await api(`/admin/requests?limit=${pageSize}&offset=${offset}`)
+      if (seq !== page.seq) return
       const rows: LogRow[] = result.data
-      // New requests can shift the offset between pages.
-      setLogs((current) => {
-        if (!append) return rows
-        const existing = new Set(current.map((row) => row.id))
-        return [...current, ...rows.filter((row) => !existing.has(row.id))]
-      })
+      page.offset = offset + rows.length
+      setLogs((current) => mergeLogRows(current, rows, append))
       setHasMore(rows.length === pageSize)
       if (!append) setSelectedIds([])
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (seq === page.seq) setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (seq === page.seq) {
+        page.loading = false
+        page.loadingMore = false
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
   }
+}
+
+type UseAutoLoadMoreOptions = {
+  sentinelRef: React.RefObject<HTMLDivElement | null>
+  enabled: boolean
+  onLoadMore: () => void
+}
+
+export function useAutoLoadMore({ sentinelRef, enabled, onLoadMore }: UseAutoLoadMoreOptions) {
+  const loadMoreRef = useRef(onLoadMore)
+  loadMoreRef.current = onLoadMore
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!enabled || !sentinel || typeof IntersectionObserver === 'undefined') return
+    const root = sentinel.closest('[data-settings-scroll]')
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMoreRef.current()
+      },
+      { root, rootMargin: preloadMargin },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [sentinelRef, enabled])
 }
 
 type UpscaleActionsOptions = {

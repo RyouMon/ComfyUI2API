@@ -13,7 +13,16 @@ import { RequestDetail } from './RequestDetail'
 import { type LogPreview, type LogRow, type UpscalePresetMode, requestPrefix, batchLimit, ResultOutput } from './records'
 import { RequestStatus } from './RequestStatus'
 import { OutputDialog } from './OutputDialog'
-import { loadLogPage, upscaleActions, usePreview, filterLogs, bulkLogActions, useRequestDetail } from './use-log-data'
+import {
+  type LogPagination,
+  loadLogPage,
+  upscaleActions,
+  useAutoLoadMore,
+  usePreview,
+  filterLogs,
+  bulkLogActions,
+  useRequestDetail,
+} from './use-log-data'
 
 function OutputPreview({ preview, onClick }: { preview: LogPreview; onClick: () => void }) {
   const [failed, setFailed] = useState(false)
@@ -86,12 +95,17 @@ export function RequestLogs({
   const selection = filterLogs(state)
   const bulk = bulkLogActions({ ...state, confirm, list })
   useRequestDetail({ ...state, revision, list })
+  useAutoLoadMore({
+    sentinelRef: state.sentinelRef,
+    enabled: !path && state.hasMore && !state.loading && !state.loadingMore && !state.busy && !state.error,
+    onLoadMore: () => void list(true),
+  })
   const feedback = requestFeedback({ ...state, query: selection.query, list })
   const { currentError, refreshButton } = feedback
   const playback = { upscaleModel, upscaling, upscalePreset, setUpscalePreset, upscaleOutput, onEditRegenerate }
   return (
     <>
-      <div className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6" style={{ '--detail-sticky-top': 'calc(3.75rem + 1px)' } as React.CSSProperties}>
         {renderLogHeading(path, setLocalRoute, onBack, refreshButton)}
         {currentError && (
           <p role="alert" className="rounded-lg bg-destructive-surface p-3 text-sm break-words text-destructive-soft">
@@ -240,6 +254,7 @@ type RenderLogListOptions = {
   filtered: boolean
   logs: LogRow[]
   loading: boolean
+  loadingMore: boolean
   selected: Set<string>
   toggleSelected: (id: string) => void
   navigateToTask: (nextTaskId: string) => void
@@ -247,6 +262,7 @@ type RenderLogListOptions = {
   error: string
   resetFilters: () => void
   hasMore: boolean
+  sentinelRef: React.RefObject<HTMLDivElement | null>
   list: (append?: boolean) => Promise<void>
 }
 
@@ -267,6 +283,7 @@ function renderLogList({
   filtered,
   logs,
   loading,
+  loadingMore,
   selected,
   toggleSelected,
   navigateToTask,
@@ -274,6 +291,7 @@ function renderLogList({
   error,
   resetFilters,
   hasMore,
+  sentinelRef,
   list,
 }: RenderLogListOptions) {
   return (
@@ -293,8 +311,8 @@ function renderLogList({
           filtered,
           logs,
         })}
-        {renderLogRows({ loading, visibleLogs, selected, locked, selectedIds, toggleSelected, busy, navigateToTask, openPreview })}
-        {renderListFooter({ loading, logs, visibleLogs, error, filtered, resetFilters, hasMore, locked, list })}
+        {renderLogRows({ loading: loading || loadingMore, visibleLogs, selected, locked, selectedIds, toggleSelected, busy, navigateToTask, openPreview })}
+        {renderListFooter({ loading, loadingMore, logs, visibleLogs, error, filtered, resetFilters, hasMore, locked, sentinelRef, list })}
       </div>
     </div>
   )
@@ -343,6 +361,7 @@ function logRefreshButton({ currentLoading, busy, path, setRevision, list }: Log
 
 type RenderListFooterOptions = {
   loading: boolean
+  loadingMore: boolean
   logs: LogRow[]
   visibleLogs: LogRow[]
   error: string
@@ -350,10 +369,23 @@ type RenderListFooterOptions = {
   resetFilters: () => void
   hasMore: boolean
   locked: boolean
+  sentinelRef: React.RefObject<HTMLDivElement | null>
   list: (append?: boolean) => Promise<void>
 }
 
-function renderListFooter({ loading, logs, visibleLogs, error, filtered, resetFilters, hasMore, locked, list }: RenderListFooterOptions) {
+function renderListFooter({
+  loading,
+  loadingMore,
+  logs,
+  visibleLogs,
+  error,
+  filtered,
+  resetFilters,
+  hasMore,
+  locked,
+  sentinelRef,
+  list,
+}: RenderListFooterOptions) {
   return (
     <>
       {loading && !logs.length && (
@@ -361,17 +393,30 @@ function renderListFooter({ loading, logs, visibleLogs, error, filtered, resetFi
           正在读取请求记录…
         </p>
       )}
-      {!visibleLogs.length && !loading && !error && (
+      {!visibleLogs.length && !loading && !loadingMore && !hasMore && !error && (
         <EmptyList filtered={filtered} onReset={resetFilters}>
           暂无请求记录。提交生成任务后，可在这里查看请求详情。
         </EmptyList>
       )}
       {hasMore && (
-        <div className="flex justify-center border-t p-3">
-          <Button variant="ghost" disabled={locked} onClick={() => void list(true)}>
-            {loading ? '加载中…' : '加载更多请求'}
-          </Button>
-        </div>
+        <>
+          <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
+          {loadingMore ? (
+            <div role="status" className="flex items-center justify-center gap-2 border-t py-3 text-xs text-muted-foreground">
+              <RefreshCw aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+              <span>正在加载更多请求…</span>
+            </div>
+          ) : (
+            error &&
+            logs.length > 0 && (
+              <div className="flex justify-center border-t p-3">
+                <Button variant="ghost" size="sm" disabled={locked} onClick={() => void list(true)}>
+                  重试加载更多
+                </Button>
+              </div>
+            )
+          )}
+        </>
       )}
     </>
   )
@@ -409,7 +454,10 @@ function renderLogRows({
         return (
           <li
             key={log.id}
-            className={cn('flex min-w-0 items-center gap-2 px-2 py-2 transition-colors hover:bg-muted/50 sm:gap-3 sm:px-4', checked && 'bg-muted/60')}
+            className={cn(
+              'flex min-w-0 items-center gap-2 px-2 py-2 transition-colors last:rounded-b-xl hover:bg-muted/50 sm:gap-3 sm:px-4',
+              checked && 'bg-muted/60',
+            )}
           >
             <label className="inline-flex h-11 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted">
               <Checkbox
@@ -595,18 +643,21 @@ function useLogState(taskId?: string) {
   const [previewLoading, setPreviewLoading] = useState(false),
     [previewError, setPreviewError] = useState('')
   const [loading, setLoading] = useState(!taskId),
+    [loadingMore, setLoadingMore] = useState(false),
     [error, setError] = useState('')
   const [busy, setBusy] = useState<'delete' | 'download' | ''>('')
   const [upscaling, setUpscaling] = useState(false)
   const [upscalePreset, setUpscalePreset] = useState<UpscalePresetMode>('fidelity')
   const [revision, setRevision] = useState(0),
     [hasMore, setHasMore] = useState(false)
-  const listRequested = useRef(false)
+  const pagination = useRef<LogPagination>({ requested: false, offset: 0, seq: 0, loading: false, loadingMore: false })
+  const sentinelRef = useRef<HTMLDivElement>(null)
   const path = requestPath(localRoute, taskId)
 
   return {
     path,
-    listRequested,
+    pagination,
+    sentinelRef,
     logs,
     setLogs,
     detail,
@@ -633,6 +684,8 @@ function useLogState(taskId?: string) {
     setPreviewError,
     loading,
     setLoading,
+    loadingMore,
+    setLoadingMore,
     error,
     setError,
     busy,
