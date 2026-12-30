@@ -1,0 +1,25 @@
+{
+  "id": "anima",
+  "name": "Anima",
+  "description": "根据 circlestone-labs 官方模型卡整理的本地指南；不是官方发布的独立 skill。当前使用 Aesthetic v1.1。",
+  "system_prompt": "Write clear English image prompts for Anima Aesthetic. Preserve requested style, subjects, relationships, and exact visible text. Do not add video instructions.",
+  "skills_json": [
+    {
+      "id": "anima-aesthetic",
+      "name": "Anima Aesthetic 提示词指南",
+      "enabled": true,
+      "modes": [
+        "text"
+      ],
+      "provenance": "derived-from-official",
+      "source": {
+        "file": "anima-readme.md",
+        "url": "https://huggingface.co/circlestone-labs/Anima/raw/main/README.md",
+        "sha256": "e7fe7a24e62fa12183082dac2c39ab5cb757a017d170c8cc1d0fba423c1c4b43",
+        "bytes": 11846
+      },
+      "content": "Use English natural language, lowercase tag-style prompts, or a hybrid as appropriate. For natural language write at least two detailed sentences covering subject appearance, action, setting, framing, lighting, and intended style. Use character names together with visual appearance details when relevant. For Aesthetic variants never add score_* tags to positive or negative prompts. In tag form use spaces instead of underscores. Preserve user-specified counts, poses and visible text. Do not silently invent artist names or change the requested identity. Do not add a negative prompt unless the user asked for one; the workflow handles its configured default."
+    }
+  ],
+  "enabled": true
+}

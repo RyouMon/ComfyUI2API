@@ -42,8 +42,74 @@ ALLOWED = {
 }
 
 
+BACKEND = {
+    "schemas": set(),
+    "preview": {"schemas", "fastapi", "starlette"},
+    "core": set(),
+    "api": {
+        "fastapi",
+        "starlette",
+        "schemas",
+        "core",
+        "services",
+        "generation",
+        "workflows",
+        "media",
+        "integrations",
+    },
+    "mcp": {
+        "fastapi",
+        "starlette",
+        "schemas",
+        "core",
+        "services",
+        "generation",
+        "workflows",
+        "media",
+    },
+    "services": {
+        "core",
+        "schemas",
+        "generation",
+        "workflows",
+        "media",
+        "prompting",
+        "persistence",
+        "clients",
+    },
+    "generation": {
+        "schemas",
+        "core",
+        "prompting",
+        "media",
+        "workflows",
+        "persistence",
+        "clients",
+    },
+    "workflows": {"core", "schemas"},
+    "media": {"core", "clients", "httpx"},
+    "prompting": {"core", "workflows", "clients", "media", "httpx"},
+    "persistence": {"core", "sqlite3"},
+    "clients": {"core", "workflows", "httpx"},
+    "integrations": {"core", "workflows", "schemas", "services"},
+}
+# Retire the previous namespace and rules together after the application cutover.
+ALLOWED.update({
+    "new-" + name: {"new-" + layer if layer in BACKEND else layer for layer in targets}
+    for name, targets in BACKEND.items()
+})
+
+
 def backend_layer(path: str) -> tuple[str, bool]:
     """Return the layer and whether the source occupies a legacy/unknown location."""
+    if path.startswith("src/comfyui2api/"):
+        name = path.removeprefix("src/comfyui2api/")
+        if name in {"__init__.py", "main.py", "__main__.py"}:
+            return "entry", False
+        top, _, child = name.partition("/")
+        if child and top in BACKEND:
+            return "new-" + top, False
+        return "unknown", True
     if path.startswith("src/comfyui2api_contract/"):
         return ("preview" if path.endswith("/api.py") else "contract"), False
     if not path.startswith("src/media_gateway/"):
