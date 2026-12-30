@@ -116,6 +116,16 @@ def test_should_preserve_order_when_patch_omits_selection(admin):
     }
 
 
+def test_should_reject_unavailable_selection_when_no_selected_provider_remains_active(admin):
+    admin.upsert("video_models", model())
+    for pid in ("first", "second"):
+        admin.upsert("llm_providers", {"enabled": False}, pid)
+    previous = admin.get_raw("video_models", "demo")
+    with pytest.raises(ValueError, match="LLM"):
+        admin.upsert("video_models", {"name": "Change"}, "demo")
+    assert admin.get_raw("video_models", "demo") == previous
+
+
 def test_should_preserve_primary_and_unrelated_text_when_renaming_secondary_provider(
     admin,
 ):

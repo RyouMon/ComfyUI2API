@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.support.factories import setup_ir
+
 URL = "/admin/video-models"
 
 SCHEMA = {
@@ -33,6 +35,33 @@ def workflow(name, *parameters, enabled=True):
 def assert_invalid(response):
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "CONFIG_INVALID"
+
+
+def test_should_keep_provider_order_when_editing_after_one_provider_is_disabled(service):
+    client, _, app = service
+    original = setup_ir(app)
+    app.state.admin.upsert("llm_providers", {"enabled": False}, "cloud")
+    url = f"{URL}/test-image"
+    edit = {"description": "New description", "if_updated_at": original["updated_at"]}
+    response = client.patch(url, json=edit)
+    assert response.status_code == 200, response.text
+    assert response.json()["ir_provider_ids"] == ["cloud", "local-test"]
+    assert response.json()["description"] == edit["description"]
+    assert client.patch(url, json=edit).status_code == 409
+
+    def image_variants():
+        catalog = client.get("/v1/models").json()["data"]
+        return [item["id"] for item in catalog if item["base_model_id"] == "test-image"]
+
+    assert image_variants() == ["test-image:ir:local-test"]
+
+    # Explicit changes must still select enabled providers.
+    assert_invalid(client.patch(url, json={"ir_provider_ids": ["local-test", "cloud"]}))
+    app.state.admin.upsert("llm_providers", {"enabled": True}, "cloud")
+    assert image_variants() == [
+        "test-image:ir:cloud",
+        "test-image:ir:local-test",
+    ]
 
 
 @pytest.fixture

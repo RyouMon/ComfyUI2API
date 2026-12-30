@@ -35,7 +35,9 @@ def _provider_selection(payload: dict[str, Any], existing: dict[str, Any]) -> li
     return list(dict.fromkeys(ids))
 
 
-def _validate_ir(store: ModelStore, guide_id: Any, ids: list[str], enabled: bool) -> None:
+def _validate_ir(
+    store: ModelStore, guide_id: Any, ids: list[str], enabled: bool, *, retained: bool
+) -> None:
     guide = store.get("model_guides", str(guide_id)) if guide_id else None
     if guide_id and not guide:
         raise ValueError("模型指南不存在")
@@ -43,7 +45,15 @@ def _validate_ir(store: ModelStore, guide_id: Any, ids: list[str], enabled: bool
         return
     if not guide or not guide.get("enabled"):
         raise ValueError("启用 Context IR 必须选择已启用的模型指南")
-    if any(not (store.get("llm_providers", pid) or {}).get("enabled") for pid in ids):
+    if not ids:
+        return
+    providers = [store.get("llm_providers", pid) for pid in ids]
+    active = sum(bool(p and p.get("enabled")) for p in providers)
+    # An edit outside IR must preserve the saved order, including temporarily
+    # disabled providers. Routing already filters those providers at read time.
+    if retained and all(providers) and active:
+        return
+    if active != len(ids):
         raise ValueError("用于 Context IR 的 LLM 必须全部存在且已启用")
 
 
@@ -92,7 +102,10 @@ def video_model_fields(
     validate_config(key, config)
     workflows = workflows_for_write(payload, existing)
     enabled = bool(payload.get("context_ir_enabled", existing.get("context_ir_enabled", True)))
-    _validate_ir(store, config.get("guide_id"), ids, enabled)
+    retained = bool(existing.get("context_ir_enabled")) and not {
+        "ir_provider_id", "ir_provider_ids", "ir_use_all", "context_ir_enabled"
+    }.intersection(payload)
+    _validate_ir(store, config.get("guide_id"), ids, enabled, retained=retained)
     if "parameters_schema" in config:
         _validate_parameters(config["parameters_schema"], workflows)
     if not enabled and len(workflows) > 1:
