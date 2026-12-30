@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { type LogRow, type UpscalePresetMode, type ResultOutput, isAlreadyUpscaled } from './records'
 
-function outputDownloadUrl(url: string) {
+export function outputDownloadUrl(url: string) {
   return `${url}${url.includes('?') ? '&' : '?'}download=true`
 }
 

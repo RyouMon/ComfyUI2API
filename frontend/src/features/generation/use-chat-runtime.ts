@@ -135,7 +135,7 @@ export function useChatRuntime({
 }
 
 export function useChatThreads(models: GenerationModel[], maxMediaBytes: number) {
-  const state = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot)
+  const state = useSyncExternalStore(chatStore.subscribe, chatStore.getSnapshot, chatStore.getSnapshot)
   const [threadId, setThreadId] = useState(readActiveThreadId)
   const initializedThread = useRef(false)
   const draftThreadIds = useRef(new Set<string>())

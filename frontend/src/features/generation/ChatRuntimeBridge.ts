@@ -243,7 +243,7 @@ function usePendingDraft({
   )
 }
 
-function draftNotice(saved: RestoredSubmission, failedMediaCount: number, onNotice: (message: string) => void) {
+export function draftNotice(saved: RestoredSubmission, failedMediaCount: number, onNotice: (message: string) => void) {
   const warnings: string[] = []
   if (!saved.modelAvailable) warnings.push(`原模型（${saved.requestedModelId || '未知'}）已停用或删除，请重新选择模型`)
   const totalMissing = saved.missingMediaCount + failedMediaCount

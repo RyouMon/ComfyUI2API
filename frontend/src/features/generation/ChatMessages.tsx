@@ -318,7 +318,7 @@ function parseTimestamp(value?: string): number | undefined {
   return Number.isFinite(timestamp) ? timestamp : undefined
 }
 
-function formatElapsed(milliseconds: number): string {
+export function formatElapsed(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000)
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
