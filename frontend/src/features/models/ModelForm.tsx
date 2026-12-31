@@ -11,7 +11,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { type ConfirmOptions, useConfirm } from '@/components/ui/confirm-dialog'
-import { type ModelProps, emptyWorkflow, imageGeneration } from './model-defaults'
+import { type ModelProps, emptyWorkflow, imageGeneration, selectBackend, telaDefaults } from './model-defaults'
+import { TelaPlanEditor, VideoModes } from './TelaPlanEditor'
 import { type DraftRecord, serializeConfig, formatDraftTime, removeDraft, saveDraft } from './drafts'
 import { infer } from './bindings'
 
@@ -118,7 +119,7 @@ export function ModelForm({
   const { showSection, changeTab } = modelTabActions(tabs, setTab, rawConfigText, setError)
 
   const setConfig = (patch: any) => update({ config_json: { ...config, ...patch } })
-  const setGeneration = (patch: any) => setConfig({ generation: { ...config.generation, ...patch } })
+  const setGeneration = (patch: any) => setConfig({ generation: changeGeneration(config.generation, patch, image) })
   const { updateWorkflow, parse } = workflowActions(workflows, update, setError)
 
   const { submit, deleteModel, clearDraft } = modelActions({
@@ -226,7 +227,7 @@ function renderFormHeading({ editingExisting, sourceModel, onBack, saving, submi
           生成能力
         </TabsTrigger>
         <TabsTrigger className="px-1 sm:px-4" value="workflows">
-          工作流
+          执行方案
         </TabsTrigger>
         <TabsTrigger className="px-1 sm:px-4" value="advanced">
           高级配置
@@ -306,8 +307,14 @@ function renderModelTabs({
         deleteModel,
         clearDraft,
       })}
-      {renderModelCapabilities({ image, isVideoUpscale, setConfig, config, update, setGeneration })}
-      {renderModelWorkflows({ update, workflows, tab, image, config, updateWorkflow, instances, parse })}
+      {renderModelCapabilities({ image, isVideoUpscale, setConfig, config, update, setGeneration, tela: Boolean(current.plans?.length) })}
+      {current.plans?.[0] ? (
+        <TabsContent value="workflows">
+          <TelaPlanEditor plan={current.plans[0]} image={image} modes={config.generation?.modes}
+            onChange={(plan) => update({ plans: [plan] })} />
+        </TabsContent>
+      ) : renderModelWorkflows({ update, workflows, tab, image, config, updateWorkflow,
+        instances: instances.filter((item: any) => item.kind !== 'tela'), parse })}
       {renderAdvancedModel({ rawConfigText, updateAdvancedConfigText, setError, dirty, clearDraft })}
     </fieldset>
   )
@@ -351,13 +358,13 @@ function modelActions({
     } catch (cause) {
       return invalid(cause instanceof Error ? cause.message : '模型配置无效')
     }
-    if (workflows.some((workflow: any) => !workflow.api_json?.trim() && !workflow.path && !workflow.api_json_configured)) {
+    if (!current.plans?.length && workflows.some((workflow: any) => !workflow.api_json?.trim() && !workflow.path && !workflow.api_json_configured)) {
       return invalid('请为每个工作流导入或粘贴 ComfyUI 导出的 API JSON。', 'workflows')
     }
     setError('')
     setSaving(true)
     try {
-      const ok = await save('/admin/video-models', editingExisting ? 'PATCH' : 'POST', payload, sourceModel?.id)
+      const ok = await save('/admin/generation-models', editingExisting ? 'PATCH' : 'POST', payload, sourceModel?.id)
       if (ok) {
         removeDraft(draftId)
         onDone()
@@ -393,7 +400,7 @@ function modelActions({
     if (!sourceModel) return
     setSaving(true)
     try {
-      if (await remove('/admin/video-models', sourceModel.id, sourceModel.name)) {
+      if (await remove('/admin/generation-models', sourceModel.id, sourceModel.name)) {
         removeDraft(draftId)
         onDone()
       }
@@ -632,6 +639,7 @@ function renderModelWorkflows({ update, workflows, tab, image, config, updateWor
 }
 
 type RenderModelCapabilitiesOptions = {
+  tela: boolean
   image: boolean
   isVideoUpscale: boolean
   setConfig: (patch: any) => void
@@ -803,12 +811,22 @@ function renderWorkflowIdentity({ index, workflow, updateWorkflow, workflows, in
   )
 }
 
-function renderModelCapabilities({ image, isVideoUpscale, setConfig, config, update, setGeneration }: RenderModelCapabilitiesOptions) {
+function changeGeneration(previous: any, patch: any, image: boolean) {
+  const next = { ...previous, ...patch }
+  if (patch.modes?.length) {
+    if (next.defaults?.mode && !patch.modes.includes(next.defaults.mode)) next.defaults = { ...next.defaults, mode: patch.modes[0] }
+    if (image && patch.modes.includes('reference') && !next.max_images) next.max_images = 1
+  }
+  return next
+}
+
+function renderModelCapabilities({ tela, image, isVideoUpscale, setConfig, config, update, setGeneration }: RenderModelCapabilitiesOptions) {
   return (
     <TabsContent value="capabilities">
       {!image && (
         <section className="space-y-5">
           <h3 className="font-semibold">视频能力</h3>
+          {tela && <VideoModes modes={config.generation?.modes} onChange={(modes) => setGeneration({ modes })} />}
           <div className="grid min-w-0 gap-4 sm:grid-cols-2">
             <Field label="模型用途">
               <AdminSelect
@@ -841,7 +859,7 @@ function renderModelCapabilities({ image, isVideoUpscale, setConfig, config, upd
                 }}
               >
                 <option value="video_generation">常规视频生成</option>
-                <option value="video_upscale">视频超分（2K）</option>
+                {!tela && <option value="video_upscale">视频超分（2K）</option>}
               </AdminSelect>
             </Field>
             <Field label="分辨率档位">
@@ -881,12 +899,12 @@ function renderModelCapabilities({ image, isVideoUpscale, setConfig, config, upd
           </div>
         </section>
       )}
-      {image && renderImageCapabilities(config, setGeneration)}
+      {image && renderImageCapabilities(config, setGeneration, tela)}
     </TabsContent>
   )
 }
 
-function renderImageCapabilities(config: any, setGeneration: (patch: any) => void) {
+function renderImageCapabilities(config: any, setGeneration: (patch: any) => void, tela: boolean) {
   return (
     <section className="space-y-5">
       <h3 className="font-semibold">图片能力</h3>
@@ -902,6 +920,7 @@ function renderImageCapabilities(config: any, setGeneration: (patch: any) => voi
                   type="checkbox"
                   className="size-4 accent-primary"
                   checked={(config.generation?.modes || ['text']).includes(mode)}
+                  disabled={config.generation?.modes?.length === 1 && config.generation.modes[0] === mode}
                   onChange={(event) => {
                     const modes = config.generation?.modes || ['text']
                     setGeneration({ modes: event.target.checked ? [...modes, mode] : modes.filter((item: string) => item !== mode) })
@@ -961,6 +980,7 @@ function renderImageCapabilities(config: any, setGeneration: (patch: any) => voi
         <Field label="反向提示词">
           <Switch
             aria-label="支持反向提示词"
+            disabled={tela}
             checked={Boolean(config.generation?.negative_prompt)}
             onCheckedChange={(enabled) => setGeneration({ negative_prompt: enabled })}
           />
@@ -1132,6 +1152,23 @@ function renderVideoToggles(config: any, setConfig: (patch: any) => void) {
   )
 }
 
+function renderContextIr(current: any, update: (patch: any) => void) {
+  return (
+    <>
+      {current.plans?.length > 0 && (
+        <label className="flex items-center gap-2 text-sm">
+          <Switch aria-label="启用 Context IR" checked={Boolean(current.context_ir_enabled)}
+            onCheckedChange={(enabled) => update({ context_ir_enabled: enabled })} />
+          启用 Context IR
+        </label>
+      )}
+      <p className="text-sm leading-6 text-muted-foreground">
+        Context IR 使用已配置的 LLM 和模型指南处理提示词。请求时可传入 <code>context_ir=false</code> 关闭。
+      </p>
+    </>
+  )
+}
+
 function renderBasicModel({
   current,
   update,
@@ -1175,7 +1212,9 @@ function renderBasicModel({
             className={fieldClass}
             value={image ? 'image' : 'video'}
             onChange={(event) =>
-              setConfig({ media_type: event.target.value, generation: event.target.value === 'image' ? imageGeneration : undefined })
+              current.plans?.[0]
+                ? update(telaDefaults(current.plans[0].backend_id, event.target.value === 'image'))
+                : setConfig({ media_type: event.target.value, generation: event.target.value === 'image' ? imageGeneration : undefined })
             }
           >
             <option value="image">图片</option>
@@ -1200,7 +1239,7 @@ function renderBasicModel({
           </AdminSelect>
         </Field>
       </div>
-      {renderModelInstance(onNavigate, current, update, instances)}
+      {renderModelInstance(onNavigate, current, update, instances, editingExisting)}
       <Field label="说明">
         <Textarea
           aria-label="模型说明"
@@ -1209,9 +1248,7 @@ function renderBasicModel({
           onChange={(event) => update({ description: event.target.value })}
         />
       </Field>
-      <p className="text-sm leading-6 text-muted-foreground">
-        Context IR 使用已配置的 LLM 和模型指南处理提示词。请求时可传入 <code>context_ir=false</code> 关闭。
-      </p>
+      {renderContextIr(current, update)}
       {(editingExisting || dirty) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-5">
           {editingExisting && (
@@ -1231,30 +1268,34 @@ function renderBasicModel({
   )
 }
 
-function renderModelInstance(onNavigate: (page: Page) => void, current: any, update: (patch: any) => void, instances: any[]) {
+function renderModelInstance(onNavigate: (page: Page) => void, current: any, update: (patch: any) => void, instances: any[], editing: boolean) {
+  const plan = current.plans?.[0]
   return (
     <div className="min-w-0 space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="model-comfyui-instance">ComfyUI 实例</Label>
+        <Label htmlFor="model-comfyui-instance">生成后端</Label>
         <Button type="button" variant="link" size="sm" onClick={() => onNavigate?.('instances')}>
           管理实例
         </Button>
       </div>
       <AdminSelect
         id="model-comfyui-instance"
-        aria-label="ComfyUI 实例"
-        value={current.comfyui_instance_id || ''}
-        onChange={(event) => update({ comfyui_instance_id: event.target.value })}
+        aria-label="生成后端"
+        value={plan?.backend_id || current.comfyui_instance_id || ''}
+        onChange={(event) => {
+          const backend = instances.find((item) => item.id === event.target.value)
+          if (backend) update(selectBackend(current, backend))
+        }}
       >
-        <option value="">选择 ComfyUI 实例</option>
-        {instances.map((item: any) => (
-          <option key={item.id} value={item.id} disabled={!item.enabled && item.id !== current.comfyui_instance_id}>
-            {item.name}
+        <option value="" disabled>选择生成后端</option>
+        {instances.filter((item) => !editing || (item.kind === 'tela') === Boolean(plan)).map((item: any) => (
+          <option key={item.id} value={item.id} disabled={!item.enabled && item.id !== (plan?.backend_id || current.comfyui_instance_id)}>
+            {item.name} · {item.kind === 'tela' ? 'Tela' : 'ComfyUI'}
             {item.enabled ? '' : '（已停用）'}
           </option>
         ))}
       </AdminSelect>
-      <p className="text-xs text-muted-foreground">地址与 Token 在实例中集中维护。工作流默认使用此实例。</p>
+      <p className="text-xs text-muted-foreground">{plan ? '在执行方案中选择 Tela 权重，可为不同生成模式指定独立权重。' : '地址与 Token 在实例中集中维护。工作流默认使用此实例。'}</p>
     </div>
   )
 }

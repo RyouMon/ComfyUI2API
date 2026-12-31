@@ -92,6 +92,7 @@ class Settings:
     auth_cookie_name: str = "comfyui2api_session"
     auth_cookie_secure: bool = False
     request_log_max_entries: int = 1000
+    seed_comfyui_models: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -107,6 +108,7 @@ class Settings:
             media_asr_model=_env("MEDIA_ASR_MODEL", "Qwen/Qwen3-ASR-0.6B"),
             media_video_interval_seconds=_float_env("MEDIA_VIDEO_INTERVAL_SECONDS", 2.0, 0.1, 10.0),
             media_max_duration_seconds=_float_env("MEDIA_MAX_DURATION_SECONDS", 300.0, 1.0, 3600.0),
+            seed_comfyui_models=_bool_env("SEED_COMFYUI_MODELS", True),
             service_name=_env("SERVICE_NAME", "ComfyUI2API"),
             gateway_token=os.getenv("GATEWAY_TOKEN", "").strip(),
             comfyui_base_url=_env("COMFYUI_BASE_URL", "http://127.0.0.1:18888").rstrip("/"),

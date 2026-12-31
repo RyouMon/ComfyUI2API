@@ -7,12 +7,12 @@ from typing import Any
 # Only concrete columns may enter SQL. Request aliases, controls and IDs are handled separately.
 _COLUMNS = {
     "comfyui_instances": {
-        "name", "base_url", "comfyui_token", "description", "enabled",
+        "kind", "resource_group", "name", "base_url", "comfyui_token", "description", "enabled",
         "auth_mode", "auth_username", "proxy_url", "tls_verify",
     },
     "llm_providers": {"name", "kind", "base_url", "chat_path", "api_key", "model", "enabled", "config_json"},
     "video_models": {
-        "comfyui_instance_id", "name", "description", "workflow_path", "workflows_json",
+        "execution_json", "comfyui_instance_id", "name", "description", "workflow_path", "workflows_json",
         "comfyui_url", "comfyui_token", "output_node_id", "context_ir_enabled", "ir_provider_id",
         "ir_provider_ids_json", "system_prompt_id", "enabled", "config_json",
     },

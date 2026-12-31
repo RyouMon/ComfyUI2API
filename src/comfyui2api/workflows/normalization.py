@@ -150,6 +150,8 @@ def _workflow_endpoint(
 def _workflow_items(
     profile: dict[str, Any], settings: Settings
 ) -> list[dict[str, Any]]:
+    if profile.get("plans"):
+        return [{"id": p["id"], "name": p["name"], "enabled": True} for p in profile["plans"]]
     raw = _configured_workflows(profile, settings)
     result: list[dict[str, Any]] = []
     for index, item in enumerate(raw):
@@ -184,6 +186,8 @@ def _workflow_items(
 def workflow_summaries(
     profile: dict[str, Any], settings: Settings
 ) -> list[dict[str, Any]]:
+    if profile.get("plans"):
+        return _workflow_items(profile, settings)
     return [
         {
             "id": item["id"],
@@ -431,6 +435,8 @@ def _requested_workflow(value: VideoRequest, profile: dict, settings: Settings) 
     workflows = _workflow_items(profile, settings)
     requested_workflow_id = value.workflow_id
     selected_workflow = _enabled_workflow(workflows, requested_workflow_id)
+    if profile.get("plans"):
+        return {"workflows": workflows, "workflow_id": selected_workflow["id"]}
     return {
         "workflow_id": selected_workflow["id"],
         "workflows": workflows,

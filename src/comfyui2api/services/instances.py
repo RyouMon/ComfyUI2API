@@ -1,8 +1,13 @@
-"""ComfyUI health checks and compatibility exports for instance settings."""
+"""Backend health checks and compatibility exports for instance settings."""
 from __future__ import annotations
 
+import asyncio
+import time
+
+from comfyui2api.clients.tela import TelaClient
 from comfyui2api.core.clock import utc_now
 from comfyui2api.core.connection_urls import canonical_proxy_url, canonical_url
+from comfyui2api.core.exceptions import TelaError
 from comfyui2api.persistence.instances import (
     bind_instances,
     ensure_legacy_instance,
@@ -19,14 +24,64 @@ __all__ = [
     "ensure_legacy_instance",
     "hydrate_profile",
     "migrate_instances",
+    "ready_backend",
     "references",
 ]
 
 
+def _required_weights(profile, plan):
+    modes = (profile.get("config_json", {}).get("generation") or {}).get("modes")
+    if not modes:
+        return {plan["upstream_model"], *plan["mode_models"].values()}
+    return {plan["mode_models"].get(mode, plan["upstream_model"]) for mode in modes}
+
+
+def _routes_by_instance(admin):
+    from comfyui2api.workflows.variants import variants
+
+    routes = {}
+    for profile, _ in variants(admin):
+        for plan in profile.get("plans", []):
+            routes.setdefault(plan["backend_id"], []).append(_required_weights(profile, plan))
+        if not profile.get("plans"):
+            for item in profile["workflows"]:
+                routes[item.get("comfyui_instance_id") or profile.get("comfyui_instance_id")] = []
+    return routes
+
+
+async def ready_backend(manager, results=None):
+    routes_by_id = _routes_by_instance(manager.admin)
+    # Prefer an explicit Tela route over a potentially offline seeded ComfyUI instance.
+    for key, routes in sorted(routes_by_id.items(), key=lambda item: not item[1]):
+        instance = manager.admin.get_with_secrets("comfyui_instances", key)
+        if not instance or not instance["enabled"]:
+            continue
+        result = (results or {}).get(key) or await check_health(manager.settings, manager.comfy._transport, instance)
+        available = {card["id"] for card in result.get("models", [])}
+        if result["ok"] and (not routes or any(models <= available for models in routes)):
+            return instance["kind"]
+    return None
+
+
+async def _tela_health(instance, transport):
+    start = time.monotonic()
+    result = {"instance_id": instance["id"], "checked_at": utc_now(), "kind": "tela", "ok": False}
+    try:
+        async with TelaClient(instance, transport, timeout=8) as client:
+            result.update(await asyncio.wait_for(client.health(), timeout=15))
+    except TelaError as exc:
+        result.update(code=exc.code, message=str(exc))
+    except (ValueError, AttributeError, TypeError, asyncio.TimeoutError):
+        result.update(code="TELA_PROTOCOL", message="Tela 探测超时或响应无效")
+    result["latency_ms"] = round((time.monotonic() - start) * 1000)
+    return result
+
+
 async def check_health(settings, transport, instance):
-    import asyncio
-    import time
     from dataclasses import replace
+
+    if instance.get("kind") == "tela":
+        return await _tela_health(instance, transport)
 
     from comfyui2api.clients.comfyui import ComfyUIClient, ComfyUIError
     start = time.monotonic()

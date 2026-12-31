@@ -239,19 +239,24 @@ function renderDetailSections({
 }
 
 function hasWorkflowFallback(detail: any): boolean {
+  if (detail.tela) return false
   const comfy = detail.comfyui
   return Boolean(comfy?.workflow_id || comfy?.bindings?.length || comfy?.workflow || detail.mode !== 'context-ir')
 }
 
 function resolveTimelineItems(detail: any, taskStatus: string | undefined, options: Parameters<typeof buildEventTimeline>[1]): TimelineItem[] {
-  if (detail.events?.length) return buildEventTimeline(detail.events, options)
+  if (detail.events?.length) {
+    const items = buildEventTimeline(detail.events, options)
+    if (detail.tela) return items.map((item) => ({ ...item, title: item.title.replace('ComfyUI', 'Tela') }))
+    return items
+  }
   const ended = terminal(taskStatus)
   const candidates: Array<{ show: boolean; title: string; kind: StageArtifactKind; at?: string; terminal?: boolean; failed?: boolean }> = [
     { show: true, title: '原始输入', kind: 'input', at: detail.created_at },
     { show: Boolean(detail.understanding || detail.context_ir?.media_understanding), title: '理解素材', kind: 'understanding' },
     { show: Boolean(detail.mode === 'context-ir' || detail.context_ir || detail.ir_trace), title: '编写提示词', kind: 'ir' },
     { show: hasWorkflowFallback(detail), title: '构建工作流', kind: 'workflow' },
-    { show: Boolean(detail.comfyui?.prompt_id || detail.comfyui?.submission), title: '提交 ComfyUI', kind: 'submit' },
+    { show: Boolean(detail.tela || detail.comfyui?.prompt_id || detail.comfyui?.submission), title: detail.tela ? '提交 Tela' : '提交 ComfyUI', kind: 'submit' },
     {
       show: Boolean(detail.task_id || detail.output || detail.error_message),
       title: ended ? stateLabel(taskStatus) : '执行状态',
@@ -572,6 +577,10 @@ type RenderRequestActionsOptions = {
   saveReport: () => void
 }
 
+function canRetry(detail: any, status?: string) {
+  return detail.task_id && status === 'failed' && !['unknown', 'sending'].includes(detail.tela?.state)
+}
+
 function renderRequestActions({
   canUpscale,
   primaryVideo,
@@ -625,7 +634,7 @@ function renderRequestActions({
           查看源任务
         </Button>
       )}
-      {detail.task_id && taskStatus === 'failed' && (
+      {canRetry(detail, taskStatus) && (
         <Button variant="default" size="sm" disabled={retrying} onClick={() => void retryTask()}>
           <RefreshCw className={cn('size-4', retrying && 'animate-spin')} />
           {retrying ? '正在重试…' : '断点重试生成'}

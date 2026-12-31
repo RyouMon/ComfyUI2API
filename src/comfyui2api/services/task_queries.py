@@ -46,7 +46,8 @@ def task_view(row):
         "error": {
             "code": row["error_code"] or "GENERATION_FAILED",
             "message": row["error_message"] or "生成失败",
-            "retryable": row.get("error_code") not in {"MEDIA_DURATION_LIMIT"},
+            "retryable": row.get("error_code") not in {"MEDIA_DURATION_LIMIT", "UPSTREAM_SUBMISSION_UNKNOWN"}
+            and row.get("submission_state") not in {"sending", "unknown"},
         }
         if row["status"] == "failed"
         else None,
@@ -58,7 +59,7 @@ def task_view(row):
 def _cancellation(row):
     cancellation = None
     if row.get("cancel_requested_at"):
-        remote = (row.get("cancellation") or {}).get("comfyui") or {}
+        remote = (row.get("cancellation") or {}).get("upstream") or (row.get("cancellation") or {}).get("comfyui") or {}
         cancellation = {
             "requested_at": row["cancel_requested_at"],
             "reason": row.get("cancel_reason"),
@@ -308,21 +309,26 @@ def _steps(row, folder, events, ir):
                 else None,
             }
         )
-    stages.append(
-        {
-            "stage": "preparing_workflow",
-            "status": "completed" if row.get("comfy_prompt_id") else "pending",
-            "output": {
-                "prompt_id": row.get("comfy_prompt_id"),
-                "bindings": safe_json(
-                    (read_json(folder / "workflow_metadata.json") or {}).get(
-                        "bindings", []
-                    )
-                ),
-            },
-        }
-    )
+    stages.append(_execution_step(row, folder))
     return stages
+
+
+def _execution_step(row, folder):
+    if row["request"].get("backend_kind") == "tela":
+        return {
+            "stage": "preparing_workflow",
+            "status": "completed" if row.get("submission_state") else "pending",
+            "output": {"backend": "tela", "workflow_id": row["request"]["workflow_id"],
+                       "submission": row.get("submission_state")},
+        }
+    return {
+        "stage": "preparing_workflow",
+        "status": "completed" if row.get("comfy_prompt_id") else "pending",
+        "output": {
+            "prompt_id": row.get("comfy_prompt_id"),
+            "bindings": safe_json((read_json(folder / "workflow_metadata.json") or {}).get("bindings", [])),
+        },
+    }
 
 
 def _ir_details(row, folder, ir, original):

@@ -2,6 +2,24 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { load, h, render } from '../../support/view.ts'
 
+test('test_should_show_actual_weights_and_job_when_displaying_tela_events', async () => {
+  const { RequestDetail } = await load('features/logs/RequestDetail.tsx')
+  const detail = {
+    task_id: 'job', task: { status: 'completed', object: 'video' },
+    tela: { instance_name: 'GPU', model: 'ref2va.safetensors', job_id: 'vid_1234', state: 'published', options: { steps: 4 } },
+    events: [
+      { at: '2026-12-30T10:32:36.000Z', stage: 'waiting_for_backend', status: 'running' },
+      { at: '2026-12-30T10:32:37.000Z', stage: 'generating', status: 'running' },
+      { at: '2026-12-30T10:32:38.000Z', stage: 'finished', status: 'completed' },
+    ],
+  }
+  const html = render(h(RequestDetail, { detail, upscalePreset: 'fidelity', onUpscalePresetChange: () => {} }))
+  assert.match(html, /提交 Tela/)
+  assert.match(html, /ref2va.safetensors/)
+  assert.match(html, /vid_1234/)
+  assert.doesNotMatch(html, /提交 ComfyUI|ComfyUI 生成中/)
+})
+
 test('test_should_show_progress_when_running_task_has_percentage', async () => {
   const { RequestDetail } = await load('features/logs/RequestDetail.tsx')
   const html = render(

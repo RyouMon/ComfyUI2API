@@ -10,7 +10,7 @@ from typing import Any
 from comfyui2api.clients.comfyui import ComfyUIClient
 from comfyui2api.core.clock import utc_now
 from comfyui2api.core.config import Settings
-from comfyui2api.generation import task_audit
+from comfyui2api.generation import task_audit, tela
 from comfyui2api.generation.cancellation import cancellation_fields, cancellation_outcome
 from comfyui2api.generation.execution import generate_assets, generate_chunks
 from comfyui2api.generation.preparation import prepare_inputs, prepare_prompt
@@ -34,6 +34,13 @@ class TaskStateError(RuntimeError):
         self.code = code
 
 
+def _check_tela_retry(row, refresh):
+    if row.get("submission_state") in {"sending", "unknown"}:
+        raise TaskStateError("提交结果不明，请核实后创建新任务", "UPSTREAM_SUBMISSION_UNKNOWN")
+    if refresh and row.get("upstream_job_id") and row.get("submission_state") != "rejected":
+        raise TaskStateError("已受理的视频只能恢复原任务，重新编排请创建新任务", "TASK_NOT_RETRYABLE")
+
+
 class TaskManager:
     def __init__(self, settings: Settings, store: TaskStore, comfy: ComfyUIClient, admin: AdminRepository | None = None):
         self.settings, self.store, self.comfy, self.admin = settings, store, comfy, admin
@@ -43,6 +50,8 @@ class TaskManager:
         self._locks = defaultdict(asyncio.Condition)
         self._workers = []
         self._ir_tasks = {}
+        self._image_requests = {}
+        self._resource_locks = defaultdict(asyncio.Lock)
         self._cancel_monitors = {}
         self._failure_writes: set[asyncio.Task] = set()
         self._stopping = False
@@ -153,6 +162,8 @@ class TaskManager:
             next_comfy_prompt_id, progress = prepare_retry(
                 request, row, refresh_media_understanding=refresh_media_understanding,
             )
+            if request.get("backend_kind") == "tela":
+                _check_tela_retry(row, refresh_media_understanding)
             original = str(request.get("comfyui_url") or self.settings.comfyui_base_url).rstrip("/")
             self._refresh_instance_connection(request)
             if next_comfy_prompt_id and original != (request.get("comfyui_url") or original).rstrip("/"):
@@ -179,7 +190,10 @@ class TaskManager:
             if ir and not ir.done():
                 ir.cancel()
             try:
-                outcome = await cancellation_outcome(row, self._client_for_request)
+                if row["request"].get("backend_kind") == "tela":
+                    outcome = await tela.cancel(row, self.admin, self.comfy._transport, self._image_requests)
+                else:
+                    outcome = await cancellation_outcome(row, self._client_for_request)
                 row = self.store.update(task_id, **cancellation_fields(row, outcome))
             finally:
                 # The caller may disconnect after the stop was committed.
@@ -265,7 +279,7 @@ class TaskManager:
         )
         # An existing prompt already owns its inputs. Poll it even if the source
         # media or the current IR profile is no longer available.
-        if not row.get("comfy_prompt_id"):
+        if not (row.get("comfy_prompt_id") or row.get("upstream_job_id") or row.get("submission_state")):
             if not await prepare_inputs(run):
                 return
             runner = run_image_ir if run.request.get("media_type") == "image" else run_context_ir
@@ -274,6 +288,37 @@ class TaskManager:
         if run.is_cancelled():
             return
 
+        group = self._resource_group(run.request)
+        if group:
+            async with self._resource_locks[group]:
+                await self._execute(run, row)
+        else:
+            await self._execute(run, row)
+
+    def _resource_group(self, request):
+        key = request.get("backend_id") or request.get("comfyui_instance_id")
+        instance = self.admin.get("comfyui_instances", key) if self.admin and key else None
+        if instance and instance.get("resource_group"):
+            return ("gpu", instance["resource_group"])
+        if request.get("backend_kind") == "tela":
+            return ("tela", key)
+        return None
+
+    async def _execute(self, run, row):
+        if run.is_cancelled():
+            return
+        if run.request.get("backend_kind") == "tela":
+            try:
+                await asyncio.wait_for(
+                    tela.execute(run, self.comfy._transport, self._image_requests),
+                    timeout=self.settings.task_timeout_seconds,
+                )
+            except asyncio.TimeoutError as exc:
+                if (run.current() or {}).get("submission_state") in {"sending", "unknown"}:
+                    run.update(submission_state="unknown")
+                    raise TaskStateError("提交超时，无法确认 Tela 是否已受理", "UPSTREAM_SUBMISSION_UNKNOWN") from exc
+                raise TaskStateError("Tela 生成超时", "TELA_TIMEOUT") from exc
+            return
         client = await self._client_for_request(run.request)
         kind = run.request.get("media_type", row["object"])
         chunks = run.request.get("video_chunks")

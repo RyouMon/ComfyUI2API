@@ -40,7 +40,7 @@ class AdminStore(AdminRepository):
 
     def migrate_guides(self) -> None:
         for profile in self.list_video_models():
-            if not profile.get("configuration_error") and not profile["config_json"].get("guide_id"):
+            if not profile.get("plans") and not profile.get("configuration_error") and not profile["config_json"].get("guide_id"):
                 self._create_legacy_guide(profile)
 
     def _create_legacy_guide(self, profile):

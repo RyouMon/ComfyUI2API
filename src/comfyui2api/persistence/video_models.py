@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from comfyui2api.core.providers import provider_ids
+from comfyui2api.core.tela import validate_plan
 from comfyui2api.persistence.bindings import normalise_bindings
 from comfyui2api.persistence.instances import bind_instances
 from comfyui2api.persistence.json_fields import config_object, encode_json
@@ -90,6 +91,14 @@ def _validate_parameters(schema: Any, workflows: list[dict[str, Any]]) -> None:
             raise ValueError(f"工作流 {workflow['id']} 的扩展参数必须逐一绑定工作流输入")
 
 
+def _use_tela(payload, existing):
+    if "execution_json" in payload:
+        raise ValueError("请使用 plans 配置执行方案")
+    if "plans" in payload and existing and not existing.get("execution_json"):
+        raise ValueError("请新建模型以切换生成后端类型")
+    return "plans" in payload or bool(existing.get("execution_json"))
+
+
 def video_model_fields(
     store: ModelStore,
     key: str,
@@ -100,12 +109,14 @@ def video_model_fields(
     ids = _provider_selection(payload, existing)
     config = config_object(payload.get("config_json", existing.get("config_json", {})), "生成模型高级配置")
     validate_config(key, config)
-    workflows = workflows_for_write(payload, existing)
-    enabled = bool(payload.get("context_ir_enabled", existing.get("context_ir_enabled", True)))
+    enabled = bool(payload.get("context_ir_enabled", existing.get("context_ir_enabled", "plans" not in payload)))
     retained = bool(existing.get("context_ir_enabled")) and not {
         "ir_provider_id", "ir_provider_ids", "ir_use_all", "context_ir_enabled"
     }.intersection(payload)
     _validate_ir(store, config.get("guide_id"), ids, enabled, retained=retained)
+    if _use_tela(payload, existing):
+        return _tela_fields(store, payload, existing, config, ids, enabled)
+    workflows = workflows_for_write(payload, existing)
     if "parameters_schema" in config:
         _validate_parameters(config["parameters_schema"], workflows)
     if not enabled and len(workflows) > 1:
@@ -129,3 +140,31 @@ def video_model_fields(
     if "config_json" in fields and not isinstance(fields["config_json"], str):
         fields["config_json"] = encode_json(fields["config_json"])
     return fields
+
+
+def _tela_fields(store, payload, existing, config, ids, enabled):
+    if "parameters_schema" in config and _parameter_keys(config["parameters_schema"]):
+        raise ValueError("Tela 参数请在采样方案中配置")
+    if "plans" in payload:
+        plans = payload["plans"]
+        if not isinstance(plans, list) or len(plans) != 1:
+            raise ValueError("请为 Tela 模型设置一个执行方案")
+        value = plans[0]
+    else:
+        value = config_object(existing["execution_json"], "执行方案")
+    plan = validate_plan(value, config)
+    backend = store.get("comfyui_instances", plan["backend_id"])
+    if not backend or backend.get("kind") != "tela":
+        raise ValueError("请选择有效的 Tela 后端")
+    if payload.get("workflows") or payload.get("workflows_json") or payload.get("comfyui_instance_id"):
+        raise ValueError("Tela 执行方案不能同时配置 ComfyUI 工作流")
+    return {
+        **{k: payload[k] for k in ("name", "description", "enabled") if k in payload},
+        "config_json": encode_json(config),
+        "execution_json": encode_json(plan),
+        "ir_provider_ids_json": encode_json(ids),
+        "ir_provider_id": ids[0] if ids else None,
+        "context_ir_enabled": int(enabled),
+        "comfyui_instance_id": None, "comfyui_url": "", "comfyui_token": "",
+        "workflows_json": "[]", "workflow_path": "", "output_node_id": "",
+    }

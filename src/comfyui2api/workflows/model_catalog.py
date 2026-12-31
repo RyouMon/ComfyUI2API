@@ -52,6 +52,14 @@ def _public_capabilities(profile: dict, settings: Settings, kind: str) -> dict:
         caps["defaults"].pop("duration", None)
     else:
         _video_capabilities(caps, modes, settings)
+        if profile.get("plans"):
+            plan = profile["plans"][0]
+            caps["sampling_profiles"] = list(plan["sampling_profiles"])
+            caps["defaults"]["sampling_profile"] = plan["default_sampling_profile"]
+            caps["ref_image_sizes"] = ["match"] if "reference" in caps["modes"] else []
+            if not caps["ref_image_sizes"]:
+                caps["defaults"].pop("ref_image_size", None)
+                caps.update(max_reference_images=0, max_reference_videos=0, max_reference_audios=0)
     return caps
 
 

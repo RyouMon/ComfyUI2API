@@ -69,6 +69,8 @@ class TaskStore:
             for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
         }
         additions = {
+            "upstream_job_id": "TEXT",
+            "submission_state": "TEXT",
             "cancel_requested_at": "TEXT",
             "cancel_reason": "TEXT",
             "cancel_json": "TEXT",
@@ -153,7 +155,7 @@ class TaskStore:
     def update(self, task_id: str, **fields: Any) -> _JSON:
         allowed = {
             "status", "progress", "updated_at", "started_at", "completed_at",
-            "comfy_prompt_id", "output_json", "video_path", "error_code",
+            "upstream_job_id", "submission_state", "comfy_prompt_id", "output_json", "video_path", "error_code",
             "error_message", "stage", "cancel_requested_at", "cancel_reason",
             "cancel_json", "request_json", "prompt", "deleted",
         }
@@ -185,7 +187,7 @@ class TaskStore:
         """Update a non-terminal task, returning None if cancellation won the race."""
         allowed = {
             "status", "progress", "updated_at", "started_at", "completed_at",
-            "comfy_prompt_id", "output_json", "video_path", "error_code",
+            "upstream_job_id", "submission_state", "comfy_prompt_id", "output_json", "video_path", "error_code",
             "error_message", "stage", "cancel_requested_at", "cancel_reason",
             "cancel_json", "request_json", "prompt",
         }
@@ -233,6 +235,8 @@ class TaskStore:
                     cancel_requested_at = NULL, cancel_reason = NULL, cancel_json = NULL,
                     error_code = NULL,
                     error_message = NULL,
+                    upstream_job_id = CASE WHEN submission_state = 'rejected' THEN NULL ELSE upstream_job_id END,
+                    submission_state = CASE WHEN submission_state = 'rejected' THEN NULL ELSE submission_state END,
                     comfy_prompt_id = ?,
                     request_json = ?,
                     prompt = ?
@@ -280,6 +284,9 @@ class TaskStore:
                     **({"prompt_id": str(comfy_prompt_id)} if comfy_prompt_id else {}),
                 },
             }
+            if json.loads(row["request_json"]).get("backend_kind") == "tela":
+                cancellation.pop("comfyui")
+                cancellation["upstream"] = {"state": "pending", "job_id": row["upstream_job_id"]}
             cursor = self.connection.execute(
                 f"""
                 UPDATE tasks

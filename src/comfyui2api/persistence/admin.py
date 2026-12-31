@@ -7,6 +7,7 @@ from typing import Any
 from comfyui2api.core.clock import utc_now
 from comfyui2api.core.exceptions import ConfigurationConflict
 from comfyui2api.core.providers import provider_ids
+from comfyui2api.core.tela import endpoint_id
 from comfyui2api.persistence import instances
 from comfyui2api.persistence.chat import ChatRepository
 from comfyui2api.persistence.configurations import CONFIG_TABLES, write_configuration
@@ -42,6 +43,9 @@ class AdminRepository(DefaultRecords, RequestLogs, ChatRepository, MediaCache):
         instances.migrate_instances(self)
 
     def list_comfyui_instances(self) -> list[dict[str, Any]]:
+        return [item for item in self.list_backends() if item["kind"] == "comfyui"]
+
+    def list_backends(self) -> list[dict[str, Any]]:
         with self._lock:
             return [{**item, "models": instances.references(self, item["id"])} for item in self._list("comfyui_instances")]
 
@@ -91,9 +95,22 @@ class AdminRepository(DefaultRecords, RequestLogs, ChatRepository, MediaCache):
         if table == "video_models":
             result["ir_provider_ids"] = provider_ids(result)
             result.pop("ir_provider_ids_json", None)
+            if result.get("execution_json"):
+                return self._tela_profile(result)
+            result.pop("execution_json", None)
             result["workflows_json"] = [materialise_workflow(item) for item in (_decode_json(result.get("workflows_json"), legacy_workflow(result)) or []) if isinstance(item, dict)]
             result = instances.hydrate_profile(self, result)
         return result
+
+    def _tela_profile(self, profile):
+        plan = _decode_json(profile.pop("execution_json"), {})
+        backend = self.get("comfyui_instances", plan["backend_id"])
+        profile.update(plans=[plan], workflows_json=[], workflows=[])
+        if not backend or backend["kind"] != "tela" or not backend["enabled"]:
+            profile["enabled"] = False
+            return profile
+        profile.update(backend_signature=endpoint_id(backend), backend_name=backend["name"])
+        return profile
 
     def get_raw(self, table: str, item_id: str) -> dict[str, Any] | None:
         if table not in CONFIG_TABLES:
@@ -186,6 +203,9 @@ class AdminRepository(DefaultRecords, RequestLogs, ChatRepository, MediaCache):
         if "workflows_json" in result:
             result["ir_provider_ids"] = provider_ids(result)
             result.pop("ir_provider_ids_json", None)
+            execution = result.pop("execution_json", None)
+            if execution:
+                result["plans"] = [_decode_json(execution, {})]
             workflows = _decode_json(result.get("workflows_json"), legacy_workflow(result))
             result["workflows_json"] = public_workflows(workflows)
             result["workflows"] = result["workflows_json"]
@@ -198,14 +218,16 @@ class AdminRepository(DefaultRecords, RequestLogs, ChatRepository, MediaCache):
 
 
 def _redact(result):
-        for key in ("enabled", "context_ir_enabled", "tls_verify"):
-            if key in result:
-                result[key] = bool(result[key])
-        if "api_key" in result:
-            result["api_key_configured"] = bool(result.pop("api_key"))
-        if "comfyui_token" in result:
-            result["comfyui_token_configured"] = bool(result.pop("comfyui_token"))
-        if "workflows_json" in result and result.get("comfyui_instance_id"):
-            result.pop("comfyui_url", None)
-            result.pop("comfyui_token_configured", None)
-        return result
+    for key in ("enabled", "context_ir_enabled", "tls_verify"):
+        if key in result:
+            result[key] = bool(result[key])
+    if "api_key" in result:
+        result["api_key_configured"] = bool(result.pop("api_key"))
+    if "comfyui_token" in result:
+        result["comfyui_token_configured"] = bool(result.pop("comfyui_token"))
+    if result.get("kind") == "tela" and "comfyui_token_configured" in result:
+        result["token_configured"] = result["comfyui_token_configured"]
+    if "workflows_json" in result and (result.get("comfyui_instance_id") or result.get("plans")):
+        result.pop("comfyui_url", None)
+        result.pop("comfyui_token_configured", None)
+    return result

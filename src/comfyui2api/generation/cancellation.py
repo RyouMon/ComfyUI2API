@@ -67,7 +67,8 @@ async def cancellation_outcome(
 
 
 def cancellation_fields(row: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
-    cancellation = {**(row.get("cancellation") or {}), "comfyui": outcome}
+    key = "upstream" if row.get("request", {}).get("backend_kind") == "tela" else "comfyui"
+    cancellation = {**(row.get("cancellation") or {}), key: outcome}
     fields = {"cancel_json": json.dumps(cancellation)}
     if outcome["state"] in {"not_submitted", "confirmed"}:
         fields.update(status="cancelled", stage="finished", completed_at=utc_now())

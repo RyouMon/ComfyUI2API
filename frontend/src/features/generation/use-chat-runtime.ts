@@ -108,7 +108,8 @@ export function useChatRuntime({
             createdAt: now,
             userMessageId: userId,
             requestConfig: currentConfig,
-            modelName: [currentModel?.name, currentModel?.ir_llms?.find((p) => p.id === currentConfig.irProviderId)?.name]
+            modelName: [currentModel?.name, currentModel?.context_ir_enabled && currentConfig.contextIR !== false &&
+              currentModel.ir_llms?.find((p) => p.id === currentConfig.irProviderId)?.name]
               .filter(Boolean)
               .join(' · '),
           },

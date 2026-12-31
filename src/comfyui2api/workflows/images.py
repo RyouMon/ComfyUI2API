@@ -125,7 +125,10 @@ def normalize_image_request(body, settings, profile: dict) -> dict:
         "context_ir_enabled": bool(profile.get("context_ir_enabled")),
         "explicit_workflow_id": body.workflow_id,
     }
-    apply_workflow(result, selected)
+    if profile.get("plans"):
+        result["workflow_id"] = selected["id"]
+    else:
+        apply_workflow(result, selected)
     return result
 
 

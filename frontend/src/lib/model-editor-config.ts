@@ -12,12 +12,22 @@ type Workflow = {
   [field: string]: unknown
 }
 
+export type TelaPlan = {
+  kind: 'tela'
+  backend_id: string
+  upstream_model: string
+  mode_models: Record<string, string>
+  sampling_profiles: Record<string, { steps?: number; cfg?: number; prompt_neg?: string; sampler?: string; audio?: 'none' | 'generate' }>
+  default_sampling_profile: string
+}
+
 type ModelDraft = ProviderSelection & {
   id: string
   name: string
   updated_at?: string
   comfyui_instance_id?: string
   config_json?: ModelConfigJson
+  plans?: TelaPlan[]
   workflows?: Workflow[]
   workflows_json?: Workflow[]
   [field: string]: unknown
@@ -37,12 +47,28 @@ function workflowForSave(workflow: Workflow): Workflow {
   return copy
 }
 
+function telaPayload(current: ModelDraft, plan: TelaPlan, saved?: ProviderSelection & { updated_at?: string }) {
+  if (!plan.backend_id || !plan.upstream_model.trim()) throw new Error('请在执行方案中选择 Tela 权重')
+  if (current.context_ir_enabled && !current.config_json?.guide_id) throw new Error('请选择模型指南')
+  return {
+    ...(saved ? { if_updated_at: current.updated_at ?? saved.updated_at } : { id: current.id }),
+    name: current.name,
+    description: current.description,
+    enabled: current.enabled,
+    config_json: current.config_json,
+    plans: [plan],
+    ...(saved && saved.context_ir_enabled === current.context_ir_enabled ? {} : { context_ir_enabled: Boolean(current.context_ir_enabled) }),
+  }
+}
+
 export function buildModelSavePayload(
   current: ModelDraft,
   saved?: ProviderSelection & { id: string; updated_at?: string },
   models: { id: string }[] = [],
 ) {
   validateModelIdentity(current, saved?.id, models)
+  const plan = current.plans?.[0]
+  if (plan) return telaPayload(current, plan, saved)
   if (!current.comfyui_instance_id) throw new Error('请选择 ComfyUI 实例')
   // The editor has no IR or provider controls. A restored draft may predate the saved selection.
   const selection = saved ?? current

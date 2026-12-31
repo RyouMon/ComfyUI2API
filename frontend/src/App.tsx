@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Activity, Bot, ChevronRight, Code2, FileJson, LayoutDashboard, Menu, RefreshCw, Server, ShieldCheck, Wrench } from 'lucide-react'
 import { SidebarUserMenu } from '@/components/layout/SidebarUserMenu'
@@ -52,6 +52,7 @@ type Workflow = {
 }
 
 type VideoModel = {
+  plans?: { backend_id: string }[]
   id: string
   name: string
   description: string
@@ -89,8 +90,8 @@ function PanelFallback() {
 
 const nav = [
   { id: 'overview', label: '设置概览', icon: LayoutDashboard },
+  { id: 'instances', label: '生成后端', icon: Server },
   { id: 'models', label: '生成模型', icon: FileJson },
-  { id: 'instances', label: 'ComfyUI 实例', icon: Server },
   { id: 'providers', label: 'LLM 提供商', icon: Bot },
   { id: 'guides', label: '模型指南', icon: Wrench },
   { id: 'logs', label: '请求与日志', icon: Activity },
@@ -103,6 +104,7 @@ function App() {
   const { route, navigation, navigate, canLeave, reset } = useSettingsNavigation(confirm)
   const active = route.page
   const [data, setData] = useState<Bootstrap | null>(null)
+  const chatModels = useMemo(() => availableModels(data), [data])
   const [loadError, setLoadError] = useState('')
   const [chatMounted, setChatMounted] = useState(active === 'chat')
   const [pendingRegenerate, setPendingRegenerate] = useState<{ id: string; detail: any } | null>(null)
@@ -155,7 +157,7 @@ function App() {
           <main aria-labelledby="workspace-title" className={cn('workspace-frame min-h-0 flex-1 overflow-hidden', isChat ? 'flex' : 'hidden')}>
             <Suspense fallback={<PanelFallback />}>
               <AssistantGenerationChat
-                models={data.videoModels}
+                models={chatModels}
                 maxMediaBytes={data.maxMediaBytes || 100 * 1024 * 1024}
                 authRequired={authRequired}
                 pendingDraft={pendingRegenerate}
@@ -205,6 +207,12 @@ type RenderSettingsOptions = {
   setNotice: (notice: Notice | null) => void
 }
 
+function availableModels(data: Bootstrap | null) {
+  if (!data) return []
+  const enabled = new Set(data.comfyuiInstances.filter((backend) => backend.enabled).map((backend) => backend.id))
+  return data.videoModels.filter((model) => !model.plans?.length || enabled.has(model.plans[0].backend_id))
+}
+
 function refreshSettings(
   setLoadError: React.Dispatch<React.SetStateAction<string>>,
   setData: React.Dispatch<React.SetStateAction<Bootstrap | null>>,
@@ -213,7 +221,15 @@ function refreshSettings(
   return async () => {
     setLoadError('')
     try {
-      setData((await api('/admin/bootstrap')) as Bootstrap)
+      const payload = (await api('/admin/bootstrap')) as Bootstrap & {
+        generationBackends?: ComfyUIInstance[]
+        generationModels?: VideoModel[]
+      }
+      setData({
+        ...payload,
+        comfyuiInstances: payload.generationBackends ?? payload.comfyuiInstances,
+        videoModels: payload.generationModels ?? payload.videoModels,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : '读取配置失败'
       setLoadError(message)
@@ -462,8 +478,8 @@ function renderNavigation({ active, setMobileNavOpen, navigate, mobileNavOpen, a
       <nav aria-label="设置导航" className="space-y-1">
         {nav.map(({ id, label, icon: Icon }) => (
           <div key={id}>
-            {(id === 'models' || id === 'logs') && (
-              <p className="px-3 pb-2 pt-5 text-xs font-medium text-muted-foreground">{id === 'models' ? '生成配置' : '系统管理'}</p>
+            {(id === 'instances' || id === 'logs') && (
+              <p className="px-3 pb-2 pt-5 text-xs font-medium text-muted-foreground">{id === 'instances' ? '生成配置' : '系统管理'}</p>
             )}
             <a
               href={'#' + id}
@@ -514,8 +530,8 @@ function renderNavigation({ active, setMobileNavOpen, navigate, mobileNavOpen, a
 function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Page) => void }) {
   const count = (items: { enabled: boolean }[]) => items.filter((item) => item.enabled !== false).length + ' / ' + items.length + ' 已启用'
   const details = {
-    models: ['管理图片、视频和超分模型的生成能力与工作流', count(data.videoModels)],
-    instances: ['配置 ComfyUI 地址与认证，检查连接状态', count(data.comfyuiInstances || [])],
+    instances: ['配置 ComfyUI 或 Tela 服务，检查连接与模型目录', count(data.comfyuiInstances || [])],
+    models: ['管理图片、视频和超分模型的生成能力与执行方案', count(data.videoModels)],
     providers: ['管理 Context IR 使用的接口和模型目录', count(data.llmProviders)],
     guides: ['编辑系统提示词，导入和维护技能文件', count(data.modelGuides)],
     logs: ['查看任务进度、生成结果和错误详情', (data.counts.requests || 0) + ' 条记录'],

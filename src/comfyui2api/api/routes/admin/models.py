@@ -10,6 +10,8 @@ from comfyui2api.services.admin import AdminStore
 
 _CONFIG_TABLES: dict[str, str] = {
     "comfyui-instances": "comfyui_instances",
+    "generation-backends": "comfyui_instances",
+    "generation-models": "video_models",
     "llm-providers": "llm_providers",
     "video-models": "video_models",
     "model-guides": "model_guides",
@@ -50,6 +52,16 @@ def register(router: APIRouter) -> None:
         _register_table(router, route_name, table)
 
 
+def _legacy_guard(route_name, admin, table, item_id=None, payload=None):
+    if route_name not in {"comfyui-instances", "video-models"}:
+        return
+    if payload and (payload.get("kind") == "tela" or "plans" in payload):
+        raise HTTPException(422, detail="请通过生成后端和生成模型接口管理 Tela")
+    current = admin.get(table, item_id) if item_id else None
+    if current and (current.get("kind") == "tela" or current.get("plans")):
+        raise HTTPException(404, detail="配置不存在")
+
+
 def _register_table(router: APIRouter, route_name: str, table: str) -> None:
     list_method = {
         "comfyui_instances": AdminStore.list_comfyui_instances,
@@ -57,6 +69,11 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
         "video_models": AdminStore.list_video_models,
         "model_guides": AdminStore.list_guides,
     }[table]
+    if route_name == "generation-backends":
+        list_method = AdminStore.list_backends
+    if route_name == "video-models":
+        def list_method(admin):
+            return [m for m in admin.list_video_models() if not m.get("plans")]
     router.add_api_route(f"/admin/{route_name}", config_list_route(table, list_method), include_in_schema=False, methods=["GET"], name=f"list_{route_name}", operation_id=f"list_{route_name}")
 
     async def create_config(request: Request) -> dict[str, Any]:
@@ -64,6 +81,7 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
         payload = await _configuration_payload(request)
         try:
             requested_id = str(payload.get("id") or "").strip()
+            _legacy_guard(route_name, request.app.state.admin, table, requested_id, payload)
             if table == "comfyui_instances" and requested_id and request.app.state.admin.get(table, requested_id):
                 raise HTTPException(status_code=409, detail="实例 ID 已存在")
             if table == "llm_providers" and requested_id and request.app.state.admin.get(table, requested_id):
@@ -75,6 +93,7 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
     async def update_config(request: Request, item_id: str) -> dict[str, Any]:
         _check_auth(request, request.app.state.settings)
         payload = await _configuration_payload(request)
+        _legacy_guard(route_name, request.app.state.admin, table, item_id, payload)
         try:
             if table == "comfyui_instances" and not request.app.state.admin.get(table, item_id):
                 raise HTTPException(status_code=404, detail="ComfyUI 实例不存在")
@@ -87,6 +106,7 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
 
     async def delete_config(request: Request, item_id: str) -> dict[str, Any]:
         _check_auth(request, request.app.state.settings)
+        _legacy_guard(route_name, request.app.state.admin, table, item_id)
         try:
             return {"deleted": request.app.state.admin.delete(table, item_id), "id": item_id}
         except ValueError as exc:
@@ -94,6 +114,7 @@ def _register_table(router: APIRouter, route_name: str, table: str) -> None:
 
     async def get_config(request: Request, item_id: str):
         _check_auth(request, request.app.state.settings)
+        _legacy_guard(route_name, request.app.state.admin, table, item_id)
         item = request.app.state.admin.get(table, item_id)
         if not item:
             raise HTTPException(status_code=404, detail="配置不存在")

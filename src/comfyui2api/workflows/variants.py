@@ -115,6 +115,9 @@ def context_ir_enabled(profile: dict, requested: bool | None = None) -> bool:
 
 
 def _available(profile, enabled):
+    if profile.get("plans"):
+        return [p for p in profile["plans"] if p["backend_id"] in enabled]
+
     def available(item):
         instance = item.get("comfyui_instance_id") or profile.get("comfyui_instance_id")
         return item.get("enabled", True) and (not instance or instance in enabled)
@@ -180,6 +183,7 @@ def ir_snapshot(profile):
             for k in (
                 "id",
                 "name",
+                "plans",
                 "comfyui_instance_id",
                 "comfyui_url",
                 "comfyui_token",

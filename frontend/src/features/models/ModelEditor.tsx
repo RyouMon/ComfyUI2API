@@ -76,7 +76,7 @@ export function ModelEditor(props: ModelProps) {
     const failed: string[] = []
     try {
       for (const id of ids) {
-        const ok = await save('/admin/video-models', 'PATCH', { enabled }, id, { refresh: false, silent: bulk })
+        const ok = await save('/admin/generation-models', 'PATCH', { enabled }, id, { refresh: false, silent: bulk })
         if (!ok) {
           failed.push(id)
           continue
@@ -105,7 +105,7 @@ export function ModelEditor(props: ModelProps) {
           data.videoModels.length + ' 个模型，已启用 ' + data.videoModels.filter((item) => item.enabled).length + ' 个。图片与视频共用任务队列。'
         }
       >
-        {(data.modelPresets || []).map((preset) => (
+        {instances.some((item) => item.enabled && item.kind !== 'tela') && (data.modelPresets || []).map((preset) => (
           <Button key={preset.preset_id} variant="outline" disabled={bulkSaving} title={preset.summary} onClick={() => selectPresetModel(preset)}>
             <Sparkles />
             新增 2K 超分模型
@@ -271,7 +271,7 @@ function renderModelList({
               {typeLabel}
             </div>
             <span className="hidden pr-4 text-sm text-muted-foreground [overflow-wrap:anywhere] xl:block">
-              {instances.find((item) => item.id === model.comfyui_instance_id)?.name || '未指定'}
+              {instances.find((item) => item.id === (model.plans?.[0]?.backend_id || model.comfyui_instance_id))?.name || '未指定'}
             </span>
             <div className="col-start-3 row-start-2 justify-self-end pr-3 sm:col-start-auto sm:row-start-auto sm:justify-self-start sm:pr-0">
               {status}
@@ -282,7 +282,7 @@ function renderModelList({
       })}
       {!visible.length && (
         <EmptyList filtered={!!query || filter !== '全部'} onReset={reset}>
-          还没有模型。新增模型后，可以导入 ComfyUI 导出的 API JSON。
+          还没有模型。新增模型后，可选择 Tela 权重或导入 ComfyUI 工作流。
         </EmptyList>
       )}
     </div>
@@ -400,7 +400,7 @@ function modelCreation({ rows, drafts, setTemporary, onOpen, instances, data }: 
     if (!preset?.model) return
     const baseId = String(preset.model.id || 'minimax-h3-upscale-2k')
     const next = clone(preset.model)
-    const enabledInstances = instances.filter((item: any) => item.enabled)
+    const enabledInstances = instances.filter((item: any) => item.enabled && item.kind !== 'tela')
     next.comfyui_instance_id = enabledInstances.length === 1 ? enabledInstances[0].id : enabledInstances[0]?.id || ''
     const enabledGuides = (data.modelGuides || []).filter((guide: any) => guide.enabled)
     const preferredGuide =

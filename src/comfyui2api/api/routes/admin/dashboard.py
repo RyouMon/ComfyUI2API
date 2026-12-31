@@ -20,8 +20,10 @@ async def admin_bootstrap(request: Request) -> dict[str, Any]:
     return {
         "counts": admin.counts(),
         "comfyuiInstances": admin.list_comfyui_instances(),
+        "generationBackends": admin.list_backends(),
+        "generationModels": models,
         "llmProviders": list(providers.values()),
-        "videoModels": models,
+        "videoModels": [p for p in models if not p.get("plans")],
         "modelPresets": model_presets(),
         "modelGuides": admin.list_guides(),
         "maxMediaBytes": settings.max_media_bytes,

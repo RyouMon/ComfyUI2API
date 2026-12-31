@@ -170,6 +170,7 @@ class RequestLogs(AdminDatabase):
                        t.created_at AS task_created_at, t.updated_at AS task_updated_at,
                        t.started_at AS task_started_at, t.completed_at AS task_completed_at,
                        t.comfy_prompt_id AS task_comfy_prompt_id, t.output_json AS task_output_json,
+                       t.upstream_job_id AS task_upstream_job_id, t.submission_state AS task_submission_state,
                        t.video_path AS task_video_path, t.error_code AS task_error_code,
                        t.error_message AS task_error_message, t.stage AS task_stage,
                        t.cancel_json AS task_cancellation_json
@@ -209,6 +210,8 @@ class RequestLogs(AdminDatabase):
                 "started_at": row["task_started_at"],
                 "completed_at": row["task_completed_at"],
                 "comfy_prompt_id": row["task_comfy_prompt_id"],
+                "upstream_job_id": row["task_upstream_job_id"],
+                "submission_state": row["task_submission_state"],
                 "output": self._decode_log_json(row["task_output_json"], None),
                 "video_path": row["task_video_path"],
                 "error": {"code": row["task_error_code"], "message": row["task_error_message"]}

@@ -14,6 +14,13 @@ async def healthz() -> dict[str, str]:
 
 async def readyz(request: Request) -> dict[str, Any]:
     manager: TaskManager = request.app.state.manager
+    admin = request.app.state.admin
+    if not manager.settings.seed_comfyui_models or any(item["kind"] == "tela" for item in admin.list_backends()):
+        from comfyui2api.services.instances import ready_backend
+        ready = await ready_backend(manager)
+        if not ready:
+            raise HTTPException(status_code=503, detail={"code": "BACKEND_UNAVAILABLE", "message": "没有可用的生成后端"})
+        return {"status": "ready", "service": "comfyui2api", "backend": ready}
     try:
         system = await manager.comfy.system_stats()
     except ComfyUIError as exc:

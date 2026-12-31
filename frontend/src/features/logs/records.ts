@@ -181,7 +181,8 @@ function assignLatestRunArtifacts(items: TimelineItem[]): void {
   }
   for (let i = 0; i < latestRunStart; i++) items[i].artifactKind = undefined
   const latestSlice = items.slice(latestRunStart)
-  if (latestSlice.length > 0 && !latestSlice.some((item) => item.artifactKind === 'input')) {
+  // A restored job can start at submission or generation. Preserve that stage's own details.
+  if (latestSlice.length > 0 && !latestSlice[0].artifactKind && !latestSlice.some((item) => item.artifactKind === 'input')) {
     latestSlice[0].artifactKind = 'input'
   }
 }

@@ -220,7 +220,7 @@ export function AssistantGenerationChat({
         <Card>
           <CardHeader>
             <CardTitle>还没有可用的生成模型</CardTitle>
-            <CardDescription>进入设置，配置至少一个生成模型和 ComfyUI 工作流后才能开始生成。</CardDescription>
+            <CardDescription>进入设置，先连接生成后端，再添加生成模型并选择 Tela 权重或导入 ComfyUI 工作流。</CardDescription>
           </CardHeader>
           <CardContent>
             <Button onClick={onOpenSettings}>

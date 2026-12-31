@@ -116,6 +116,15 @@ def _task_artifacts(
         "workflow_url": base + "workflow.json" if graph else None,
         "submission": read_json(folder / "submission.json"),
     }
+    if actual.get("backend_kind") == "tela":
+        detail.pop("comfyui", None)
+        detail["tela"] = {
+            "instance_name": actual.get("backend_name"),
+            "model": actual.get("upstream_model"),
+            "job_id": task.get("upstream_job_id"),
+            "options": actual.get("tela_options"),
+            "state": task.get("submission_state"),
+        }
     detail["downloads"] = [
         {"name": name, "url": base + name}
         for name in (

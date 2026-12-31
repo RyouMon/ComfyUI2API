@@ -19,6 +19,12 @@ class ComfyUIError(RuntimeError):
         self.code = code
 
 
+class TelaError(RuntimeError):
+    def __init__(self, message: str, code: str = "TELA_ERROR"):
+        super().__init__(message)
+        self.code = code
+
+
 class LLMError(RuntimeError):
     def __init__(self, message: str, code: str = "LLM_ERROR"):
         super().__init__(message)

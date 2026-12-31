@@ -68,6 +68,8 @@ ComfyUI has an unmatched open-source node ecosystem, but calling it directly fro
 
 ## Key Features
 
+- **[Tela API](docs/tela.md)** works on its own or alongside ComfyUI. The gateway sends the selected weights with every request and can route reference inputs to a different checkpoint.
+
 - **Conversational Media Workbench**: Ready-to-use Web UI (Light & Dark themes) with server-persisted cross-device chat history, drag-and-drop image/video/audio references, hover actions to reference/download outputs, live progress tracking, and explicit per-task stop controls.
 - **Context IR & Model Guides (Agent Skills)**: Powered by a clean `Generation Model → Model Guide → System Prompt + Skills` hierarchy. Uses your configured online or local OpenAI-compatible LLM to rewrite natural-language intent into model-compliant structured prompts, loads only mode-matching skills, and supports importing Agent Skills folders or `.zip` packages.
 - **Zero-Code ComfyUI Workflow Wrapping**: Import exported ComfyUI API JSON directly in the admin console, auto-detect nodes, and visually bind unified business fields (`prompt`, `negative_prompt`, `seed`, `ratio`, `resolution`, `duration`, `images`, etc.) and output nodes. Models with Context IR enabled can attach multiple workflows for intelligent routing.
@@ -155,6 +157,7 @@ flowchart LR
 
     subgraph Backends["Upstream Inference & Rendering"]
         LLM["OpenAI-Compatible LLM · Cloud / Local Vision & Text"]
+        Tela["Tela HTTP API · Per-request weights"]
         ComfyA["Local ComfyUI Instance"]
         ComfyB["LAN / Remote ComfyUI Nodes"]
     end
@@ -168,6 +171,7 @@ flowchart LR
     IR --> Binder
     Binder --> ComfyA
     Binder --> ComfyB
+    Queue <-->|"Jobs and outputs"| Tela
     ComfyA -.->|"Progress · Targeted Cancel · Output Recovery"| Queue
     ComfyB -.->|"Progress · Targeted Cancel · Output Recovery"| Queue
 ```
@@ -289,9 +293,13 @@ uv run uvicorn comfyui2api.main:app --host 0.0.0.0 --port 18888
 
 ---
 
-### First-Time Setup in 4 Steps
+### Connect Tela
 
-1. **Register a ComfyUI Instance**: Open **Settings → ComfyUI Instances**, add your local (`http://host.docker.internal:8188` inside Docker) or remote ComfyUI URL, and run **Health Check** to verify latency, queue status, and GPU VRAM.
+Start `tela serve`, then add a **Tela API** backend in Settings → Generation Backends (生成后端). Enter the server root URL without `/v1`, save the credentials and check the connection. Create an image or video model and select its weights under Execution Plan (执行方案). For a new Tela-only installation, set `SEED_COMFYUI_MODELS=false` before first startup. See [configuration and end-to-end tests](docs/tela.md).
+
+### Connect ComfyUI
+
+1. **Register a ComfyUI Instance**: Open **Settings → Generation Backends**, add your local (`http://host.docker.internal:8188` inside Docker) or remote ComfyUI URL, and run **Health Check** to verify latency, queue status, and GPU VRAM.
 2. **Add an LLM Provider (Optional)**: To enable Context IR prompt rewriting, configure an online or local OpenAI-compatible endpoint under **LLM Providers** and run a connection test.
 3. **Import Workflow & Create a Model**: Under **Generation Models**, import a ComfyUI API JSON file, click **Parse & Suggest Bindings** to confirm inputs and the output node, and link a **Model Guide**.
 4. **Generate via UI or API**: Switch back to the **Chat Workbench** to create with natural language, or integrate your Agents/apps using `/docs`.
@@ -459,14 +467,15 @@ Once logged in, open **Settings → Security** to update your password or rotate
 | `AUTH_COOKIE_NAME` | `comfyui2api_session` | Browser session cookie name |
 | `AUTH_COOKIE_SECURE` | `false` | Require HTTPS for session cookies when set to `true` |
 | `WORKER_COUNT` | `1` | Number of concurrent background task workers (`1`–`8`) |
+| `SEED_COMFYUI_MODELS` | `true` | Seed ComfyUI examples in a new database. Existing models are kept. |
 | `TASK_TIMEOUT_SECONDS` | `86400` | Maximum timeout per generation task in seconds |
-| `POLL_SECONDS` | `5` | Polling interval against upstream ComfyUI instances in seconds |
+| `POLL_SECONDS` | `5` | Polling interval in seconds, capped at 2 seconds for Tela video jobs |
 | `REQUEST_LOG_MAX_ENTRIES` | `1000` | Maximum retained request audit entries (pruning never deletes task media) |
 | `MAX_MEDIA_BYTES` | `536870912` | Max input media size in bytes (default 512 MiB) |
 | `MEDIA_VIDEO_INTERVAL_SECONDS` | `2` | Frame sampling interval in seconds for reference video understanding |
 | `MEDIA_MAX_DURATION_SECONDS` | `300` | Maximum reference video duration in seconds eligible for visual understanding |
 
-> ComfyUI instance URLs/tokens, LLM providers, generation models, workflows, and model guides are all stored in the admin SQLite database and do not need to be placed in `.env`.
+> ComfyUI and Tela instance URLs/tokens, LLM providers, generation models, workflows, and model guides are all stored in the admin SQLite database and do not need to be placed in `.env`.
 
 </details>
 

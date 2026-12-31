@@ -103,8 +103,8 @@ function generationMetadata(user: ChatMessage, current: ChatConfig, model: Gener
   }
   const common = {
     model: apiModelId(current, model),
-    context_ir: current.contextIR !== false,
-    ...(current.contextIR !== false && current.refreshMediaUnderstanding ? { refresh_media_understanding: true } : {}),
+    context_ir: model.context_ir_enabled && current.contextIR !== false,
+    ...(model.context_ir_enabled && current.contextIR !== false && current.refreshMediaUnderstanding ? { refresh_media_understanding: true } : {}),
     ...(current.resolution === 'custom'
       ? { resolution: 'custom', width: current.width, height: current.height }
       : { ratio: current.ratio, resolution: current.resolution }),

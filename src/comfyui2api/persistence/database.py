@@ -169,6 +169,8 @@ def _upgrade_schema(connection):
         str(row["name"])
         for row in connection.execute("PRAGMA table_info(video_models)").fetchall()
     }
+    if "execution_json" not in columns:
+        connection.execute("ALTER TABLE video_models ADD COLUMN execution_json TEXT")
     if "comfyui_instance_id" not in columns:
         connection.execute(
             "ALTER TABLE video_models ADD COLUMN comfyui_instance_id TEXT"
@@ -204,6 +206,8 @@ def _upgrade_schema(connection):
         ("auth_username", "TEXT NOT NULL DEFAULT 'comfyui'"),
         ("proxy_url", "TEXT NOT NULL DEFAULT ''"),
         ("tls_verify", "INTEGER NOT NULL DEFAULT 1"),
+        ("kind", "TEXT NOT NULL DEFAULT 'comfyui'"),
+        ("resource_group", "TEXT NOT NULL DEFAULT ''"),
     ):
         if name not in instance_columns:
             connection.execute(

@@ -112,8 +112,8 @@ const SUMMARY_HINTS: Record<StageArtifactKind, (ctx: StageArtifactContext) => st
     const bindings = ctx.detail.comfyui?.bindings?.length ? `${ctx.detail.comfyui.bindings.length} 项绑定` : ''
     return [ctx.detail.comfyui?.workflow_id, bindings].filter(Boolean).join(' · ')
   },
-  submit: (ctx) => (ctx.detail.comfyui?.prompt_id ? `Prompt ${String(ctx.detail.comfyui.prompt_id).slice(0, 8)}` : ''),
-  generating: (ctx) => ctx.detail.comfyui?.instance_name || '',
+  submit: (ctx) => ctx.detail.tela?.model || (ctx.detail.comfyui?.prompt_id ? `Prompt ${String(ctx.detail.comfyui.prompt_id).slice(0, 8)}` : ''),
+  generating: (ctx) => ctx.detail.tela?.instance_name || ctx.detail.comfyui?.instance_name || '',
   saving: (ctx) => (ctx.outputs.length ? `${ctx.outputs.length} 个产物` : ''),
   result: (ctx) => (ctx.outputs.length ? `${ctx.outputs.length} 个产物` : ''),
 }
@@ -131,8 +131,8 @@ const HAS_ARTIFACT: Record<StageArtifactKind, (ctx: StageArtifactContext) => boo
     const hasDirectFields = !ctx.hasIrStage && Boolean(ctx.prompt || Object.keys(ctx.fields).length)
     return hasGraph || hasDirectFields
   },
-  submit: (ctx) => Boolean(ctx.detail.comfyui?.prompt_id || ctx.detail.comfyui?.submission),
-  generating: () => false,
+  submit: (ctx) => Boolean(ctx.detail.tela || ctx.detail.comfyui?.prompt_id || ctx.detail.comfyui?.submission),
+  generating: (ctx) => Boolean(ctx.detail.tela && ctx.task.object === 'image'),
   saving: () => false,
   result: (ctx) => {
     const hasTaskData = Boolean(ctx.task.output || ctx.detail.output || ctx.task.error || ctx.task.cancellation)
@@ -149,7 +149,7 @@ export function StageArtifactBody({ kind, ctx }: { kind: StageArtifactKind; ctx:
   if (kind === 'understanding') return renderUnderstandingArtifacts(ctx)
   if (kind === 'ir') return renderIrArtifacts(ctx)
   if (kind === 'workflow') return renderWorkflowArtifacts(ctx)
-  if (kind === 'submit') return renderSubmitArtifacts(ctx)
+  if (kind === 'submit' || (kind === 'generating' && ctx.detail.tela)) return renderSubmitArtifacts(ctx)
   if (kind === 'result') return renderResultArtifacts(ctx)
   return null
 }
@@ -391,6 +391,15 @@ function renderWorkflowArtifacts({ detail, hasIrStage, prompt, fields }: StageAr
 }
 
 function renderSubmitArtifacts({ detail }: StageArtifactContext) {
+  if (detail.tela) {
+    const { instance_name, model, job_id, state, options } = detail.tela
+    return (
+      <div className="space-y-3">
+        <Fields value={{ 'Tela 实例': instance_name, 权重: model, '上游任务 ID': job_id, 提交状态: state }} />
+        <JsonBlock title="Tela 采样参数" value={options} />
+      </div>
+    )
+  }
   return (
     <div className="space-y-3">
       <Fields

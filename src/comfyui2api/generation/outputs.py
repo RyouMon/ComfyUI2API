@@ -54,12 +54,9 @@ async def save_asset(
     request = run.request
     output = outputs[0]
     if kind == "image":
-        fmt = request.get("output_format", "png")
-        data = prepare_image_output(output.data, fmt, (request["width"], request["height"]))
-        ext, mime = "." + fmt, "image/" + fmt
-    else:
-        data = output.data
-        ext, mime = Path(output.filename).suffix or ".mp4", output.mime_type
+        return image_asset(run, output.data, index)
+    data = output.data
+    ext, mime = Path(output.filename).suffix or ".mp4", output.mime_type
     path = run.folder / "outputs" / f"output-{index + 1}{ext}"
     write_output(path, data)
     asset = _metadata(run, path, kind, (request["seed"] + index) % (2**53), mime)
@@ -71,6 +68,14 @@ async def save_asset(
         elif request.get("input_video_duration"):
             asset["duration"] = request["input_video_duration"]
     return asset
+
+
+def image_asset(run: TaskRun, data: bytes, index: int) -> dict:
+    fmt = run.request.get("output_format", "png")
+    data = prepare_image_output(data, fmt, (run.request["width"], run.request["height"]))
+    path = run.folder / "outputs" / f"output-{index + 1}.{fmt}"
+    write_output(path, data)
+    return _metadata(run, path, "image", (run.request["seed"] + index) % (2**53), "image/" + fmt)
 
 
 async def merged_asset(run: TaskRun, path: Path, probe: VideoProbe) -> dict:
@@ -89,6 +94,8 @@ def publish(run: TaskRun, assets: list[dict], total: int, pid: str | None) -> bo
         "output_json": json.dumps({"assets": assets}, ensure_ascii=False),
         "comfy_prompt_id": pid if finished else None,
     }
+    if run.request.get("backend_kind") == "tela":
+        fields["submission_state"] = "published" if finished else None
     if assets[0]["type"] == "video":
         fields["video_path"] = (Path("tasks") / run.task_id / assets[0]["path"]).as_posix()
     if finished:

@@ -36,7 +36,8 @@ class DefaultRecords(AdminDatabase):
             self.connection.execute("BEGIN IMMEDIATE")
             self._seed_providers(settings, now)
             self._seed_prompts(now)
-            self._seed_models(settings, now, _json([_default_workflow(settings)]))
+            if settings.seed_comfyui_models:
+                self._seed_models(settings, now, _json([_default_workflow(settings)]))
 
     def _seed_providers(self, settings, now):
         seeded = self.connection.execute(

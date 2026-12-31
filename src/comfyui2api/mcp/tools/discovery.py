@@ -17,6 +17,7 @@ from comfyui2api.mcp.tools.common import (
     _tool_success,
 )
 from comfyui2api.services.instances import check_health as check_instance_health
+from comfyui2api.services.instances import ready_backend
 from comfyui2api.services.task_queries import task_view
 from comfyui2api.workflows.model_catalog import public_model
 from comfyui2api.workflows.variants import resolve_model, variants
@@ -60,6 +61,9 @@ async def _build_health_payload(request: Request, include_instances: bool = True
     manager = request.app.state.manager
     admin = request.app.state.admin
     settings = request.app.state.settings
+    backends = admin.list_backends()
+    if not settings.seed_comfyui_models or any(item.get("kind") == "tela" for item in backends):
+        return await _generation_health(manager, backends, include_instances)
     try:
         system = await manager.comfy.system_stats()
         primary = {"ok": True, "system": system.get("system", {}), "devices": system.get("devices", [])}
@@ -90,6 +94,30 @@ async def _build_health_payload(request: Request, include_instances: bool = True
                 }
             )
         payload["instances"] = instances_status
+    return payload
+
+
+async def _backend_checks(manager, backends):
+    results = {}
+    for item in backends:
+        if not item.get("enabled"):
+            continue
+        full = manager.admin.get_with_secrets("comfyui_instances", item["id"])
+        if full:
+            health = await check_instance_health(manager.settings, manager.comfy._transport, full)
+            results[item["id"]] = {"id": item["id"], "name": item["name"], "kind": item["kind"], **health}
+    return results
+
+
+async def _generation_health(manager, backends, include_instances):
+    results = await _backend_checks(manager, backends) if include_instances else {}
+    active = await ready_backend(manager, results)
+    payload = {
+        "service": "comfyui2api", "version": SERVER_VERSION, "counts": manager.admin.counts(),
+        "status": "ready" if active else "degraded", "backend": active,
+    }
+    if include_instances:
+        payload["instances"] = [{k: v for k, v in item.items() if k != "models"} for item in results.values()]
     return payload
 
 

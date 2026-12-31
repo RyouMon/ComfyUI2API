@@ -68,6 +68,8 @@ ComfyUI 拥有强大的节点生态，但将其直接交付给创作者、业务
 
 ## 核心特性
 
+- **[Tela API](docs/tela.md)** 支持独立部署或与 ComfyUI 共用网关。在管理台选择默认权重和参考素材等模式的专用权重。每次生成请求都向 Tela 指定模型。
+
 - **对话式媒体创作工作台**：开箱即用的 Web 对话界面（浅色 / 深色双主题），支持多会话服务端持久化与跨设备同步、图片/视频/音频拖拽上传、悬浮快捷引用/下载，以及实时进度追踪与单任务停止。
 - **Context IR 与模型指南（Model Guide + Agent Skills）**：采用 `生成模型 → 模型指南 → 系统提示词 + Skills` 分层设计。调用在线或本地 OpenAI 兼容 LLM 结合官方提示词规则改写自然语言意图；支持按生成模式动态加载技能，并可一键导入文件夹或 ZIP 格式的 Agent Skills 包。
 - **ComfyUI API JSON 零代码封装**：直接在管理台导入 ComfyUI 导出的 API JSON 工作流，自动解析节点并推荐输入绑定（`prompt`、`negative_prompt`、`seed`、`ratio`、`resolution`、`duration`、`images` 等）与输出节点；开启 Context IR 时单模型可挂载多条工作流智能路由。
@@ -155,6 +157,7 @@ flowchart LR
 
     subgraph Backends["上游推理与渲染后端"]
         LLM["OpenAI 兼容 LLM · 在线 / 本地视觉与文本"]
+        Tela["Tela HTTP API · 按请求选择权重"]
         ComfyA["本机 ComfyUI 实例"]
         ComfyB["局域网 / 远程 ComfyUI 节点"]
     end
@@ -168,6 +171,7 @@ flowchart LR
     IR --> Binder
     Binder --> ComfyA
     Binder --> ComfyB
+    Queue <-->|"任务与产物"| Tela
     ComfyA -.->|"进度追踪 · 精准取消 · 产物回收"| Queue
     ComfyB -.->|"进度追踪 · 精准取消 · 产物回收"| Queue
 ```
@@ -265,7 +269,7 @@ DOCKER_LAN_ROUTES=192.168.1.0/24 \
   docker compose -f compose.yaml -f compose.host-network.yaml up -d
 ```
 
-容器启动时会通过 `host.docker.internal` 自动安装目标局域网直连路由，随后即可在「ComfyUI 实例」与「LLM 提供商」中直接填写局域网 IP，无需配置代理字段。若暂不开启 Host Network，也可在单个实例/LLM 编辑页填写网关可访问的 HTTP(S) 代理地址。
+容器启动时会通过 `host.docker.internal` 自动安装目标局域网直连路由，随后即可在「生成后端」与「LLM 提供商」中直接填写局域网 IP，无需配置代理字段。若暂不开启 Host Network，也可在单个实例/LLM 编辑页填写网关可访问的 HTTP(S) 代理地址。
 
 </details>
 
@@ -289,9 +293,13 @@ uv run uvicorn comfyui2api.main:app --host 0.0.0.0 --port 18888
 
 ---
 
-### 首次使用 4 步引导
+### 接入 Tela
 
-1. **连接 ComfyUI 实例**：进入「设置 → ComfyUI 实例」，添加本机（Docker 中填 `http://host.docker.internal:8188`）或局域网 ComfyUI 地址，点击 **健康检查** 确认延迟、队列与显存信息正常。
+启动独立的 `tela serve`，在「设置 → 生成后端」添加 **Tela API**，填写根地址与凭据，保存后检查连接。在「生成模型」选择该后端，在「执行方案」中选择权重，即可从对话页或统一 API 生成。仅用 Tela 时可在首次启动前设置 `SEED_COMFYUI_MODELS=false`。详见 [配置示例与端到端测试](docs/tela.md)。
+
+### 接入 ComfyUI
+
+1. **连接 ComfyUI 实例**：进入「设置 → 生成后端」，添加本机（Docker 中填 `http://host.docker.internal:8188`）或局域网 ComfyUI 地址，点击 **健康检查** 确认延迟、队列与显存信息正常。
 2. **配置 LLM 提供商（可选）**：如需启用 Context IR 自动编写提示词，进入「LLM 提供商」配置在线或本地 OpenAI 兼容接口并测试连接。
 3. **导入工作流并创建模型**：进入「生成模型」，导入 ComfyUI 导出的 API JSON 工作流，点击 **解析与建议绑定** 确认输入字段与输出节点，并关联对应的 **模型指南**。
 4. **开始创作或接入 API**：点击右上角 **返回对话** 即可直接用自然语言生成图片/视频，或通过 `/docs` 查看统一 API 接入 Agent 与业务系统。
@@ -459,14 +467,15 @@ AUTH_COOKIE_SECURE=false
 | `AUTH_COOKIE_NAME` | `comfyui2api_session` | 会话 Cookie 名称 |
 | `AUTH_COOKIE_SECURE` | `false` | HTTPS 访问时设为 `true` |
 | `WORKER_COUNT` | `1` | 并发执行任务 Worker 数（1–8） |
+| `SEED_COMFYUI_MODELS` | `true` | 在空库初始化 ComfyUI 示例模型。关闭后保留已有模型。 |
 | `TASK_TIMEOUT_SECONDS` | `86400` | 单任务最大超时时间（秒） |
-| `POLL_SECONDS` | `5` | 轮询上游 ComfyUI 执行状态的间隔（秒） |
+| `POLL_SECONDS` | `5` | 轮询间隔（秒），Tela 视频最长间隔 2 秒 |
 | `REQUEST_LOG_MAX_ENTRIES` | `1000` | 请求审计日志最大保留条数（超限清理不影响磁盘媒体与任务） |
 | `MAX_MEDIA_BYTES` | `536870912` | 单份媒体输入最大字节数（默认 512 MiB） |
 | `MEDIA_VIDEO_INTERVAL_SECONDS` | `2` | Context IR 理解参考视频时的默认抽帧间隔（秒） |
 | `MEDIA_MAX_DURATION_SECONDS` | `300` | 参考视频参与视觉理解的最大时长（秒） |
 
-> ComfyUI 实例地址、Token、LLM 供应商、生成模型、工作流与模型指南均保存在管理台 SQLite 数据库中，无需写入 `.env`。
+> ComfyUI 和 Tela 的实例地址、Token、LLM 供应商、生成模型、工作流与模型指南均保存在管理台 SQLite 数据库中，无需写入 `.env`。
 
 </details>
 

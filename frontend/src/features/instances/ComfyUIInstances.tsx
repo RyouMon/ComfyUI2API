@@ -14,6 +14,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 
 export type ComfyUIInstance = {
+  kind?: 'comfyui' | 'tela'
+  resource_group?: string
   id: string
   name: string
   base_url: string
@@ -30,6 +32,8 @@ export type ComfyUIInstance = {
 }
 
 type Health = {
+  kind?: 'comfyui' | 'tela'
+  models?: { id: string }[]
   checked_at?: string
   ok: boolean
   latency_ms?: number
@@ -47,7 +51,7 @@ type Props = {
 
 const memory = (bytes?: number) => (bytes == null ? '未知' : `${(bytes / 1024 ** 3).toFixed(1)} GB`)
 
-const endpoint = '/admin/comfyui-instances'
+const endpoint = '/admin/generation-backends'
 
 function HealthButton({
   item,
@@ -91,7 +95,8 @@ function HealthResult({ result }: { result: Health }) {
               运行中 {result.queue.running} · 排队中 {result.queue.pending}
             </p>
           )}
-          {result.version && <p className="text-xs text-muted-foreground">ComfyUI {result.version}</p>}
+          {result.version && <p className="text-xs text-muted-foreground">{result.kind === 'tela' ? 'Tela' : 'ComfyUI'} {result.version}
+            {result.models && ' · ' + result.models.length + ' 个权重'}</p>}
           {result.devices?.map((device, index) => (
             <div key={index} className="flex flex-wrap justify-between gap-x-4 gap-y-1">
               <span className="[overflow-wrap:anywhere]">{device.name}</span>
@@ -144,7 +149,7 @@ export function ComfyUIInstances({ items, onRefresh, navigation }: Props) {
   const filtered = items.filter((item) => [item.name, item.base_url, item.id].some((value) => value.toLowerCase().includes(query)))
   return (
     <SettingsList
-      title="ComfyUI 实例"
+      title="生成后端"
       description="管理生成模型使用的连接。健康检查会从网关访问已保存的实例。"
       createLabel="新增实例"
       onNew={() => navigation.onOpen('new')}
@@ -160,7 +165,7 @@ export function ComfyUIInstances({ items, onRefresh, navigation }: Props) {
             key={item.id}
             id={item.id}
             name={item.name}
-            detail={item.base_url}
+            detail={(item.kind === 'tela' ? 'Tela' : 'ComfyUI') + ' · ' + item.base_url}
             enabled={item.enabled}
             onEdit={() => navigation.onOpen('edit', item.id)}
             action={<HealthButton item={item} checking={result === null} onCheck={check} />}
@@ -194,6 +199,8 @@ export function ComfyUIInstances({ items, onRefresh, navigation }: Props) {
 
 function makeDraft(item?: ComfyUIInstance) {
   return {
+    kind: item?.kind ?? 'comfyui',
+    resource_group: item?.resource_group ?? '',
     name: item?.name ?? '',
     description: item?.description ?? '',
     base_url: item?.base_url ?? '',
@@ -241,7 +248,7 @@ function InstanceForm({ saved, navigation, onRefresh, result, onCheck }: Instanc
       />
       <form id="instance-form" onSubmit={save} className="mt-6 min-w-0">
         <fieldset disabled={!!busy} className="min-w-0 space-y-6">
-          {renderConnection(draft, update)}
+          {renderConnection(draft, update, !!saved)}
           {renderAuthentication({ draft, busy, update, showToken, saved, setShowToken })}
           {saved && (
             <>
@@ -365,8 +372,8 @@ function instanceActions({ busy, draft, confirm, setBusy, saved, onRefresh, onDo
     if (!saved || busy || saved.models?.length) return
     if (
       !(await confirm({
-        title: '删除 ComfyUI 实例？',
-        description: '将删除“' + saved.name + '”的网关连接配置。ComfyUI 服务及其文件不受影响。',
+        title: '删除生成后端？',
+        description: '将删除“' + saved.name + '”的网关连接配置。上游服务及其文件不受影响。',
         confirmLabel: '确认删除',
         destructive: true,
       }))
@@ -401,7 +408,7 @@ function renderAuthentication({ draft, busy, update, showToken, saved, setShowTo
             onChange={(event) => update({ auth_mode: event.target.value as typeof draft.auth_mode })}
           >
             <option value="bearer">Bearer Token</option>
-            <option value="basic">HTTP Basic</option>
+            {draft.kind !== 'tela' && <option value="basic">HTTP Basic</option>}
             <option value="none">无认证</option>
           </AdminSelect>
         </div>
@@ -477,18 +484,33 @@ function renderAuthentication({ draft, busy, update, showToken, saved, setShowTo
   )
 }
 
-function renderConnection(draft: ReturnType<typeof makeDraft>, update: (patch: Partial<ReturnType<typeof makeDraft>>) => void) {
+function renderConnection(draft: ReturnType<typeof makeDraft>, update: (patch: Partial<ReturnType<typeof makeDraft>>) => void, saved: boolean) {
+  const tela = draft.kind === 'tela'
   return (
     <section className="space-y-4">
       <h3 className="font-semibold">基本信息</h3>
       <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <div className="min-w-0 space-y-2">
+          <Label htmlFor="instance-kind">后端类型</Label>
+          <AdminSelect id="instance-kind" value={draft.kind} disabled={saved}
+            onChange={(event) => update({ kind: event.target.value as typeof draft.kind, auth_mode: 'bearer' })}>
+            <option value="comfyui">ComfyUI</option>
+            <option value="tela">Tela API</option>
+          </AdminSelect>
+        </div>
+        <div className="min-w-0 space-y-2">
+          <Label htmlFor="instance-group">资源组（可选）</Label>
+          <Input id="instance-group" placeholder="例如 gpu-0" value={draft.resource_group}
+            onChange={(event) => update({ resource_group: event.target.value })} />
+          <p className="text-xs leading-5 text-muted-foreground">共用显卡的实例填写相同组名，网关将依次执行任务。</p>
+        </div>
         <div className="min-w-0 space-y-2">
           <Label htmlFor="instance-name">实例名称</Label>
           <Input
             id="instance-name"
             required
             value={draft.name}
-            placeholder="例如本机 ComfyUI"
+            placeholder={tela ? '例如本机 Tela' : '例如本机 ComfyUI'}
             onChange={(event) => update({ name: event.target.value })}
           />
         </div>
@@ -499,12 +521,12 @@ function renderConnection(draft: ReturnType<typeof makeDraft>, update: (patch: P
             type="url"
             required
             value={draft.base_url}
-            placeholder="http://host.docker.internal:18888"
+            placeholder={tela ? 'http://host.docker.internal:8765' : 'http://host.docker.internal:18888'}
             aria-describedby="instance-url-help"
             onChange={(event) => update({ base_url: event.target.value })}
           />
           <p id="instance-url-help" className="text-xs leading-5 text-muted-foreground">
-            请填写网关可访问的 HTTP 或 HTTPS 地址。Docker 容器访问宿主机可使用 host.docker.internal。
+            {tela ? '填写 Tela 服务根地址，省略 /v1。' : '请填写网关可访问的 HTTP 或 HTTPS 地址。'}Docker 容器访问宿主机可使用 host.docker.internal。
           </p>
         </div>
       </div>

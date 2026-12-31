@@ -23,6 +23,17 @@ def _authentication(values: dict[str, Any]) -> tuple[str, str]:
     return mode, username or "comfyui"
 
 
+def _backend_kind(values, existing_raw, base_url, mode):
+    kind = values.get("kind", "comfyui")
+    if kind not in ("comfyui", "tela") or existing_raw.get("kind", kind) != kind:
+        raise ValueError("请选择有效的后端类型，已有实例不能更改类型")
+    if kind == "tela" and base_url.endswith("/v1"):
+        raise ValueError("请填写 Tela 服务根地址，省略 /v1")
+    if kind == "tela" and mode == "basic":
+        raise ValueError("Tela 仅支持 Bearer 或无认证")
+    return kind
+
+
 def instance_fields(payload: dict[str, Any], existing_raw: dict[str, Any]) -> dict[str, Any]:
     """Return writable columns for an insert or a partial update."""
     values = {**existing_raw, **payload}
@@ -31,7 +42,7 @@ def instance_fields(payload: dict[str, Any], existing_raw: dict[str, Any]) -> di
         raise ValueError("请填写实例名称")
     base_url = canonical_url(values.get("base_url", ""))
     token = "" if payload.get("clear_token") else str(
-        payload.get("comfyui_token") or existing_raw.get("comfyui_token", "")
+        payload.get("token") or payload.get("comfyui_token") or existing_raw.get("comfyui_token", "")
     )
     if "\n" in token or "\r" in token:
         raise ValueError("Token 不能包含换行")
@@ -40,7 +51,10 @@ def instance_fields(payload: dict[str, Any], existing_raw: dict[str, Any]) -> di
     # A supplied setting is a JSON boolean. Old SQLite rows contain integer 0/1.
     if "tls_verify" in payload and not isinstance(payload["tls_verify"], bool):
         raise ValueError("ComfyUI TLS 校验开关必须是 true 或 false")
+    kind = _backend_kind(values, existing_raw, base_url, mode)
     fields = {
+        "kind": kind,
+        "resource_group": str(values.get("resource_group") or "").strip(),
         "name": name,
         "base_url": base_url,
         "comfyui_token": token,
@@ -60,7 +74,7 @@ def ensure_legacy_instance(admin, url, token):
     url = canonical_url(url)
     token = str(token or "")
     row = admin.connection.execute(
-        "SELECT id FROM comfyui_instances WHERE base_url=? AND comfyui_token=?", (url, token)
+        "SELECT id FROM comfyui_instances WHERE kind='comfyui' AND base_url=? AND comfyui_token=?", (url, token)
     ).fetchone()
     if row:
         return row["id"]
@@ -87,7 +101,7 @@ def _bind_workflow(admin, workflow, default_id):
     iid = iid or default_id
     if not iid:
         raise ValueError("请选择 ComfyUI 实例")
-    if not admin.get("comfyui_instances", iid):
+    if (admin.get("comfyui_instances", iid) or {}).get("kind") != "comfyui":
         raise ValueError("ComfyUI 实例不存在：" + str(iid))
     for key in (
         "comfyui_url", "comfyui_token", "comfyui_token_configured",
@@ -103,7 +117,7 @@ def bind_instances(admin, workflows, instance_id=None):
     bound = [_bind_workflow(admin, workflow, instance_id) for workflow in workflows]
     if not instance_id:
         instance_id = next(item for item in bound if item.get("enabled", True))["comfyui_instance_id"]
-    if not admin.get("comfyui_instances", instance_id):
+    if (admin.get("comfyui_instances", instance_id) or {}).get("kind") != "comfyui":
         raise ValueError("ComfyUI 实例不存在：" + str(instance_id))
     for item in bound:
         if item["comfyui_instance_id"] == instance_id:
@@ -114,7 +128,7 @@ def bind_instances(admin, workflows, instance_id=None):
 def migrate_instances(admin):
     with admin._lock, admin.connection:
         rows = admin.connection.execute(
-            "SELECT * FROM video_models WHERE comfyui_instance_id IS NULL OR comfyui_instance_id=''"
+            "SELECT * FROM video_models WHERE execution_json IS NULL AND (comfyui_instance_id IS NULL OR comfyui_instance_id='')"
         ).fetchall()
         for row in rows:
             workflows = json.loads(row["workflows_json"])
@@ -134,18 +148,19 @@ def migrate_instances(admin):
 def references(admin, iid):
     rows = admin.connection.execute(
         """SELECT id,name FROM video_models
-           WHERE comfyui_instance_id=? OR EXISTS (
+           WHERE json_extract(execution_json,'$.backend_id')=? OR comfyui_instance_id=? OR EXISTS (
                SELECT 1 FROM json_each(video_models.workflows_json)
                WHERE json_extract(value,'$.comfyui_instance_id')=?
            )
            ORDER BY name""",
-        (iid, iid),
+        (iid, iid, iid),
     ).fetchall()
     return [{"id": row["id"], "name": row["name"]} for row in rows]
 
 
 def _connection_settings(instance):
     return {
+        "resource_group": instance.get("resource_group", ""),
         "comfyui_url": instance["base_url"],
         "comfyui_token": instance["comfyui_token"],
         "comfyui_auth_mode": instance.get("auth_mode", "bearer"),

@@ -16,6 +16,34 @@ export function emptyWorkflow() {
   return { id: 'default', name: '默认工作流', api_json: '', input_bindings: [], comfyui_instance_id: null, output_node_id: '', enabled: true }
 }
 
+export function telaDefaults(backend_id: string, image: boolean) {
+  return {
+    comfyui_instance_id: '',
+    context_ir_enabled: false,
+    workflows: [],
+    plans: [{
+      kind: 'tela', backend_id, upstream_model: '', mode_models: {},
+      default_sampling_profile: 'tela-default', sampling_profiles: { 'tela-default': {} },
+    }],
+    config_json: image
+      ? { media_type: 'image', generation: { ...imageGeneration, negative_prompt: false, custom_dimensions: { ...imageGeneration.custom_dimensions, step: 32 } } }
+      : { media_type: 'video', generation: { modes: ['text'] } },
+  }
+}
+
+export function selectBackend(current: any, backend: { id: string; kind?: string }) {
+  const plan = current.plans?.[0]
+  const image = current.config_json.media_type === 'image'
+  if (backend.kind === 'tela') {
+    return plan ? { plans: [{ ...plan, backend_id: backend.id }] } : telaDefaults(backend.id, image)
+  }
+  if (!plan) return { comfyui_instance_id: backend.id }
+  return {
+    plans: undefined, workflows: [emptyWorkflow()], comfyui_instance_id: backend.id, context_ir_enabled: true,
+    config_json: { media_type: image ? 'image' : 'video', generation: image ? imageGeneration : undefined },
+  }
+}
+
 export function newModel(instances: any[]) {
   const enabledInstances = instances.filter((item: any) => item.enabled)
   return {
@@ -28,6 +56,7 @@ export function newModel(instances: any[]) {
     comfyui_instance_id: enabledInstances.length === 1 ? enabledInstances[0].id : '',
     config_json: { media_type: 'image', generation: imageGeneration },
     workflows: [emptyWorkflow()],
+    ...(enabledInstances.length === 1 && enabledInstances[0].kind === 'tela' ? telaDefaults(enabledInstances[0].id, false) : {}),
   }
 }
 

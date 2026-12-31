@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 
 import jsonschema
 
@@ -75,6 +76,30 @@ def _roles(body):
     return roles
 
 
+def _apply_tela_plan(body, profile, request):
+    plan = profile["plans"][0]
+    if body.seed == 0:
+        raise ValueError("Tela 使用 0 表示随机，请指定正种子或省略 seed")
+    max_seed = 2**53 - request.get("n", 1)
+    if body.seed is not None and body.seed > max_seed:
+        raise ValueError("批量输出种子将超出范围，请调低 seed")
+    if not 1 <= request["seed"] <= max_seed:
+        request["seed"] = 1 + secrets.randbelow(max_seed)
+    if body.parameters:
+        raise ValueError("Tela 仅支持模型中声明的采样方案")
+    if getattr(body, "ref_image_size", None) not in (None, "match"):
+        raise ValueError("Tela 参考图仅支持 match")
+    sampling = getattr(body, "sampling_profile", None) or plan["default_sampling_profile"]
+    if request["media_type"] == "video":
+        request.update(sampling_profile=sampling, acceleration=sampling)
+    model = plan["mode_models"].get(request["generation_mode"], plan["upstream_model"])
+    request.update(
+        backend_kind="tela", backend_id=plan["backend_id"], backend_name=profile["backend_name"],
+        backend_signature=profile["backend_signature"], upstream_model=model,
+        tela_options=plan["sampling_profiles"][sampling],
+    )
+
+
 def _normalize_generation(body, kind, settings, profile):
     config = profile.get("config_json") or {}
     if not profile.get("enabled") or config.get("media_type", "video") != kind:
@@ -84,6 +109,8 @@ def _normalize_generation(body, kind, settings, profile):
         jsonschema.Draft202012Validator(schema).validate(body.parameters)
         normalize = normalize_image_request if kind == "image" else normalize_video
         normalized = normalize(body, settings, profile)
+        if profile.get("plans"):
+            _apply_tela_plan(body, profile, normalized)
     except (ValueError, jsonschema.ValidationError) as exc:
         raise GenerationError(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
     enabled = context_ir_enabled(profile, body.context_ir)

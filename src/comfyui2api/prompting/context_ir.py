@@ -258,6 +258,8 @@ def _choose_workflow(normalized: dict, parsed: dict) -> dict:
 def _apply_video_workflow(normalized: dict, parsed: dict, settings: Settings) -> None:
     selected_workflow = _choose_workflow(normalized, parsed)
     normalized["workflow_id"] = selected_workflow["id"]
+    if normalized.get("backend_kind") == "tela":
+        return
     normalized["workflow_template_path"] = selected_workflow["path"]
     normalized["workflow_api_json"] = selected_workflow.get("api_json", "")
     normalized["workflow_input_bindings"] = selected_workflow.get("input_bindings", [])
