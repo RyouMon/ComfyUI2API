@@ -86,6 +86,37 @@ uv run uvicorn comfyui2api.main:app --host 127.0.0.1 --port 18888
 
 每个 Tela 公开模型绑定一个执行方案。同一方案可按模式选权重。视频采样方案可设置 `steps`、`cfg`、`prompt_neg`、`sampler` 和 `audio`（`none` 或 `generate`）。H3 视频使用大于 1 的 CFG 时，需同时填写非空的视频负面提示词 `prompt_neg`。图片使用默认采样方案且不支持音频。请以本机权重支持的能力为准。现阶段不提供 Tela 分片超分、蒙版、图片负面提示词或任意命令参数透传。参考图尺寸策略仅支持 `match`。Tela 将种子 0 解释为随机值，网关对该后端要求省略种子或指定正整数。
 
+## 视频超分
+
+从「生成模型」打开一个 **Tela 视频模型**，在「执行方案 → Tela 原生超分」配置权重。只配置权重即可在对话中使用，默认关闭生成时超分。也可以在模型上选择默认模式。图片模型不显示这组视频选项。
+
+| 使用位置 | 需要配置 | 提交时的选择 |
+| --- | --- | --- |
+| 生成后放大像素 | `Upscaler` 从服务返回的超分目录选择，例如 RelayVSR x2 | `upscaler` |
+| H3 采样期间放大潜空间 | `Latent Upscaler` 选择 H3 x2 预设，或选「自定义权重与参数」填写服务端权重名和参数 | `latent-upscaler` |
+| 单独放大已有视频 | 配置 `Upscaler`，上传一个本地视频或点击视频结果旁的 Upscaler | `standalone` |
+
+Tela 0.6.3 的模型目录未列出潜空间权重。下拉菜单提供预设，需先在服务端 `latent_upscale_models` 中安装相应权重。所有采样方案步数一致且大于 1 时，还可以选择分段步数。H3 x2 预设对应 `minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors:x2`。也可用 `:6+2:x2` 指定两段步数，这时模型的每个采样方案都需设置为 8 步。若不同方案步数不同，可只写 `:x2`。生成时二选一。两种方式都会改变资源消耗，速度取决于模型、采样设置和设备。
+
+调用方从 `GET /v1/models/{id}` 的 `parameters_schema.properties.tela_upscale` 读取可选项。在原有 `POST /v1/videos/generations` 请求中传 `"parameters": {"tela_upscale": "upscaler"}`。省略时沿用模型默认值，传 `off` 可关闭本次超分。公开请求只选择模式，权重由管理台配置。
+
+独立请求示例使用一个网关可读的视频地址。请替换模型 ID 和视频地址，并沿用普通生成请求的认证头与 `Idempotency-Key`。
+
+```json
+{
+  "model": "h3-video",
+  "parameters": {"tela_upscale": "standalone"},
+  "content": [
+    {"type": "text", "text": "Upscaler"},
+    {"type": "video_url", "role": "reference_video", "video_url": {"url": "https://example.com/clip.mp4"}}
+  ]
+}
+```
+
+网关的 `content` 要求一项非空文本。独立任务在转发给 Tela 的 `POST /v1/videos` 时只发送视频文件和 `upscaler`。无需启用模型的全能参考模式。不要传时长、尺寸、种子、采样方案或启用 Context IR。输出尺寸由原视频和倍率决定，实际尺寸与时长见 `outputs`。
+
+**ComfyUI** 使用另一条配置路径。生成时超分需要在生成模型的画布内连接超分节点、选择权重并导入导出的 API JSON。处理已有视频时，在「ComfyUI 超分工作流」使用内置模板，或导入专用工作流并确认 `video_1` 输入与输出节点。固定倍率工作流按画布输出。
+
 ## 调用与恢复
 
 客户端使用 `GET /v1/models` 查询公开模型。生成请求携带 `Content-Type: application/json` 和唯一的 `Idempotency-Key`，启用网关认证时同时传 `Authorization: Bearer <网关 API Key>`。同一逻辑请求的重放使用原幂等键。

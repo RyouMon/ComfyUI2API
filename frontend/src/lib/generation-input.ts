@@ -1,3 +1,4 @@
+import { isStandalone } from './tela-upscale.ts'
 import type { Capabilities, GenerationModel, Mode } from './api'
 import type { ChatConfig } from './chat-store'
 
@@ -40,7 +41,6 @@ export function configDefaults(model?: GenerationModel): ChatConfig {
     duration: caps?.defaults.duration || caps?.duration.min || 1,
     width: 864,
     height: 480,
-    audio: caps?.audio.default ?? true,
   }
 }
 
@@ -52,6 +52,7 @@ function isMediaMode(mode?: Mode): boolean {
 export function reconcileGenerationConfig(config: ChatConfig, model?: GenerationModel, previousModel?: GenerationModel): ChatConfig {
   const caps = model?.capabilities
   if (!model || !caps) return config
+  if (isStandalone(config) && (!previousModel || previousModel.id === model.id) && config.modelId === model.id) return config
   const { switchedModel, providerId, mode } = compatibleSelection(previousModel, model, config, caps)
   const dimension = (value: number) => {
     const limits = caps.custom_dimensions
@@ -72,7 +73,6 @@ export function reconcileGenerationConfig(config: ChatConfig, model?: Generation
     ratio: caps.ratios.includes(config.ratio) ? config.ratio : defaultGenerationRatio(caps),
     resolution: caps.resolutions.includes(config.resolution) ? config.resolution : caps.defaults.resolution || caps.resolutions[0],
     duration: compatibleDuration(config, caps),
-    audio: caps.audio.toggle ? config.audio : caps.audio.default,
     width: dimension(config.width),
     height: dimension(config.height),
     n: compatibleCount(config, caps),
@@ -127,6 +127,16 @@ function checkReferenceMedia(mode: Mode, media: MediaReference[]): string | unde
   }
 }
 
+function unsupportedMedia(model: GenerationModel, mode: Mode, kind: MediaKind, items: MediaReference[]) {
+  const names =
+    items
+      .slice(0, 2)
+      .map((item) => `“${item.name}”`)
+      .join('、') + (items.length > 2 ? '等' : '')
+  if (isVideoUpscaleModel(model)) return `视频超分不支持${labels[kind]}素材。请移除${names}，然后添加一个视频。`
+  return `${model.name} 的“${mode.label}”不支持${labels[kind]}素材。请移除${names}，或切换支持${labels[kind]}参考的模式 / 模型。`
+}
+
 export function validateGenerationMedia(
   model: GenerationModel | undefined,
   modeId: string,
@@ -140,12 +150,7 @@ export function validateGenerationMedia(
     const items = media.filter((item) => item.kind === kind)
     const allowed = mediaLimit(mode, kind)
     if (!allowed && items.length) {
-      const names =
-        items
-          .slice(0, 2)
-          .map((item) => `“${item.name}”`)
-          .join('、') + (items.length > 2 ? '等' : '')
-      return `${model.name} 的“${mode.label}”不支持${labels[kind]}素材。请移除${names}，或切换支持${labels[kind]}参考的模式 / 模型。`
+      return unsupportedMedia(model, mode, kind, items)
     }
     if (items.length > allowed) return `“${mode.label}”最多支持 ${allowed} 个${labels[kind]}，当前已添加 ${items.length} 个，请移除多余素材。`
   }

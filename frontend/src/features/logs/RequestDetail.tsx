@@ -1,6 +1,7 @@
+import { videoSourceId } from '@/lib/tela-upscale'
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Check, ChevronDown, Download, Loader2, Minus, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
-import { api, terminal, stateLabel, type GenerationModel } from '@/lib/api'
+import { AlertCircle, ArrowUpRight, Check, ChevronDown, Download, Loader2, Minus, RefreshCw, RotateCcw } from 'lucide-react'
+import { api, terminal, stateLabel } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -10,12 +11,13 @@ import {
   type ResultOutput,
   type StageArtifactKind,
   type TimelineItem,
-  type UpscalePresetMode,
+  type RenderUpscale,
   buildEventTimeline,
   computeTaskTotalDuration,
   formatDateTime,
   isAlreadyUpscaled,
 } from './records'
+import { TaskFailure } from '@/components/layout/TaskFailure'
 import { RequestStatus } from './RequestStatus'
 import { Fields, StageArtifactBody, type StageArtifactContext, hasStageArtifact, json, stageSummaryHint } from './RequestStageArtifacts'
 
@@ -23,16 +25,12 @@ function GeneratedOutput({
   output,
   index,
   count,
-  canUpscale,
-  upscaling,
-  onUpscale,
+  upscaleAction,
 }: {
   output: ResultOutput
   index: number
   count: number
-  canUpscale?: boolean
-  upscaling?: boolean
-  onUpscale?: (output: ResultOutput) => void
+  upscaleAction?: React.ReactNode
 }) {
   const label = ({ image: '图片', video: '视频', audio: '音频' } as Record<string, string>)[output.type] || '文件'
   const title = `生成${label}${count > 1 ? ` ${index + 1}` : ''}`
@@ -56,12 +54,7 @@ function GeneratedOutput({
               下载{title}
             </a>
           </Button>
-          {canUpscale && output.type === 'video' && onUpscale && (
-            <Button type="button" variant="outline" disabled={upscaling} onClick={() => onUpscale(output)}>
-              {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-              {upscaling ? '正在提交…' : '超分 2K'}
-            </Button>
-          )}
+          {upscaleAction}
         </div>
       </CardContent>
     </Card>
@@ -81,21 +74,13 @@ function useLiveNow(active: boolean): number {
 
 export function RequestDetail({
   detail,
-  upscaleModel,
-  upscaling,
-  upscalePreset,
-  onUpscalePresetChange,
-  onUpscale,
+  renderUpscale,
   onOpenTask,
   onEditRegenerate,
   onRetried,
 }: {
   detail: any
-  upscaleModel?: GenerationModel
-  upscaling?: boolean
-  upscalePreset: UpscalePresetMode
-  onUpscalePresetChange: (mode: UpscalePresetMode) => void
-  onUpscale?: (output: ResultOutput, sourceTaskId?: string) => void
+  renderUpscale?: RenderUpscale
   onOpenTask?: (taskId: string) => void
   onEditRegenerate?: (detail: any) => void
   onRetried?: () => void
@@ -109,12 +94,7 @@ export function RequestDetail({
   const taskProgress =
     task.progress === 0 && !terminal(task.status) ? '进度待同步' : typeof task.progress === 'number' ? `${task.progress}%` : '进度待同步'
   const { prompt, ...fields } = detail.final_fields || {}
-  const { isUpscaleRecord, canUpscale, primaryVideo, supportsPresetSwitch, sourceTaskId, outputs } = requestOptions(
-    task,
-    detail,
-    upscaleModel,
-    taskStatus,
-  )
+  const { isUpscaleRecord, canUpscale, sourceTaskId, outputs } = requestOptions(task, detail, taskStatus)
   const { retryTask, saveReport } = reportActions(detail, retrying, setRetrying, onRetried)
   const timelineOptions = {
     taskStatus,
@@ -149,14 +129,6 @@ export function RequestDetail({
         task,
         taskProgress,
         totalDuration,
-        canUpscale,
-        primaryVideo,
-        onUpscale,
-        upscaling,
-        upscaleModel,
-        supportsPresetSwitch,
-        upscalePreset,
-        onUpscalePresetChange,
         sourceTaskId,
         onOpenTask,
         retrying,
@@ -164,7 +136,7 @@ export function RequestDetail({
         onEditRegenerate,
         saveReport,
       })}
-      {renderDetailSections({ detail, task, outputs, canUpscale, upscaling, onUpscale, timeline, artifactCtx, totalDuration })}
+      {renderDetailSections({ detail, task, outputs, renderUpscale: canUpscale ? renderUpscale : undefined, timeline, artifactCtx, totalDuration })}
     </div>
   )
 }
@@ -173,9 +145,7 @@ type RenderDetailSectionsOptions = {
   detail: any
   task: any
   outputs: ResultOutput[]
-  canUpscale: boolean
-  upscaling: boolean | undefined
-  onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
+  renderUpscale?: RenderUpscale
   timeline: TimelineItem[]
   artifactCtx: StageArtifactContext
   totalDuration: string
@@ -185,9 +155,7 @@ function renderDetailSections({
   detail,
   task,
   outputs,
-  canUpscale,
-  upscaling,
-  onUpscale,
+  renderUpscale,
   timeline,
   artifactCtx,
   totalDuration,
@@ -204,9 +172,7 @@ function renderDetailSections({
                 output={output}
                 index={index}
                 count={outputs.length}
-                canUpscale={canUpscale}
-                upscaling={upscaling}
-                onUpscale={(item) => onUpscale?.(item, detail.task_id || undefined)}
+                upscaleAction={output.type === 'video' && output.url && renderUpscale?.(output, detail.task_id || undefined, videoSourceId(detail))}
               />
             ))}
           </div>
@@ -461,14 +427,6 @@ type RenderRequestHeaderOptions = {
   task: any
   taskProgress: string
   totalDuration: string
-  canUpscale: boolean
-  primaryVideo: ResultOutput | undefined
-  onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
-  upscaling: boolean | undefined
-  upscaleModel: GenerationModel | undefined
-  supportsPresetSwitch: boolean
-  upscalePreset: UpscalePresetMode
-  onUpscalePresetChange: (mode: UpscalePresetMode) => void
   sourceTaskId: any
   onOpenTask: ((taskId: string) => void) | undefined
   retrying: boolean
@@ -484,14 +442,6 @@ function renderRequestHeader({
   task,
   taskProgress,
   totalDuration,
-  canUpscale,
-  primaryVideo,
-  onUpscale,
-  upscaling,
-  upscaleModel,
-  supportsPresetSwitch,
-  upscalePreset,
-  onUpscalePresetChange,
   sourceTaskId,
   onOpenTask,
   retrying,
@@ -503,7 +453,7 @@ function renderRequestHeader({
     <header className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-2xl font-semibold">{detail.model_id || '请求详情'}</h2>
-        {isUpscaleRecord && <Badge variant="secondary">2K 超分</Badge>}
+        {isUpscaleRecord && <Badge variant="secondary">视频超分</Badge>}
         <RequestStatus status={taskStatus} />
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
@@ -532,20 +482,10 @@ function renderRequestHeader({
         </span>
       </div>
       {(task.error?.message || detail.error_message) && (
-        <p role="alert" className="rounded-lg bg-destructive-surface p-3 text-sm text-destructive-soft">
-          {task.error?.message || detail.error_message}
-        </p>
+        <TaskFailure upscale={isUpscaleRecord} message={task.error?.message || detail.error_message} />
       )}
       {renderRequestActions({
-        canUpscale,
-        primaryVideo,
-        onUpscale,
-        upscaling,
-        upscaleModel,
         detail,
-        supportsPresetSwitch,
-        upscalePreset,
-        onUpscalePresetChange,
         sourceTaskId,
         onOpenTask,
         taskStatus,
@@ -559,15 +499,7 @@ function renderRequestHeader({
 }
 
 type RenderRequestActionsOptions = {
-  canUpscale: boolean
-  primaryVideo: ResultOutput | undefined
-  onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
-  upscaling: boolean | undefined
-  upscaleModel: GenerationModel | undefined
   detail: any
-  supportsPresetSwitch: boolean
-  upscalePreset: UpscalePresetMode
-  onUpscalePresetChange: (mode: UpscalePresetMode) => void
   sourceTaskId: any
   onOpenTask: ((taskId: string) => void) | undefined
   taskStatus: any
@@ -582,15 +514,7 @@ function canRetry(detail: any, status?: string) {
 }
 
 function renderRequestActions({
-  canUpscale,
-  primaryVideo,
-  onUpscale,
-  upscaling,
-  upscaleModel,
   detail,
-  supportsPresetSwitch,
-  upscalePreset,
-  onUpscalePresetChange,
   sourceTaskId,
   onOpenTask,
   taskStatus,
@@ -601,33 +525,6 @@ function renderRequestActions({
 }: RenderRequestActionsOptions) {
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
-      {canUpscale && primaryVideo && onUpscale && (
-        <>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            disabled={upscaling}
-            title={`使用 ${upscaleModel?.name || '2K 超分模型'} 将当前视频超分至 2K`}
-            onClick={() => onUpscale(primaryVideo, detail.task_id || undefined)}
-          >
-            {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-            {upscaling ? '正在提交超分…' : '超分 2K'}
-          </Button>
-          {supportsPresetSwitch && (
-            <select
-              aria-label="超分策略"
-              value={upscalePreset}
-              disabled={upscaling}
-              onChange={(event) => onUpscalePresetChange(event.target.value as UpscalePresetMode)}
-              className="h-9 rounded-md border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="fidelity">2 步 · 原画保真（推荐）</option>
-              <option value="realistic">3 步 · 写实精修</option>
-            </select>
-          )}
-        </>
-      )}
       {sourceTaskId && onOpenTask && (
         <Button type="button" variant="outline" size="sm" onClick={() => onOpenTask(String(sourceTaskId))}>
           <ArrowUpRight className="size-4" />
@@ -679,14 +576,12 @@ function inputPrompt(detail: any) {
   )
 }
 
-function requestOptions(task: any, detail: any, upscaleModel: GenerationModel | undefined, taskStatus: any) {
+function requestOptions(task: any, detail: any, taskStatus: any) {
   const outputs: ResultOutput[] = task.outputs || task.output?.assets || []
   const primaryVideo = outputs.find((output) => output.type === 'video' && output.url)
-  const isUpscaleRecord = detail.input?.metadata?.action === 'upscale_2k' || detail.normalized?.metadata?.action === 'upscale_2k'
+  const isUpscaleRecord = detail.normalized?.parameters?.tela_upscale === 'standalone' ||
+    ['upscale_2k', 'tela_upscale'].includes(detail.input?.metadata?.action || detail.normalized?.metadata?.action)
   const sourceTaskId = detail.input?.metadata?.source_task_id || detail.normalized?.metadata?.source_task_id
-  const canUpscale = Boolean(upscaleModel && taskStatus === 'completed' && primaryVideo && !isAlreadyUpscaled(detail))
-  const supportsPresetSwitch = Boolean(
-    upscaleModel?.config_json?.parameters_schema?.properties?.steps && upscaleModel?.config_json?.parameters_schema?.properties?.sharp_curve,
-  )
-  return { isUpscaleRecord, canUpscale, primaryVideo, supportsPresetSwitch, sourceTaskId, outputs }
+  const canUpscale = Boolean(taskStatus === 'completed' && primaryVideo && !isAlreadyUpscaled(detail))
+  return { isUpscaleRecord, canUpscale, sourceTaskId, outputs }
 }

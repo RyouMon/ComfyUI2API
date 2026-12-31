@@ -1,6 +1,11 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { MessagePrimitive, useAui, useAuiState } from '@assistant-ui/react'
+import { MessagePrimitive, useAui, useAuiState, type ImageMessagePartProps } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
+import { UpscaleAction } from '@/components/layout/UpscaleAction'
+import { TaskFailure } from '@/components/layout/TaskFailure'
+import { isUpscaleTask, isStandalone, nativeAction, nativeGenerationLabel, sourceModel } from '@/lib/tela-upscale'
+import { currentStrategy, upscaleSizeLabel, upscaleTargets } from '@/lib/upscale'
+import { submitVideoUpscale } from './ChatRuntimeBridge'
 import { ChatMedia } from './ChatMedia'
 import { CircleStop, FolderCog, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,15 +17,26 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { AttachmentPreview } from './Attachments'
 
-export const ChatCapabilitiesContext = createContext<{ upscaleModel?: GenerationModel }>({})
+export const ChatCapabilitiesContext = createContext<{ models: GenerationModel[]; maxMediaBytes: number }>({ models: [], maxMediaBytes: 0 })
 
 const MarkdownText = () => <MarkdownTextPrimitive />
+
+function InlineImage({ image, filename, mediaSha256 }: ImageMessagePartProps & { mediaSha256?: string }) {
+  const user = useAuiState((state) => state.message.role === 'user')
+  const hasAttachment = useAuiState((state) =>
+    state.message.attachments?.some((attachment) => attachment.content?.some((part) => part.type === 'image' && part.image === image)),
+  )
+  if (hasAttachment) return null
+  return <ChatMedia source={{ kind: 'image', name: filename || '图片', url: image, mediaSha256 }} variant={user ? 'attachment' : 'result'} />
+}
 
 export function AssistantMessage() {
   const messageId = useAuiState((state) => state.message.id)
   const aui = useAui()
   const meta = useAuiState((state) => state.message.metadata.custom as TaskMeta | undefined)
   const status = useAuiState((state) => state.message.status)
+  const upscale = isUpscaleTask(meta?.requestConfig)
+  const native = nativeGenerationLabel(meta?.requestConfig)
   const hasText = useAuiState((state) => state.message.content.some((part) => part.type === 'text' && part.text.trim().length > 0))
   const persistedError = !hasText && status?.type === 'incomplete' && status.reason === 'error' ? formatMessageError(status.error) : ''
   return (
@@ -30,8 +46,9 @@ export function AssistantMessage() {
           <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
             <Sparkles className="size-4" />
           </div>
-          <span className="shrink-0">ComfyUI2API</span>
-          {meta?.modelName && (
+          <span className="shrink-0">{upscale ? '视频超分' : 'ComfyUI2API'}</span>
+          {native && <Badge variant="secondary">{native}</Badge>}
+          {!upscale && meta?.modelName && (
             <Badge
               variant="outline"
               data-model-label
@@ -40,14 +57,23 @@ export function AssistantMessage() {
               {meta.modelName}
             </Badge>
           )}
-          {meta?.requestConfig?.extraMetadata?.action === 'upscale_2k' && <Badge variant="secondary">2K 超分</Badge>}
+          {upscale && meta?.requestConfig && <UpscaleBadge config={meta.requestConfig} />}
         </div>
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        {!upscale && !(meta?.status === 'failed' && meta.error) && <MessagePrimitive.Parts components={{ Text: MarkdownText, Image: InlineImage }} />}
         {persistedError && <p className="break-words text-sm text-destructive">任务创建失败：{persistedError}</p>}
         {meta && <TaskResult meta={meta} messageId={messageId} threadId={aui.threads.getState().mainThreadId} />}
       </div>
     </MessagePrimitive.Root>
   )
+}
+
+function UpscaleBadge({ config }: { config: NonNullable<TaskMeta['requestConfig']> }) {
+  const { models } = useContext(ChatCapabilitiesContext)
+  const model = models.find((item) => item.id === config.modelId)
+  if (isStandalone(config)) return <Badge variant="secondary">Tela · Upscaler {config.resolution}</Badge>
+  const strategy = config.parameters && currentStrategy(model?.config_json, config.parameters)
+  const size = config.resolution === 'custom' ? config.width + ' × ' + config.height : config.resolution
+  return <Badge variant="secondary">{strategy && strategy.label + ' · '}{upscaleSizeLabel(model, size)}</Badge>
 }
 
 function formatMessageError(value: unknown): string {
@@ -69,17 +95,15 @@ export function UserMessage() {
             {({ attachment }) => <AttachmentPreview attachment={attachment} variant="message" />}
           </MessagePrimitive.Attachments>
         </div>
-        <MessagePrimitive.Parts />
+        <MessagePrimitive.Parts components={{ Image: InlineImage }} />
       </div>
     </MessagePrimitive.Root>
   )
 }
 
 function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: string; threadId: string }) {
-  const { upscaleModel } = useContext(ChatCapabilitiesContext)
-  const { active, done, failed, cancelled, canUpscale } = resultState(meta, upscaleModel)
+  const { active, done, failed, cancelled, canUpscale } = resultState(meta)
   const [retrying, setRetrying] = useState(false)
-  const [upscaling, setUpscaling] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
@@ -105,16 +129,13 @@ function TaskResult({ meta, messageId, threadId }: { meta: TaskMeta; messageId: 
       {renderStatus(done, failed, cancelled, meta)}
       {renderProgress({ active, meta, hasProgress, elapsedLabel, elapsedMs, failed })}
       {renderAssets(meta, messageId, active)}
-      {renderActions({ canUpscale, upscaling, upscaleModel, setUpscaling, meta, messageId, threadId, failed, retrying, handleRetry })}
+      {renderActions({ canUpscale, meta, messageId, threadId, failed, retrying, handleRetry })}
     </div>
   )
 }
 
 type RenderActionsOptions = {
   canUpscale: boolean
-  upscaling: boolean
-  upscaleModel: GenerationModel | undefined
-  setUpscaling: React.Dispatch<React.SetStateAction<boolean>>
   meta: TaskMeta
   messageId: string
   threadId: string
@@ -125,9 +146,6 @@ type RenderActionsOptions = {
 
 function renderActions({
   canUpscale,
-  upscaling,
-  upscaleModel,
-  setUpscaling,
   meta,
   messageId,
   threadId,
@@ -137,26 +155,7 @@ function renderActions({
 }: RenderActionsOptions) {
   return (
     <div className="flex flex-wrap gap-2">
-      {canUpscale && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={upscaling}
-          title={`使用 ${upscaleModel?.name || '2K 超分模型'} 对当前视频进行保真 2K 超分`}
-          onClick={() => {
-            setUpscaling(true)
-            const videoName =
-              meta.outputs?.find((output) => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`
-            window.dispatchEvent(
-              new CustomEvent('media-gateway:upscale-video', { detail: { threadId, sourceTaskId: meta.taskId, videoUrl: meta.videoUrl, videoName } }),
-            )
-            window.setTimeout(() => setUpscaling(false), 600)
-          }}
-        >
-          <Sparkles className="size-3.5" />
-          {upscaling ? '正在提交…' : '超分 2K'}
-        </Button>
-      )}
+      {canUpscale && <ChatUpscale meta={meta} threadId={threadId} messageId={messageId} />}
       {failed && meta.taskId && (
         <Button
           variant="outline"
@@ -166,7 +165,7 @@ function renderActions({
           onClick={() => void handleRetry()}
         >
           <RefreshCw className={cn('size-3.5', retrying && 'animate-spin')} />
-          {retrying ? '正在重试…' : '重试生成'}
+          {retrying ? '正在重试…' : isUpscaleTask(meta.requestConfig) ? '重试超分' : '重试生成'}
         </Button>
       )}
       {meta.taskId && (
@@ -187,13 +186,36 @@ function renderActions({
         onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:regenerate', { detail: { threadId, messageId } }))}
       >
         <RotateCcw className="size-3.5" />
-        重新生成
+        {isUpscaleTask(meta.requestConfig) ? '调整超分参数' : '重新生成'}
       </Button>
     </div>
   )
 }
 
+function ChatUpscale({ meta, threadId, messageId }: { meta: TaskMeta; threadId: string; messageId: string }) {
+  const { models, maxMediaBytes } = useContext(ChatCapabilitiesContext)
+  const aui = useAui()
+  const source = sourceModel(models, meta.requestConfig?.modelId)
+  if (!source || source.config_json?.media_type === 'image') return null
+  const video = meta.outputs?.find((item) => item.type === 'video' && item.url === meta.videoUrl)
+  const name = video?.filename || `${meta.taskId || messageId}.mp4`
+  return (
+    <UpscaleAction targets={upscaleTargets(models)} source={name} tela={nativeAction(source)}
+      onSubmit={(id, resolution, parameters) => {
+        const model = models.find((item) => item.id === id)
+        if (!model || !meta.videoUrl || aui.threads.getState().mainThreadId !== threadId) {
+          throw new Error('当前视频或超分配置已变更，请重新选择。')
+        }
+        return submitVideoUpscale({
+          threadId, model, resolution, parameters, sourceTaskId: meta.taskId,
+          sourceVideoUrl: meta.videoUrl, sourceVideoName: name,
+        }, maxMediaBytes)
+      }} />
+  )
+}
+
 function renderAssets(meta: TaskMeta, messageId: string, active: boolean) {
+  const video = meta.outputs?.find((output) => output.type === 'video' && output.url === meta.videoUrl)
   return (
     <>
       {meta.outputs?.some((o) => o.type === 'image') && (
@@ -201,7 +223,10 @@ function renderAssets(meta: TaskMeta, messageId: string, active: boolean) {
           {meta.outputs
             .filter((o) => o.type === 'image')
             .map((output) => (
-              <ChatMedia key={output.id} source={{ kind: 'image', name: output.filename, url: output.url }} />
+              <ChatMedia
+                key={output.id}
+                source={{ kind: 'image', name: output.filename, url: output.url, width: output.width, height: output.height }}
+              />
             ))}
         </div>
       )}
@@ -209,9 +234,10 @@ function renderAssets(meta: TaskMeta, messageId: string, active: boolean) {
         <ChatMedia
           source={{
             kind: 'video',
-            name:
-              meta.outputs?.find((output) => output.type === 'video' && output.url === meta.videoUrl)?.filename || `${meta.taskId || messageId}.mp4`,
+            name: video?.filename || `${meta.taskId || messageId}.mp4`,
             url: meta.videoUrl,
+            width: video?.width,
+            height: video?.height,
           }}
         />
       )}
@@ -274,20 +300,17 @@ function renderProgress({ active, meta, hasProgress, elapsedLabel, elapsedMs, fa
           {meta.updatedAt ? ` · 最近更新 ${formatClock(meta.updatedAt)}` : ''}
         </p>
       )}
-      {failed && (
-        <p role="alert" className="break-words rounded-lg bg-destructive/5 p-3 text-sm text-destructive">
-          {meta.error || '生成任务失败，未返回具体错误。'}
-        </p>
-      )}
+      {failed && <TaskFailure upscale={isUpscaleTask(meta.requestConfig)} message={meta.error || '任务失败，未返回具体错误。'} />}
     </>
   )
 }
 
 function renderStatus(done: boolean, failed: boolean, cancelled: boolean, meta: TaskMeta) {
+  const action = isUpscaleTask(meta.requestConfig) ? '超分' : '生成'
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <h3 className="font-medium text-foreground">
-        {done ? '生成结果' : failed ? '生成失败' : cancelled ? '任务已停止' : meta.status === 'unknown' ? '历史状态未记录' : '正在生成'}
+        {done ? action + '结果' : failed ? action + '失败' : cancelled ? '任务已停止' : meta.status === 'unknown' ? '历史状态未记录' : '正在' + action}
       </h3>
       <Badge variant={failed ? 'destructive' : done ? 'default' : 'secondary'}>{stateLabel(meta.status || meta.stage)}</Badge>
     </div>
@@ -302,13 +325,14 @@ function resultTime(meta: TaskMeta, active: boolean, now: number) {
   return { elapsedLabel, elapsedMs }
 }
 
-function resultState(meta: TaskMeta, upscaleModel: GenerationModel | undefined) {
+function resultState(meta: TaskMeta) {
   const done = meta.status === 'completed'
   const failed = meta.status === 'failed'
   const cancelled = meta.status === 'cancelled'
   const active = !terminal(meta.status) && meta.status !== 'unknown'
-  const isUpscaleResult = meta.requestConfig?.extraMetadata?.action === 'upscale_2k' || meta.requestConfig?.resolution === '2K'
-  const canUpscale = done && Boolean(meta.videoUrl) && Boolean(upscaleModel) && !isUpscaleResult
+  const isUpscaleResult = isUpscaleTask(meta.requestConfig) || nativeGenerationLabel(meta.requestConfig) ||
+    (meta.requestConfig?.resolution === '2K' && !meta.requestConfig.parameters?.tela_upscale)
+  const canUpscale = done && Boolean(meta.videoUrl) && !isUpscaleResult
   return { active, done, failed, cancelled, canUpscale }
 }
 

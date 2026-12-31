@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react'
 import { ArrowLeft, AudioLines, ChevronRight, Download, ImageOff, Play, RefreshCw, Trash2 } from 'lucide-react'
 import { stateLabel, type GenerationModel } from '@/lib/api'
-import { findVideoUpscaleModel } from '@/lib/generation-input'
+import { nativeAction, sourceModel } from '@/lib/tela-upscale'
+import { upscaleTargets } from '@/lib/upscale'
+import { UpscaleAction } from '@/components/layout/UpscaleAction'
 import { routeHash } from '@/lib/settings-route'
 import { Button } from '@/components/ui/button'
 import { EmptyList, SettingsHeading, SettingsSearch } from '@/components/layout/SettingsLayout'
@@ -10,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { RequestDetail } from './RequestDetail'
-import { type LogPreview, type LogRow, type UpscalePresetMode, requestPrefix, batchLimit, ResultOutput } from './records'
+import { type LogPreview, type LogRow, type RenderUpscale, requestPrefix, batchLimit } from './records'
 import { RequestStatus } from './RequestStatus'
 import { OutputDialog } from './OutputDialog'
 import {
@@ -71,7 +73,7 @@ export function RequestLogs({
   onBack: () => void
 }) {
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const upscaleModel = useMemo(() => findVideoUpscaleModel(models), [models])
+  const targets = useMemo(() => upscaleTargets(models), [models])
   const state = useLogState(taskId)
   const {
     path,
@@ -83,14 +85,12 @@ export function RequestLogs({
     setPreviewDetail,
     setPreviewError,
     setPreviewLoading,
-    upscalePreset,
-    setUpscalePreset,
     upscaling,
     setRevision,
     revision,
   } = state
   const list = loadLogPage(state)
-  const { upscaleOutput, navigateToTask } = upscaleActions({ ...state, onOpenTask, upscaleModel, list })
+  const { upscaleOutput, navigateToTask } = upscaleActions({ ...state, onOpenTask, list })
   const openPreview = usePreview({ previewLog, setPreviewDetail, setPreviewError, setPreviewLoading, setPreviewLog })
   const selection = filterLogs(state)
   const bulk = bulkLogActions({ ...state, confirm, list })
@@ -102,7 +102,17 @@ export function RequestLogs({
   })
   const feedback = requestFeedback({ ...state, query: selection.query, list })
   const { currentError, refreshButton } = feedback
-  const playback = { upscaleModel, upscaling, upscalePreset, setUpscalePreset, upscaleOutput, onEditRegenerate }
+  const renderUpscale: RenderUpscale = (output, sourceTaskId, sourceModelId) => {
+    const source = sourceModel(models, sourceModelId)
+    if (!source || source.config_json?.media_type === 'image') return null
+    return <UpscaleAction targets={targets} tela={nativeAction(source)} disabled={upscaling} source={output.filename || '生成视频'}
+      onSubmit={(id, resolution, parameters) => {
+        const model = models.find((item) => item.id === id)
+        if (!model) throw new Error('超分配置已不可用，请刷新后重试。')
+        return upscaleOutput(output, sourceTaskId, model, resolution, parameters)
+      }} />
+  }
+  const playback = { renderUpscale, onEditRegenerate }
   return (
     <>
       <div className="min-w-0 space-y-6" style={{ '--detail-sticky-top': 'calc(3.75rem + 1px)' } as React.CSSProperties}>
@@ -117,11 +127,7 @@ export function RequestLogs({
             <RequestDetail
               key={path}
               detail={detail.data}
-              upscaleModel={upscaleModel}
-              upscaling={upscaling}
-              upscalePreset={upscalePreset}
-              onUpscalePresetChange={setUpscalePreset}
-              onUpscale={(output, sourceTaskId) => void upscaleOutput(output, sourceTaskId)}
+              renderUpscale={renderUpscale}
               onOpenTask={navigateToTask}
               onEditRegenerate={onEditRegenerate}
               onRetried={() => setRevision((x) => x + 1)}
@@ -188,11 +194,7 @@ type RenderOutputDialogOptions = {
   previewDetail: any
   previewLoading: boolean
   previewError: string
-  upscaleModel: GenerationModel | undefined
-  upscaling: boolean
-  upscalePreset: UpscalePresetMode
-  setUpscalePreset: React.Dispatch<React.SetStateAction<UpscalePresetMode>>
-  upscaleOutput: (output: ResultOutput, sourceTaskId?: string) => Promise<void>
+  renderUpscale: RenderUpscale
   onEditRegenerate: ((detail: any) => void) | undefined
   setPreviewLog: React.Dispatch<React.SetStateAction<LogRow | null>>
   setPreviewDetail: React.Dispatch<any>
@@ -204,11 +206,7 @@ function renderOutputDialog({
   previewDetail,
   previewLoading,
   previewError,
-  upscaleModel,
-  upscaling,
-  upscalePreset,
-  setUpscalePreset,
-  upscaleOutput,
+  renderUpscale,
   onEditRegenerate,
   setPreviewLog,
   setPreviewDetail,
@@ -220,11 +218,7 @@ function renderOutputDialog({
       detail={previewDetail}
       loading={previewLoading}
       error={previewError}
-      upscaleModel={upscaleModel}
-      upscaling={upscaling}
-      upscalePreset={upscalePreset}
-      onUpscalePresetChange={setUpscalePreset}
-      onUpscale={(output, sourceTaskId) => void upscaleOutput(output, sourceTaskId)}
+      renderUpscale={renderUpscale}
       onEditRegenerate={onEditRegenerate}
       onOpenChange={(open) => {
         if (!open) {
@@ -647,7 +641,6 @@ function useLogState(taskId?: string) {
     [error, setError] = useState('')
   const [busy, setBusy] = useState<'delete' | 'download' | ''>('')
   const [upscaling, setUpscaling] = useState(false)
-  const [upscalePreset, setUpscalePreset] = useState<UpscalePresetMode>('fidelity')
   const [revision, setRevision] = useState(0),
     [hasMore, setHasMore] = useState(false)
   const pagination = useRef<LogPagination>({ requested: false, offset: 0, seq: 0, loading: false, loadingMore: false })
@@ -692,8 +685,6 @@ function useLogState(taskId?: string) {
     setBusy,
     upscaling,
     setUpscaling,
-    upscalePreset,
-    setUpscalePreset,
     revision,
     setRevision,
     hasMore,

@@ -11,10 +11,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from comfyui2api.clients.tela import job_error
 from comfyui2api.main import create_app
 from tests.support.assertions import wait
 from tests.support.factories import PNG_BYTES, body, png_data_url
 from tests.support.settings import make_settings
+from tests.support.upscaling import fake_mp4_data_url
 
 BACKENDS = "/admin/generation-backends"
 MODELS = "/admin/generation-models"
@@ -43,6 +45,7 @@ class Server:
         self.broken_download = False
         self.disconnect = False
         self.block_image = False
+        self.upscalers = []
         self.weights = ["fl.safetensors", "ref.safetensors", "image.safetensors"]
 
     async def __call__(self, req):
@@ -59,7 +62,10 @@ class Server:
         replies = {
             ("GET", "/health"): {"version": "test", "gpu": "CUDA"},
             ("GET", "/readyz"): {"ready": True},
-            ("GET", "/v1/models"): {"data": [{"id": weight, "capabilities": {"video": True}} for weight in self.weights]},
+            ("GET", "/v1/models"): {"data": [
+                *({"id": weight, "capabilities": {"video": True}} for weight in self.weights),
+                *({"id": weight, "upscaler": True, "capabilities": {"video": True}} for weight in self.upscalers),
+            ]},
             ("POST", "/v1/images/generations"): {"data": [{"b64_json": base64.b64encode(PNG_BYTES).decode()}]},
             ("POST", "/v1/videos"): {"id": "remote"},
             ("GET", "/v1/videos/remote"): {"id": "remote", "status": self.status, "progress": 47,
@@ -172,6 +178,90 @@ def test_should_choose_reference_weights_when_processing_multipart_media(gateway
     assert audit.json()["tela"]["state"] == "published"
     assert audit.json()["tela"]["model"] == "ref.safetensors"
     assert "comfyui" not in audit.json() and SECRET not in audit.text
+
+
+PIXEL = "relayvsr_x2_lightx2v_int8_convrot.safetensors:x2"
+LATENT = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors:3+1:x2"
+NATIVE = {**VIDEO["plans"][0], "upscaler": PIXEL, "latent_upscaler": LATENT, "default_upscale": "upscaler"}
+
+
+def _enable_native(client):
+    payload = {"plans": [NATIVE], "config_json": {"media_type": "video", "generation": {"modes": ["text"]}}}
+    response = client.patch(MODELS + "/motion", json=payload)
+    assert response.is_success, response.text
+
+
+def test_should_separate_weights_when_discovering_native_upscalers(gateway):
+    client, server, _ = gateway
+    server.upscalers = [PIXEL.split(":")[0]]
+    health = client.get(BACKENDS + "/gpu/health").json()
+    assert [row["id"] for row in health["upscalers"]] == server.upscalers
+    assert [row["id"] for row in health["models"]] == server.weights
+    _enable_native(client)
+    response = client.get("/v1/models/motion")
+    assert "safetensors" not in response.text
+    field = response.json()["parameters_schema"]["properties"]["tela_upscale"]
+    assert field["default"] == "upscaler"
+    assert set(field["enum"]) == {"off", "upscaler", "latent-upscaler", "standalone"}
+
+
+@pytest.mark.parametrize("choice,expected", [
+    (None, {"upscaler": PIXEL}), ("off", {}), ("upscaler", {"upscaler": PIXEL}),
+    ("latent-upscaler", {"latent-upscaler": LATENT}),
+])
+def test_should_submit_only_the_selected_native_option_when_generating(gateway, choice, expected):
+    client, server, _ = gateway
+    _enable_native(client)
+    data = {**VIDEO_REQUEST, "parameters": {"tela_upscale": choice} if choice else {}}
+    assert wait(client, submit(client, data=data))["status"] == "completed"
+    sent = json.loads(server.posted()[0].content)
+    assert sent["model"] == "fl.safetensors" and sent["prompt"] == "a lake" and sent["steps"] == 4
+    assert {k: v for k, v in sent.items() if "upscaler" in k} == expected
+
+
+def _standalone_request(url):
+    return {"model": "motion", "parameters": {"tela_upscale": "standalone"}, "content": [
+        {"type": "text", "text": "Upscaler"},
+        {"type": "video_url", "role": "reference_video", "video_url": {"url": url, "name": "fox.mp4"}},
+    ]}
+
+
+def test_should_send_only_video_and_upscaler_when_processing_existing_video_on_text_model(gateway):
+    client, server, app = gateway
+    _enable_native(client)
+    tid = submit(client, data=_standalone_request(fake_mp4_data_url()))
+    task = wait(client, tid)
+    assert task["status"] == "completed", task
+    assert not app.state.manager.get(tid)["request"]["context_ir_enabled"]
+    sent, = server.posted()
+    assert sent.url.path == "/v1/videos" and sent.headers["content-type"].startswith("multipart/form-data")
+    assert sent.content.count(b"Content-Disposition:") == 2
+    assert b'name="video"' in sent.content and b'name="upscaler"' in sent.content
+    assert PIXEL.encode() in sent.content and b"fl.safetensors" not in sent.content
+    assert client.get("/v1/models/motion").json()["capabilities"]["modes"] == ["text"]
+
+
+def test_should_reject_unsupported_combinations_when_configuring_tela_upscaling(gateway):
+    client, server, _ = gateway
+    for patch in ({"upscaler": "../outside.safetensors"}, {"upscaler": "relayvsr:x2:quant=bad"},
+                  {"latent_upscaler": "weights.safetensors:6+2:x2"}, {"latent_upscaler": "weights.safetensors:size=0x0"},
+                  {"default_upscale": "upscaler"}, {"default_upscale": "latent-upscaler"}):
+        assert client.patch(MODELS + "/motion", json={"plans": [{**VIDEO["plans"][0], **patch}]}).status_code == 422
+    assert client.patch(MODELS + "/still", json={"plans": [{**PLAN, "upscaler": PIXEL}]}).status_code == 422
+    assert not server.posted()
+
+
+def test_should_reject_incompatible_media_or_undeclared_options_when_requesting_tela_upscaling(gateway):
+    client, server, _ = gateway
+    data = _standalone_request(fake_mp4_data_url())
+    assert client.post(VIDEO_PATH, json=data, headers=KEY).status_code == 422
+    _enable_native(client)
+    media = data["content"]
+    for patch in ({"parameters": {"tela_upscale": "filename.safetensors"}}, {"parameters": {"upscaler": PIXEL}},
+                  {"content": media[:1]}, {"content": [*media, media[1]]}, {"context_ir": True},
+                  {"duration": 2}, {"resolution": "2K"}, {"sampling_profile": "quick"}, {"seed": 77}):
+        assert client.post(VIDEO_PATH, json={**data, **patch}, headers=KEY).status_code == 422
+    assert not server.posted()
 
 
 def test_should_resume_original_job_when_retrying_a_failed_download(gateway):
@@ -287,6 +377,11 @@ def test_should_release_worker_when_stopping_a_synchronous_image_request(gateway
     assert task["status"] == "cancelled"
     assert not [r for r in server.requests if r.method == "DELETE"]
     assert wait(client, submit(client))["status"] == "completed"
+
+
+def test_should_distinguish_host_memory_when_tela_rejects_video_frames():
+    error = job_error({"error": {"message": f"needs host RAM but insufficient headroom {SECRET}"}})
+    assert error.code == "TELA_HOST_MEMORY" and SECRET not in str(error)
 
 
 def test_should_surface_oom_without_private_details_when_tela_reports_a_gpu_failure(gateway):

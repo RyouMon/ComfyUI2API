@@ -207,7 +207,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "resolution": {"type": "string", "description": "分辨率档位（如 720P、1080P、2K 或 custom）。"},
                 "width": {"type": "integer", "minimum": 1, "description": "自定义像素宽（需与 height 同传且 resolution='custom'）。"},
                 "height": {"type": "integer", "minimum": 1, "description": "自定义像素高。"},
-                "generate_audio": {"type": "boolean", "description": "是否输出音频（仅支持音频开关的工作流可设为 false）。"},
                 "sampling_profile": {"type": "string", "description": "采样方案（如 h3-larry6、h3-native25）。"},
                 "ref_image_size": {
                     "type": "string",

@@ -1027,30 +1027,6 @@
   },
   "components": {
     "schemas": {
-      "AudioCapability": {
-        "properties": {
-          "supported": {
-            "type": "boolean",
-            "title": "Supported"
-          },
-          "toggle": {
-            "type": "boolean",
-            "title": "Toggle"
-          },
-          "default": {
-            "type": "boolean",
-            "title": "Default"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "supported",
-          "toggle",
-          "default"
-        ],
-        "title": "AudioCapability"
-      },
       "AudioContent": {
         "properties": {
           "type": {
@@ -2114,17 +2090,6 @@
             ],
             "title": "N"
           },
-          "generate_audio": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generate Audio"
-          },
           "sampling_profile": {
             "anyOf": [
               {
@@ -2702,9 +2667,6 @@
             "minimum": 0.0,
             "title": "Max Reference Audios"
           },
-          "audio": {
-            "$ref": "#/components/schemas/AudioCapability"
-          },
           "sampling_profiles": {
             "items": {
               "type": "string"
@@ -2736,7 +2698,6 @@
           "max_reference_images",
           "max_reference_videos",
           "max_reference_audios",
-          "audio",
           "sampling_profiles",
           "ref_image_sizes",
           "defaults"
@@ -2958,18 +2919,6 @@
             ],
             "title": "Duration",
             "description": "整数秒；省略使用模型默认值。当前 H3 模型为 1–15 秒、步长 1，包含 1 秒；通用协议不把 15 秒写死为所有模型上限。"
-          },
-          "generate_audio": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generate Audio",
-            "description": "是否输出音频。省略使用模型默认值；固定带音频的工作流传 false 应返回 422，不能静默忽略。"
           },
           "sampling_profile": {
             "anyOf": [

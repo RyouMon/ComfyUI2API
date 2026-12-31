@@ -179,7 +179,6 @@ def _video_request(arguments, request):
         "resolution",
         "width",
         "height",
-        "generate_audio",
         "sampling_profile",
         "ref_image_size",
         "seed",

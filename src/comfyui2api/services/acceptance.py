@@ -16,7 +16,7 @@ from comfyui2api.services.idempotency import (
 )
 from comfyui2api.services.task_queries import task_view
 from comfyui2api.workflows.images import normalize_image_request, source_value
-from comfyui2api.workflows.model_catalog import public_model
+from comfyui2api.workflows.model_catalog import parameter_schema, public_model
 from comfyui2api.workflows.normalization import VideoRequest, normalize_video_request
 from comfyui2api.workflows.variants import (
     context_ir_enabled,
@@ -32,11 +32,28 @@ class GenerationError(ValueError):
         self.code = code
 
 
+def _standalone_profile(body, profile):
+    if len(body.content) != 2 or not any(item.type == "video_url" for item in body.content):
+        raise ValueError("Tela 独立 Upscaler 只接受一个视频")
+    if body.context_ir or body.refresh_media_understanding or any(
+        value is not None for value in (body.seed, body.duration, body.sampling_profile, body.ref_image_size,
+                                        body.width, body.height, body.resolution, body.ratio)
+    ):
+        raise ValueError("独立 Upscaler 不支持生成参数，尺寸与时长由源视频和倍率决定")
+    # An upscaler is independent of the generator's text/frame/reference modes.
+    config = {**profile["config_json"], "generation": {
+        "modes": ["reference"], "max_videos": 1, "max_images": 0, "max_audios": 0,
+    }, "ensure_audio_track": False}
+    return {**profile, "config_json": config, "context_ir_enabled": False}
+
+
 def normalize_video(body, settings, profile):
+    if profile.get("plans") and body.parameters.get("tela_upscale") == "standalone":
+        profile = _standalone_profile(body, profile)
     caps = public_model(profile, settings)["capabilities"]
     defaults = caps["defaults"]
     source = {"model": profile["id"], "prompt": next(c.text for c in body.content if c.type == "text"), "duration": body.duration or defaults["duration"], "ratio": body.ratio or defaults["ratio"], "resolution": body.resolution or defaults["resolution"], "width": body.width, "height": body.height, "seed": body.seed,
-              "generate_audio": body.generate_audio, "refresh_media_understanding": body.refresh_media_understanding, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
+              "refresh_media_understanding": body.refresh_media_understanding, "sampling_profile": body.sampling_profile, "workflow_id": body.workflow_id,
               "other": {**body.parameters, "ref_image_size": body.ref_image_size or "match"}, "images": [], "videos": [], "audios": []}
     mode_map = {"text": "text", "first_frame": "endFrameOptional", "last_frame": "startFrameOptional", "first_last_frame": "startEndRequired", "reference": "reference"}
     source["mode"] = mode_map[body.inferred_mode()]
@@ -85,19 +102,31 @@ def _apply_tela_plan(body, profile, request):
         raise ValueError("批量输出种子将超出范围，请调低 seed")
     if not 1 <= request["seed"] <= max_seed:
         request["seed"] = 1 + secrets.randbelow(max_seed)
-    if body.parameters:
-        raise ValueError("Tela 仅支持模型中声明的采样方案")
     if getattr(body, "ref_image_size", None) not in (None, "match"):
         raise ValueError("Tela 参考图仅支持 match")
     sampling = getattr(body, "sampling_profile", None) or plan["default_sampling_profile"]
-    if request["media_type"] == "video":
+    choice = body.parameters.get("tela_upscale", plan.get("default_upscale", "off"))
+    if request["media_type"] == "video" and choice != "standalone":
         request.update(sampling_profile=sampling, acceleration=sampling)
     model = plan["mode_models"].get(request["generation_mode"], plan["upstream_model"])
     request.update(
         backend_kind="tela", backend_id=plan["backend_id"], backend_name=profile["backend_name"],
         backend_signature=profile["backend_signature"], upstream_model=model,
-        tela_options=plan["sampling_profiles"][sampling],
+        tela_options=dict(plan["sampling_profiles"][sampling]),
     )
+    _apply_upscale(request, plan, choice)
+
+
+def _apply_upscale(request, plan, choice):
+    if choice == "standalone":
+        request.update(tela_standalone=True, upstream_model=plan["upscaler"].split(":")[0],
+                       tela_options={"upscaler": plan["upscaler"]})
+        request.pop("sampling_profile", None)
+        request.pop("acceleration", None)
+    elif choice in ("upscaler", "latent-upscaler"):
+        request["tela_options"][choice] = plan[choice.replace("-", "_")]
+    if plan.get("upscaler") or plan.get("latent_upscaler"):
+        request["parameters"] = {"tela_upscale": choice}
 
 
 def _normalize_generation(body, kind, settings, profile):
@@ -105,7 +134,7 @@ def _normalize_generation(body, kind, settings, profile):
     if not profile.get("enabled") or config.get("media_type", "video") != kind:
         raise GenerationError(422, "MODEL_CAPABILITY_MISMATCH", "模型不存在、停用或类型不匹配")
     try:
-        schema = config.get("parameters_schema") or {"type": "object", "properties": {}, "additionalProperties": False}
+        schema = parameter_schema(profile)
         jsonschema.Draft202012Validator(schema).validate(body.parameters)
         normalize = normalize_image_request if kind == "image" else normalize_video
         normalized = normalize(body, settings, profile)
@@ -113,7 +142,7 @@ def _normalize_generation(body, kind, settings, profile):
             _apply_tela_plan(body, profile, normalized)
     except (ValueError, jsonschema.ValidationError) as exc:
         raise GenerationError(422, "MODEL_CAPABILITY_MISMATCH", str(exc).split("\n")[0])
-    enabled = context_ir_enabled(profile, body.context_ir)
+    enabled = not normalized.get("tela_standalone") and context_ir_enabled(profile, body.context_ir)
     normalized.update(
         context_ir_enabled=enabled,
         ir_provider_id=profile.get("ir_provider_id") if enabled else None,

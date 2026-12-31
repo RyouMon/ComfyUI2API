@@ -19,6 +19,8 @@ _UNKNOWN_MESSAGE = "无法核实 Tela 是否已接收请求。请先核查上游
 def job_error(job):
     # Avoid echoing untrusted upstream diagnostics (paths, prompts or credentials).
     message = str(job.get("error") or "").lower()
+    if "host ram" in message and ("headroom" in message or "out of memory" in message):
+        return TelaError("Tela 系统内存不足，请释放内存或缩短视频后重试", "TELA_HOST_MEMORY")
     if "out of memory" in message or "cuda_error_out_of_memory" in message:
         return TelaError("Tela 显存不足，请释放占用或降低分辨率后重试", "TELA_OUT_OF_MEMORY")
     return TelaError("Tela 生成失败，请检查权重、素材和采样方案", "TELA_JOB_FAILED")
@@ -47,6 +49,8 @@ def _uploads(request):
 
 
 def _body(request, index):
+    if request.get("tela_standalone"):
+        return {"upscaler": request["tela_options"]["upscaler"]}
     seed = (request["seed"] + index) % (2**53)
     body = dict(model=request["upstream_model"], prompt=request["prompt"], seed=seed,
                 size=f"{request['width']}x{request['height']}", **request["tela_options"])
@@ -121,11 +125,13 @@ class TelaClient:
         models = await self._json("v1/models")
         if not ready.get("ready") or not isinstance(models.get("data"), list):
             raise TelaError("Tela 尚未就绪或模型目录不可用", "TELA_NOT_READY")
-        cards = [_card(c) for c in models["data"] if isinstance(c, dict) and c.get("id") and not c.get("upscaler")]
+        entries = [c for c in models["data"] if isinstance(c, dict) and c.get("id")]
+        cards = [_card(c) for c in entries if not c.get("upscaler")]
+        upscalers = [_card(c) for c in entries if c.get("upscaler")]
         return dict(
             ok=True, kind="tela", version=stats.get("version"), message="连接正常",
             queue={"running": stats.get("jobs_in_progress", 0), "pending": stats.get("jobs_queued", 0)},
-            devices=[_device(stats)], models=cards,
+            devices=[_device(stats)], models=cards, upscalers=upscalers,
         )
 
     async def _render(self, path, request, folder, index, trace, timeout):

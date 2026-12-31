@@ -33,12 +33,6 @@ class ImageCapabilities(ContractModel):
     defaults: dict[str, Any] = Field(description="省略字段的模型默认值；与其他能力字段必须一致。")
 
 
-class AudioCapability(ContractModel):
-    supported: bool
-    toggle: bool
-    default: bool
-
-
 class VideoCapabilities(ContractModel):
     modes: list[VideoMode]
     ratios: list[Ratio]
@@ -48,7 +42,6 @@ class VideoCapabilities(ContractModel):
     max_reference_images: int = Field(ge=0)
     max_reference_videos: int = Field(ge=0)
     max_reference_audios: int = Field(ge=0)
-    audio: AudioCapability
     sampling_profiles: list[str]
     ref_image_sizes: list[str]
     defaults: dict[str, Any]

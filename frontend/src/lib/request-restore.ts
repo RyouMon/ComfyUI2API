@@ -2,6 +2,7 @@ import type { CompleteAttachment } from '@assistant-ui/react'
 import type { ChatConfig } from './chat-store'
 import { api, type Capabilities, type GenerationModel } from './api.ts'
 import { defaultGenerationRatio } from './generation-input.ts'
+import { standaloneConfig, telaVideoPlan } from './tela-upscale.ts'
 import { createId } from './ids.ts'
 export type RestoredSubmission = {
   config: ChatConfig
@@ -51,7 +52,6 @@ export function submissionFromRequestDetail(detail: any, models: GenerationModel
     resolution: rawResolution,
     duration: restoreDuration(input, fields, normalized, caps),
     ...restoreDimensions(input, fields, normalized),
-    audio: restoreAudio(input, fields, normalized, caps),
     ...restoredImageConfig(input, fields, normalized),
     ...(Object.keys(parameters).length ? { parameters } : {}),
   }
@@ -59,7 +59,15 @@ export function submissionFromRequestDetail(detail: any, models: GenerationModel
   const prompt = restoreComposerPrompt(input, normalized, model, rawPrompt)
 
   const { attachments, missingMediaCount }: { attachments: CompleteAttachment[]; missingMediaCount: number } = restoreAttachments(media)
-  return { ...restoredSession(input, normalized, model, caps, publicId, resolvedModelId), config, prompt, attachments, missingMediaCount }
+  const session = restoredSession(input, normalized, model, caps, publicId, resolvedModelId)
+  const result = { ...session, config, prompt, attachments, missingMediaCount }
+  if (parameters.tela_upscale === 'standalone') return restoreUpscaler(result, model)
+  return result
+}
+
+function restoreUpscaler(result: RestoredSubmission, model?: GenerationModel): RestoredSubmission {
+  if (!model || !telaVideoPlan(model)?.upscaler) return { ...result, prompt: '', modelAvailable: false }
+  return { ...result, prompt: '', config: standaloneConfig(model) }
 }
 
 function restoredSession(
@@ -102,18 +110,6 @@ function restoreComposerPrompt(input: any, normalized: any, model: GenerationMod
   const defaultPrompt = typeof model?.config_json?.default_prompt === 'string' ? model.config_json.default_prompt.trim() : ''
   const prompt = action === 'upscale_2k' && defaultPrompt && rawPrompt.trim() === defaultPrompt ? '' : rawPrompt
   return prompt
-}
-
-function restoreAudio(input: any, fields: any, normalized: any, caps: Capabilities | undefined): boolean {
-  return Boolean(
-    input.generate_audio ??
-    input.generateAudio ??
-    fields.generate_audio ??
-    fields.generateAudio ??
-    normalized.generate_audio ??
-    caps?.audio.default ??
-    true,
-  )
 }
 
 function restoreDuration(input: any, fields: any, normalized: any, caps: Capabilities | undefined): number {

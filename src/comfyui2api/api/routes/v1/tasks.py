@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from PIL import Image
 
 from comfyui2api.api.deps import authenticate, fail, get_row, public_router
+from comfyui2api.api.media import ChatPreview, media_file, preview_response
 from comfyui2api.generation.manager import (
     TERMINAL_STATUSES,
     TaskStateError,
@@ -92,7 +93,7 @@ async def get_details(request: Request, task_id: str):
 
 
 @router.get("/v1/tasks/{task_id}/inputs/{input_id}", tags=["任务管理"], response_class=FileResponse, summary="读取任务素材")
-async def get_input(request: Request, task_id: str, input_id: str):
+async def get_input(request: Request, task_id: str, input_id: str, preview: ChatPreview = None):
     row = get_row(request, task_id)
     asset = next((a for a in input_assets(row) if a["id"] == input_id), None)
     if not asset:
@@ -100,10 +101,12 @@ async def get_input(request: Request, task_id: str, input_id: str):
     from comfyui2api.core.paths import task_input_path
     entry = row["request"][asset["type"] + "s"][asset["reference_index"] - 1]
     path = task_input_path(request.app.state.settings.task_dir(task_id), entry)
-    return FileResponse(path, media_type=asset["mime_type"])
+    if preview and asset["type"] in {"image", "video"}:
+        return await preview_response(request, path, preview, video=asset["type"] == "video")
+    return media_file(request, path, asset["mime_type"])
 
 @router.get("/v1/tasks/{task_id}/outputs/{output_id}", tags=["任务管理"], response_class=FileResponse, summary="预览或下载产物")
-async def get_output(request: Request, task_id: str, output_id: str, download: bool = False,
+async def get_output(request: Request, task_id: str, output_id: str, download: bool = False, preview: ChatPreview = None,
                      thumbnail: bool = Query(False, description="以正方形 JPEG 预览图片或视频首帧；下载时仍返回原文件。")):
     row = get_row(request, task_id)
     asset, path = _output_location(row, task_id, output_id, request.app.state.settings)
@@ -116,7 +119,11 @@ async def get_output(request: Request, task_id: str, output_id: str, download: b
         except (OSError, ValueError, subprocess.SubprocessError, Image.DecompressionBombError) as exc:
             raise HTTPException(422, detail={"code": "THUMBNAIL_UNAVAILABLE", "message": "无法读取产物缩略图"}) from exc
         return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
-    return FileResponse(path, media_type=asset["mime_type"], filename=asset["filename"] if download else None)
+    if download:
+        return FileResponse(path, media_type=asset["mime_type"], filename=asset["filename"])
+    if preview and asset["type"] in {"image", "video"}:
+        return await preview_response(request, path, preview, video=asset["type"] == "video")
+    return media_file(request, path, asset["mime_type"])
 
 @router.delete("/v1/tasks/{task_id}", tags=["任务管理"], status_code=204, summary="删除已结束任务历史")
 async def delete_task(request: Request, task_id: str):

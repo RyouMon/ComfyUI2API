@@ -248,7 +248,6 @@ def task_details(row, settings, events, base_url):
             "resolution",
             "sampling_profile",
             "ref_image_size",
-            "generate_audio",
             "n",
             "output_format",
         )

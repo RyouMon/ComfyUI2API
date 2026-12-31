@@ -6,6 +6,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
+import { TelaUpscaleSettings } from './TelaUpscaleSettings'
+import type { NativeCard } from '@/lib/tela-upscale'
 import type { TelaPlan } from '@/lib/model-editor-config'
 
 const modesById: Record<string, string> = { text: '文本生成', first: '首帧', last: '尾帧', first_last: '首尾帧', reference: '参考素材' }
@@ -29,12 +31,12 @@ export function VideoModes({ modes = allModes, onChange }: { modes?: string[]; o
   )
 }
 
-type Card = { id: string; capabilities: { image: boolean; video: boolean } }
+type Card = NativeCard
 type Props = { plan: TelaPlan; image: boolean; modes?: string[]; onChange: (plan: TelaPlan) => void }
 
 function useCatalog(id: string, image: boolean) {
   const [version, setVersion] = useState(0)
-  const [catalog, setCatalog] = useState<{ models?: string[]; error?: string }>({})
+  const [catalog, setCatalog] = useState<{ models?: string[]; h3Models?: string[]; upscalers?: NativeCard[]; error?: string }>({})
   useEffect(() => {
     let active = true
     setCatalog({})
@@ -43,7 +45,9 @@ function useCatalog(id: string, image: boolean) {
         if (!health.ok) throw new Error(health.message)
         const cards: Card[] = health.models || []
         const models = cards.filter((c) => c.capabilities[image ? 'image' : 'video']).map((c) => c.id)
-        if (active) setCatalog({ models })
+        const h3Models = cards.filter((item) => item.family === 'h3').map((item) => item.id)
+        const upscalers = health.upscalers?.filter((item: NativeCard) => item.capabilities.video)
+        if (active) setCatalog({ models, h3Models, upscalers })
       })
       .catch((error) => { if (active) setCatalog({ error: error.message || '无法读取 Tela 权重' }) })
     return () => { active = false }
@@ -128,7 +132,7 @@ function Sampling({ plan, image, onChange }: Props) {
 
 export function TelaPlanEditor(props: Props) {
   const { plan, image, modes = image ? ['text'] : allModes, onChange } = props
-  const { models, error, refresh } = useCatalog(plan.backend_id, image)
+  const { models, h3Models, upscalers, error, refresh } = useCatalog(plan.backend_id, image)
   function override(mode: string, id: string) {
     const mode_models = { ...plan.mode_models }
     if (id) mode_models[mode] = id
@@ -151,6 +155,8 @@ export function TelaPlanEditor(props: Props) {
         <Weight key={id} label={modesById[id] + '权重'} value={plan.mode_models[id] || ''} models={models}
           onChange={(weight) => override(id, weight)} optional />
       ))}
+      {!image && <TelaUpscaleSettings plan={plan} cards={upscalers} loaded={Boolean(models)}
+        h3={Boolean(h3Models?.includes(plan.upstream_model))} onChange={onChange} />}
       <Sampling {...props} />
     </div>
   )

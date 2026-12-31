@@ -18,7 +18,6 @@ type VideoRequest = {
   seconds?: number;
   ratio?: string;
   resolution?: string;
-  generateAudio?: boolean;
   watermark?: boolean;
   other?: Record<string, unknown>;
 };
@@ -260,7 +259,6 @@ export default {
       label: "MiniMax H3 · 完整提示词",
       type: "video",
       mode: ["text", "singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
-      audio: true,
       imageRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"],
       durationResolutionMap: [{ duration: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["360P", "416P", "480P", "540P", "640P", "720P", "768P", "832P", "928P", "1024P", "1080P", "custom"] }],
     },
@@ -269,7 +267,6 @@ export default {
       label: "MiniMax H3 · Context IR（在线）",
       type: "video",
       mode: ["text", "singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
-      audio: true,
       imageRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"],
       durationResolutionMap: [{ duration: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["360P", "416P", "480P", "540P", "640P", "720P", "768P", "832P", "928P", "1024P", "1080P", "custom"] }],
     },
@@ -278,7 +275,6 @@ export default {
       label: "MiniMax H3 · Context IR（本地）",
       type: "video",
       mode: ["text", "singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
-      audio: true,
       imageRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"],
       durationResolutionMap: [{ duration: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["360P", "416P", "480P", "540P", "640P", "720P", "768P", "832P", "928P", "1024P", "1080P", "custom"] }],
     },
@@ -320,7 +316,6 @@ export default {
     if (!MODEL_IDS.includes(request.model)) throw new Error("未指定或不支持的 ComfyUI2API 模型");
     const prompt = typeof request.prompt === "string" ? request.prompt.trim() : "";
     if (!prompt) throw new Error("请填写视频提示词");
-    if (request.generateAudio === false) throw new Error("当前 H3 工作流固定保留音频输出");
     if (request.watermark === true) throw new Error("当前 H3 工作流不提供水印选项");
     const images = request.images || [];
     const videos = request.videos || [];

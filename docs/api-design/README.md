@@ -51,7 +51,7 @@ Set-Location D:\Projects\ComfyUI2API
 
 - `model` 必填；选择直通、在线 IR 或本地 IR 模型，不额外开放请求级 LLM 凭据、system_prompt 覆盖或 IR 开关。
 - 公共字段：model、ratio、resolution、width、height、seed、workflow_id、parameters、metadata。
-- 视频：content（恰好一个非空 text）、可选 mode、duration、generate_audio、sampling_profile、ref_image_size。mode 可从 role 推导；显式值冲突则 422。
+- 视频：content（恰好一个非空 text）、可选 mode、duration、sampling_profile、ref_image_size。mode 可从 role 推导；显式值冲突则 422。
 - 图片：prompt、negative_prompt、images、mask、n、output_format。mask/negative_prompt/n/format 等都必须由模型明确支持；草案列出字段不表示现有后端已实现。
 - 视频首帧和尾帧各最多一张，不与 reference_* 混用；全能参考至少有一张图片或一个视频；数量、尺寸、格式、时长按模型能力校验。
 - 素材支持 HTTP(S) 和带 MIME 的 data URI；裸 Base64 先由客户端适配。允许服务器可达的本地 HTTP 地址，不接受客户端 file:// 和磁盘路径。引用本网关的 inputs/outputs URL 时走内部授权读取，不把网关 API Key 发到外部 URL；下载外部媒体也不继承客户端鉴权头。
@@ -88,7 +88,7 @@ stage 细分素材准备、理解、写提示词、图映射、等待后端、�
 | prompt（视频） | content 中唯一 text 项 |
 | images / videos / audios / firstFrame / lastFrame / referenceOrder | 有序 content + 明确 role；各类型从 1 编号 |
 | duration / seconds | 只留 duration（绑定层可映射到 seconds） |
-| generateAudio | generate_audio |
+| generateAudio / generate_audio | 新协议不提供 |
 | workflowId | workflow_id |
 | acceleration / sampling_profile | sampling_profile |
 | other.ref_image_size | ref_image_size |

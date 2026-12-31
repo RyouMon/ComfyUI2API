@@ -53,7 +53,6 @@ class VideoGenerationRequest(GenerationRequest):
     content: list[VideoContentItem] = Field(min_length=1, description="恰好一项 text，加上按用户顺序排列的图片/视频/音频。借鉴方舟和 MiniMax 的 content+role；保持全局顺序和各类型序号，取代 images/videos/audios 与 referenceOrder 的多份冗余表示。")
     mode: VideoMode | None = Field(default=None, description="可省略，由素材 role 确定 text/first_frame/last_frame/first_last_frame/reference。显式值必须与内容一致。尾帧单独生成保留；是否支持由模型声明。")
     duration: Annotated[int, Field(strict=True, ge=1)] | None = Field(default=None, description="整数秒；省略使用模型默认值。当前 H3 模型为 1–15 秒、步长 1，包含 1 秒；通用协议不把 15 秒写死为所有模型上限。")
-    generate_audio: bool | None = Field(default=None, description="是否输出音频。省略使用模型默认值；固定带音频的工作流传 false 应返回 422，不能静默忽略。")
     sampling_profile: str | None = Field(default=None, description="保留现有采样方案能力，例如 h3-larry6、h3-native25。可选值与默认值来自模型，不再接受 acceleration 别名。")
     ref_image_size: Literal["match", "1k", "1.5k", "2k", "original"] | None = Field(default=None, description="保留现有参考图预处理尺寸选项；省略取模型默认值。不得据此推定所有工作流支持。")
 

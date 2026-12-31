@@ -1,19 +1,32 @@
 import { useMemo, useState } from 'react'
-import { Copy, Film, Image, Plus, ScanLine, Sparkles } from 'lucide-react'
+import { Copy, Film, Image, Plus, Scaling, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
 import { EditButton, EmptyList, MissingItem, SettingsHeading, SettingsSearch } from '@/components/layout/SettingsLayout'
 import type { Editor } from '@/lib/settings-route'
+import { isVideoUpscaleModel } from '@/lib/generation-input'
+import { currentStrategy } from '@/lib/upscale'
 import { createId } from '@/lib/ids'
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
 import { ModelForm } from './ModelForm'
-import { type ModelProps, newModel } from './model-defaults'
+import { type ModelProps, newModel, newUpscaleWorkflow } from './model-defaults'
 import { listDrafts, newDraftId, type DraftEntry, formatDraftTime, saveDraft, clone, readDraft } from './drafts'
 
-function modelType(model: any) {
+function defaultOutput(model: any) {
+  return model.config_json?.generation?.defaults?.resolution || model.capabilities?.defaults?.resolution || '自动'
+}
+
+function modelSummary(model: any, upscale: boolean, instances: any[]) {
+  if (upscale) return currentStrategy(model.config_json)?.label || '自定义'
+  return instances.find((item) => item.id === (model.plans?.[0]?.backend_id || model.comfyui_instance_id))?.name || '未指定'
+}
+
+const mediaIcons = { 图片: Image, 视频: Film, 视频超分: Scaling }
+
+function modelType(model: any): keyof typeof mediaIcons {
   if (model.config_json?.media_type === 'image') return '图片'
-  return model.config_json?.role === 'video_upscale' ? '超分 2K' : '视频'
+  return isVideoUpscaleModel(model) ? '视频超分' : '视频'
 }
 
 function ModelCheck({
@@ -46,8 +59,8 @@ function ModelCheck({
   )
 }
 
-export function ModelEditor(props: ModelProps) {
-  const { data, navigation, save, onRefresh } = props
+export function ModelEditor(props: ModelProps & { upscale?: boolean }) {
+  const { data, navigation, save, onRefresh, upscale = false } = props
   const { editor, onOpen } = navigation
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('全部')
@@ -61,7 +74,9 @@ export function ModelEditor(props: ModelProps) {
     return openModelForm(props, editor, temporary, instances)
   }
 
-  const { rows, draftsById, allSelected, selected, selectable, visible, query } = filterModels({ drafts, data, search, filter, selectedIds })
+  const { rows, draftsById, allSelected, selected, selectable, visible, query } = filterModels({ drafts, data, search, filter, selectedIds, upscale })
+  const saved = data.videoModels.filter((item) => isVideoUpscaleModel(item) === upscale)
+  const hasComfy = instances.some((item) => item.enabled && item.kind !== 'tela')
   const reset = () => {
     setSearch('')
     setFilter('全部')
@@ -69,6 +84,7 @@ export function ModelEditor(props: ModelProps) {
   }
 
   const { selectPresetModel, createFrom } = modelCreation({ rows, drafts, setTemporary, onOpen, instances, data })
+  const createWorkflow = () => createFrom(newUpscaleWorkflow(instances), 'video-upscale')
 
   const updateEnabled = async (ids: string[], enabled: boolean, bulk = false) => {
     if (!ids.length || bulkSaving) return
@@ -99,25 +115,28 @@ export function ModelEditor(props: ModelProps) {
     'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center sm:grid-cols-[2.5rem_minmax(0,1fr)_6.5rem_7rem_7.5rem] xl:grid-cols-[2.5rem_minmax(0,1.6fr)_7rem_minmax(0,1fr)_7.5rem_8rem]'
   return (
     <div className="space-y-6">
-      <SettingsHeading
-        title="生成模型"
-        description={
-          data.videoModels.length + ' 个模型，已启用 ' + data.videoModels.filter((item) => item.enabled).length + ' 个。图片与视频共用任务队列。'
-        }
-      >
-        {instances.some((item) => item.enabled && item.kind !== 'tela') && (data.modelPresets || []).map((preset) => (
-          <Button key={preset.preset_id} variant="outline" disabled={bulkSaving} title={preset.summary} onClick={() => selectPresetModel(preset)}>
-            <Sparkles />
-            新增 2K 超分模型
+      {upscale ? (
+        <SettingsHeading title="ComfyUI 超分工作流" description="处理已有视频可用独立工作流。生成时超分请在 ComfyUI 画布中配置节点和模型。">
+          {rows.length > 0 && hasComfy && (
+            <WorkflowActions preset={data.modelPresets?.[0]} onCreate={selectPresetModel} onCustom={createWorkflow} disabled={bulkSaving} />
+          )}
+        </SettingsHeading>
+      ) : (
+        <SettingsHeading title="生成模型" description={saved.length + ' 个模型，已启用 ' + saved.filter((item) => item.enabled).length + ' 个。图片与视频共用任务队列。'}>
+          <Button disabled={bulkSaving} data-focus-key="new" onClick={() => onOpen('new', newDraftId + createId())}>
+            <Plus />新增模型
           </Button>
-        ))}
-        <Button disabled={bulkSaving} data-focus-key="new" onClick={() => onOpen('new', newDraftId + createId())}>
-          <Plus />
-          新增模型
-        </Button>
-      </SettingsHeading>
-      <div className="space-y-4">
-        {renderModelFilters({ filter, setFilter, setSelectedIds, search, setSearch })}
+        </SettingsHeading>
+      )}
+      {upscale && (!rows.length || !hasComfy) && (
+        <UpscaleSetup connected={hasComfy} preset={data.modelPresets?.[0]}
+          onCreate={selectPresetModel} onCustom={createWorkflow} onConnect={() => props.onNavigate('instances')} />
+      )}
+      {(!upscale || rows.length > 0) && <div className="space-y-4">
+        {upscale ? (
+          rows.length > 1 && <SettingsSearch label="搜索工作流名称或 ID" value={search}
+            onChange={(value) => { setSearch(value); setSelectedIds([]) }} className="sm:max-w-[20rem]" />
+        ) : renderModelFilters({ filter, setFilter, setSelectedIds, search, setSearch })}
         {renderModelList({
           columns,
           allSelected,
@@ -134,13 +153,48 @@ export function ModelEditor(props: ModelProps) {
           query,
           filter,
           reset,
+          upscale,
         })}
-      </div>
+      </div>}
     </div>
   )
 }
 
+type WorkflowActionsProps = {
+  preset?: { label: string }
+  onCreate: (preset: any) => void
+  onCustom: () => void
+  disabled?: boolean
+}
+
+function WorkflowActions({ preset, onCreate, onCustom, disabled }: WorkflowActionsProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" disabled={disabled} onClick={onCustom}>自定义工作流</Button>
+      {preset && <Button disabled={disabled} data-focus-key="new" onClick={() => onCreate(preset)}><Plus />使用内置模板</Button>}
+    </div>
+  )
+}
+
+function UpscaleSetup({ connected, onConnect, ...actions }: WorkflowActionsProps & { connected: boolean; onConnect: () => void }) {
+  return (
+    <section className="flex items-start gap-4 rounded-xl border bg-card p-5 sm:gap-6 sm:p-7">
+      <Scaling className="mt-1 size-6 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-3">
+        <h3 className="text-base font-semibold">{connected ? '添加独立超分工作流' : '先启用 ComfyUI 后端'}</h3>
+        <p className="max-w-xl text-sm leading-6 text-muted-foreground">
+          {connected ? '在 ComfyUI 画布中配置超分模型和视频输入，导出 API 格式的工作流后导入。也可使用内置 Open-H3-Regenerate-2K 模板，需先安装对应节点和权重。'
+            : '独立工作流需要可用的 ComfyUI 后端。使用 Tela 的模型请在生成模型中配置原生超分。'}
+        </p>
+        {connected ? <WorkflowActions {...actions} /> :
+          <Button variant="outline" onClick={onConnect}>管理生成后端<ArrowRight /></Button>}
+      </div>
+    </section>
+  )
+}
+
 type RenderModelListOptions = {
+  upscale: boolean
   columns: string
   allSelected: boolean
   selected: string[]
@@ -170,7 +224,7 @@ function renderModelFilters({ filter, setFilter, setSelectedIds, search, setSear
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div role="group" aria-label="按媒体类型筛选" className="flex max-w-full items-center gap-0.5 rounded-lg bg-muted p-1">
-        {['全部', '图片', '视频', '超分 2K'].map((type) => (
+        {['全部', '图片', '视频'].map((type) => (
           <button
             key={type}
             type="button"
@@ -217,19 +271,20 @@ function renderModelList({
   query,
   filter,
   reset,
+  upscale,
 }: RenderModelListOptions) {
   return (
     <div className="divide-y rounded-xl border bg-card">
-      {renderSelectionActions({ columns, allSelected, selected, bulkSaving, selectable, setSelectedIds, updateEnabled })}
+      {renderSelectionActions({ columns, allSelected, selected, bulkSaving, selectable, setSelectedIds, updateEnabled, upscale })}
       {visible.map(({ model, id, local }) => {
         const draft = draftsById.get(id)
         const type = modelType(model)
-        const Icon = type === '图片' ? Image : type === '视频' ? Film : ScanLine
+        const Icon = mediaIcons[type]
         const name = model.name || '新模型草稿'
         const typeLabel = (
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
             <Icon className="size-4" />
-            {type}
+            {upscale ? defaultOutput(model) : type}
           </span>
         )
         const status = local ? (
@@ -256,7 +311,7 @@ function renderModelList({
               <span />
             ) : (
               <ModelCheck
-                label={'选择模型 ' + name}
+                label={(upscale ? '选择工作流 ' : '选择模型 ') + name}
                 checked={selected.includes(id)}
                 disabled={bulkSaving}
                 onChange={() => setSelectedIds(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id])}
@@ -271,7 +326,7 @@ function renderModelList({
               {typeLabel}
             </div>
             <span className="hidden pr-4 text-sm text-muted-foreground [overflow-wrap:anywhere] xl:block">
-              {instances.find((item) => item.id === (model.plans?.[0]?.backend_id || model.comfyui_instance_id))?.name || '未指定'}
+              {modelSummary(model, upscale, instances)}
             </span>
             <div className="col-start-3 row-start-2 justify-self-end pr-3 sm:col-start-auto sm:row-start-auto sm:justify-self-start sm:pr-0">
               {status}
@@ -282,7 +337,7 @@ function renderModelList({
       })}
       {!visible.length && (
         <EmptyList filtered={!!query || filter !== '全部'} onReset={reset}>
-          还没有模型。新增模型后，可选择 Tela 权重或导入 ComfyUI 工作流。
+          {upscale ? '没有匹配的超分工作流。' : '还没有模型。新增模型后，可选择 Tela 权重或导入 ComfyUI 工作流。'}
         </EmptyList>
       )}
     </div>
@@ -316,8 +371,8 @@ function renderRowActions({ bulkSaving, name, createFrom, model, id, onOpen, loc
         variant="ghost"
         size="icon"
         disabled={bulkSaving}
-        aria-label={'复制模型 ' + name}
-        title="复制为新模型"
+        aria-label={(isVideoUpscaleModel(model) ? '复制工作流 ' : '复制模型 ') + name}
+        title={isVideoUpscaleModel(model) ? '复制为新工作流' : '复制为新模型'}
         onClick={() => createFrom({ ...model, name: name + ' 副本', enabled: false }, (model.id || 'model') + '-copy')}
       >
         <Copy />
@@ -328,6 +383,7 @@ function renderRowActions({ bulkSaving, name, createFrom, model, id, onOpen, loc
 }
 
 type RenderSelectionActionsOptions = {
+  upscale: boolean
   columns: string
   allSelected: boolean
   selected: string[]
@@ -345,11 +401,12 @@ function renderSelectionActions({
   selectable,
   setSelectedIds,
   updateEnabled,
+  upscale,
 }: RenderSelectionActionsOptions) {
   return (
     <div className={cn(columns, 'sticky top-0 z-10 min-h-12 rounded-t-xl bg-card px-1 py-1 text-xs font-medium text-muted-foreground sm:px-3')}>
       <ModelCheck
-        label="全选当前列表中的模型"
+        label={upscale ? '全选当前列表中的工作流' : '全选当前列表中的模型'}
         checked={allSelected}
         partial={!allSelected && selected.length > 0}
         disabled={bulkSaving || !selectable.length}
@@ -369,9 +426,9 @@ function renderSelectionActions({
         </div>
       ) : (
         <>
-          <span className="pl-2">模型名称 / ID</span>
-          <span className="hidden sm:block">类型</span>
-          <span className="hidden xl:block">默认实例</span>
+          <span className="pl-2">{upscale ? '工作流名称 / ID' : '模型名称 / ID'}</span>
+          <span className="hidden sm:block">{upscale ? '默认输出' : '类型'}</span>
+          <span className="hidden xl:block">{upscale ? '默认处理方式' : '生成后端'}</span>
           <span className="hidden sm:block">启用状态</span>
           <span className="pr-3 text-right">操作</span>
         </>
@@ -382,7 +439,7 @@ function renderSelectionActions({
 
 function modelCreation({ rows, drafts, setTemporary, onOpen, instances, data }: ModelCreationOptions) {
   const createFrom = (model: any, baseId: string) => {
-    const usedIds = new Set([...rows.map((row) => row.model.id), ...drafts.map((entry) => entry.model.id)])
+    const usedIds = new Set([...data.videoModels.map((model: any) => model.id), ...rows.map((row) => row.model.id), ...drafts.map((entry) => entry.model.id)])
     let id = baseId
     let suffix = 2
     while (usedIds.has(id)) {
@@ -401,7 +458,7 @@ function modelCreation({ rows, drafts, setTemporary, onOpen, instances, data }: 
     const baseId = String(preset.model.id || 'minimax-h3-upscale-2k')
     const next = clone(preset.model)
     const enabledInstances = instances.filter((item: any) => item.enabled && item.kind !== 'tela')
-    next.comfyui_instance_id = enabledInstances.length === 1 ? enabledInstances[0].id : enabledInstances[0]?.id || ''
+    next.comfyui_instance_id = enabledInstances.length === 1 ? enabledInstances[0].id : ''
     const enabledGuides = (data.modelGuides || []).filter((guide: any) => guide.enabled)
     const preferredGuide =
       enabledGuides.find((guide: any) => guide.id === 'open-h3-regenerate-2k') ||
@@ -416,6 +473,7 @@ function modelCreation({ rows, drafts, setTemporary, onOpen, instances, data }: 
 }
 
 type FilterModelsOptions = {
+  upscale: boolean
   drafts: DraftEntry[]
   data: { videoModels: any[]; modelPresets?: any[]; modelGuides: any[]; comfyuiInstances: any[] }
   search: string
@@ -423,21 +481,22 @@ type FilterModelsOptions = {
   selectedIds: string[]
 }
 
-function filterModels({ drafts, data, search, filter, selectedIds }: FilterModelsOptions) {
+function filterModels({ drafts, data, search, filter, selectedIds, upscale }: FilterModelsOptions) {
   const draftsById = new Map(drafts.map((entry) => [entry.id, entry]))
   const serverIds = new Set(data.videoModels.map((model) => model.id))
   const rows = [
     ...drafts.filter((entry) => !serverIds.has(entry.id)).map((entry) => ({ model: entry.model, id: entry.id, local: true })),
     ...data.videoModels.map((model) => ({ model, id: model.id as string, local: false })),
   ]
+  const scopedRows = rows.filter(({ model }) => isVideoUpscaleModel(model) === upscale)
   const query = search.trim().toLowerCase()
-  const visible = rows.filter(
+  const visible = scopedRows.filter(
     ({ model }) => (filter === '全部' || filter === modelType(model)) && [model.name, model.id].join(' ').toLowerCase().includes(query),
   )
   const selectable = visible.filter((row) => !row.local).map((row) => row.id)
   const selected = selectable.filter((id) => selectedIds.includes(id))
   const allSelected = selectable.length > 0 && selected.length === selectable.length
-  return { rows, draftsById, allSelected, selected, selectable, visible, query }
+  return { rows: scopedRows, draftsById, allSelected, selected, selectable, visible, query }
 }
 
 function syncDraftStatus(draftsById: Map<string, DraftEntry>, id: string, enabled: boolean) {
@@ -448,7 +507,11 @@ function syncDraftStatus(draftsById: Map<string, DraftEntry>, id: string, enable
   }
 }
 
-function openModelForm(props: ModelProps, editor: Editor, temporary: { id: string; model: any; error: string } | undefined, instances: any[]) {
+function createBlank(upscale: boolean | undefined, instances: any[]) {
+  return upscale ? newUpscaleWorkflow(instances) : newModel(instances)
+}
+
+function openModelForm(props: ModelProps & { upscale?: boolean }, editor: Editor, temporary: { id: string; model: any; error: string } | undefined, instances: any[]) {
   const {
     data,
     navigation: { onBack },
@@ -458,7 +521,9 @@ function openModelForm(props: ModelProps, editor: Editor, temporary: { id: strin
   const draft = readDraft(id)
   const source = editor.mode === 'edit' ? data.videoModels.find((item) => item.id === id) : undefined
   const fallback = temporary?.id === id ? temporary : undefined
-  if ((editor.mode === 'edit' && !source) || (editor.mode === 'draft' && !draft && !fallback)) return <MissingItem onBack={onBack} />
+  const initialModel = draft?.model || fallback?.model || source || (editor.mode === 'new' ? createBlank(props.upscale, instances) : undefined)
+  if (!initialModel || (editor.mode === 'edit' && !source)) return <MissingItem onBack={onBack} />
+  if (props.upscale && !isVideoUpscaleModel(initialModel)) return <MissingItem onBack={onBack} />
   return (
     <ModelForm
       key={editor.mode + ':' + id}
@@ -467,7 +532,7 @@ function openModelForm(props: ModelProps, editor: Editor, temporary: { id: strin
       sourceModel={source}
       initialDraft={draft}
       initialError={fallback?.error}
-      initialModel={draft?.model || fallback?.model || source || newModel(instances)}
+      initialModel={initialModel}
     />
   )
 }

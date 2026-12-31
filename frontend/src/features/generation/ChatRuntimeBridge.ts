@@ -1,3 +1,5 @@
+import { upscaleSizeLabel } from '@/lib/upscale'
+import { isStandalone, isUpscaleTask } from '@/lib/tela-upscale'
 import { useEffect, useRef, type RefObject } from 'react'
 import { useAui, type CompleteAttachment } from '@assistant-ui/react'
 import { toast } from 'sonner'
@@ -6,14 +8,12 @@ import { chatStore, type ChatConfig, type TaskMeta, type ChatMessage } from '@/l
 import { chatJobs } from '@/lib/chat-jobs'
 import { legacySubmission, type RestoredSubmission, submissionFromRequestDetail } from '@/lib/request-restore'
 import { attachmentFile, buildUpscaleSubmission, generationBody, promptText } from '@/lib/chat-generation'
-import { findVideoUpscaleModel } from '@/lib/generation-input'
 import { ACTIVE_THREAD_STORAGE_KEY } from './use-chat-runtime'
 
 export type PendingDraft = { id: string; detail: any }
 
 export function ChatRuntimeBridge({
   models,
-  maxMediaBytes,
   chatLoaded,
   pendingDraft,
   onConsumePendingDraft,
@@ -23,7 +23,6 @@ export function ChatRuntimeBridge({
   onNotice,
 }: {
   models: GenerationModel[]
-  maxMediaBytes: number
   chatLoaded: boolean
   pendingDraft?: PendingDraft | null
   onConsumePendingDraft?: (id: string) => void
@@ -34,7 +33,6 @@ export function ChatRuntimeBridge({
 }) {
   const aui = useAui()
   const busyRef = useRef(false)
-  const upscaleBusyRef = useRef(false)
   const handledDraftIdRef = useRef('')
   const aliveRef = useRef(true)
 
@@ -59,7 +57,7 @@ export function ChatRuntimeBridge({
     focusComposer,
   })
 
-  useTaskActions({ busyRef, aui, onNotice, models, restoreConfig, upscaleBusyRef, maxMediaBytes })
+  useTaskActions({ busyRef, aui, onNotice, models, restoreConfig })
   return null
 }
 
@@ -69,11 +67,9 @@ type UseTaskActionsOptions = {
   onNotice: (message: string) => void
   models: GenerationModel[]
   restoreConfig: (config: ChatConfig) => void
-  upscaleBusyRef: RefObject<boolean>
-  maxMediaBytes: number
 }
 
-function useTaskActions({ busyRef, aui, onNotice, models, restoreConfig, upscaleBusyRef, maxMediaBytes }: UseTaskActionsOptions) {
+function useTaskActions({ busyRef, aui, onNotice, models, restoreConfig }: UseTaskActionsOptions) {
   useEffect(
     function subscribeToTaskActions() {
       let disposed = false
@@ -108,61 +104,42 @@ function useTaskActions({ busyRef, aui, onNotice, models, restoreConfig, upscale
           busyRef.current = false
         }
       }
-      const handleUpscale = async (event: Event) => {
-        if (upscaleBusyRef.current) return
-        const { threadId, sourceTaskId, videoUrl, videoName } =
-          (event as CustomEvent<{ threadId: string; sourceTaskId?: string; videoUrl?: string; videoName?: string }>).detail || {}
-        if (!threadId || !videoUrl || aui.threads.getState().mainThreadId !== threadId) return
-        const upscaleModel = findVideoUpscaleModel(models)
-        if (!upscaleModel) {
-          toast.error('尚未启用 2K 视频超分模型', { description: '请先在设置 → 生成模型中添加并启用 2K 超分模型。' })
-          return
-        }
-        upscaleBusyRef.current = true
-        let responseId = ''
-        try {
-          const submission = buildUpscaleSubmission({
-            threadId,
-            sourceVideoUrl: videoUrl,
-            sourceVideoName: videoName || `${sourceTaskId || 'video'}.mp4`,
-            sourceTaskId,
-            model: upscaleModel,
-          })
-          generationBody(submission.user, submission.config, models, maxMediaBytes)
-          responseId = submission.assistant.id
-          chatJobs.claimLocalSubmission(threadId, responseId)
-          onNotice('')
-          await chatStore.appendPair(threadId, submission.user, submission.assistant)
-          try {
-            window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId)
-          } catch {
-            /* Selection stays in memory. */
-          }
-          void chatJobs.tick()
-          toast.success(`已提交 ${submission.config.resolution} 超分任务`, { description: `使用 ${upscaleModel.name} 保真处理原视频` })
-        } catch (error) {
-          if (responseId) chatJobs.releaseLocalSubmission(threadId, responseId)
-          const message = error instanceof Error ? error.message : String(error)
-          onNotice(`未提交超分：${message}`)
-          toast.error('提交 2K 超分失败', { description: message })
-        } finally {
-          upscaleBusyRef.current = false
-        }
-      }
       window.addEventListener('media-gateway:regenerate', handleRegenerate)
-      window.addEventListener('media-gateway:upscale-video', handleUpscale)
       return () => {
         disposed = true
         window.removeEventListener('media-gateway:regenerate', handleRegenerate)
-        window.removeEventListener('media-gateway:upscale-video', handleUpscale)
       }
     },
-    [aui, maxMediaBytes, models, onNotice, restoreConfig],
+    [aui, models, onNotice, restoreConfig],
   )
 }
 
+export async function submitVideoUpscale(options: Parameters<typeof buildUpscaleSubmission>[0], maxMediaBytes: number) {
+  const { threadId, model } = options
+  const submission = buildUpscaleSubmission(options)
+  generationBody(submission.user, submission.config, [model], maxMediaBytes)
+  const responseId = submission.assistant.id
+  chatJobs.claimLocalSubmission(threadId, responseId)
+  try {
+    await chatStore.appendPair(threadId, submission.user, submission.assistant)
+  } catch (error) {
+    chatJobs.releaseLocalSubmission(threadId, responseId)
+    throw error
+  }
+  try {
+    window.sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, threadId)
+  } catch {
+    /* Selection stays in memory. */
+  }
+  void chatJobs.tick()
+  toast.success(`已提交 ${upscaleSizeLabel(model, submission.config.resolution)} 超分任务`)
+  return true
+}
+
 function restoreComposerText(aui: ReturnType<typeof useAui>, saved: { config?: ChatConfig; prompt: string }, onNotice: (message: string) => void) {
-  aui.composer.setText(saved.config?.extraMetadata?.action === 'upscale_2k' ? '' : saved.prompt)
+  const upscale = isUpscaleTask(saved.config)
+  aui.composer.setText(isStandalone(saved.config) || (upscale && saved.config?.promptOverride) ? '' : saved.prompt)
+  if (upscale) return onNotice('已恢复视频和超分参数。调整后点击“超分”。')
   onNotice(saved.config ? '已恢复原始提示词、参数和素材。可以修改后点击“生成”。' : '已恢复原始提示词和素材；这条旧记录未保存模型参数，请核对后生成。')
 }
 
@@ -235,7 +212,7 @@ function usePendingDraft({
         if (!aliveRef.current || handledDraftIdRef.current !== draft.id) return
         aui.composer.setText(saved.prompt)
         const warnings: string[] = draftNotice(saved, failedMediaCount, onNotice)
-        toast.success('已填入对话输入框', { description: warnings.length ? warnings.join('；') : '可调整参数后点击「生成」' })
+        toast.success('已填入对话输入框', { description: warnings.length ? warnings.join('；') : isStandalone(saved.config) ? '确认视频后点击「超分」' : '可调整参数后点击「生成」' })
         window.setTimeout(() => focusComposer(), 60)
       })()
     },
@@ -245,6 +222,12 @@ function usePendingDraft({
 
 export function draftNotice(saved: RestoredSubmission, failedMediaCount: number, onNotice: (message: string) => void) {
   const warnings: string[] = []
+  if (isStandalone(saved.config)) {
+    if (!saved.modelAvailable) warnings.push('原模型的 Upscaler 已不可用，请检查 Tela 模型设置')
+    if (saved.missingMediaCount + failedMediaCount) warnings.push('无法读取原视频，请重新添加')
+    onNotice(warnings.join('。') || '已恢复原视频和 Upscaler，确认后点击「超分」。')
+    return warnings
+  }
   if (!saved.modelAvailable) warnings.push(`原模型（${saved.requestedModelId || '未知'}）已停用或删除，请重新选择模型`)
   const totalMissing = saved.missingMediaCount + failedMediaCount
   if (totalMissing > 0) warnings.push(`${totalMissing} 份历史素材未保存或无法读取，请按需重新添加`)

@@ -45,7 +45,7 @@ def messages(
         rules += f"Treat the visual observations as the first frame. Cover [0.0, {seconds}.0] in shot_timeline."
     # Keep the user's text out of the system role, even when it contains template syntax.
     prompt = template.replace("{variation_seed}", "").replace("{user_input_text}", inputs["intent"])
-    context = {key: inputs[key] for key in ("duration", "ratio", "generateAudio")}
+    context = {key: inputs[key] for key in ("duration", "ratio")}
     if "{user_input_text}" not in template:
         context["intent"] = inputs["intent"]
     frame = None

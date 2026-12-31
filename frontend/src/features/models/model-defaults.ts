@@ -16,6 +16,24 @@ export function emptyWorkflow() {
   return { id: 'default', name: '默认工作流', api_json: '', input_bindings: [], comfyui_instance_id: null, output_node_id: '', enabled: true }
 }
 
+export function newUpscaleWorkflow(instances: { id: string; kind?: string; enabled: boolean }[]) {
+  const available = instances.filter((item) => item.kind !== 'tela' && item.enabled)
+  return {
+    id: 'video-upscale', name: '自定义视频超分', description: '', enabled: true,
+    comfyui_instance_id: available.length === 1 ? available[0].id : '',
+    context_ir_enabled: false, ir_provider_ids: [],
+    config_json: {
+      media_type: 'video', role: 'video_upscale', default_context_ir: false, auto_chunk: false,
+      ensure_audio_track: false, max_input_duration: 6,
+      generation: {
+        modes: ['reference'], max_images: 0, max_videos: 1, max_audios: 0,
+        resolutions: ['1080P', '2K', 'custom'], defaults: { mode: 'reference', ratio: 'auto', resolution: '2K' },
+      },
+    },
+    workflows: [{ ...emptyWorkflow(), name: '视频超分' }],
+  }
+}
+
 export function telaDefaults(backend_id: string, image: boolean) {
   return {
     comfyui_instance_id: '',

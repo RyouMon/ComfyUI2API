@@ -111,6 +111,7 @@ def _write_inline_media(
     relative_name: str,
     declared_mime: str = "",
     name: str = "",
+    fingerprint: bool = False,
 ) -> dict[str, str]:
     payload, embedded_mime = _decode_base64(value, declared_mime)
     mime_type = embedded_mime or declared_mime or "application/octet-stream"
@@ -122,7 +123,10 @@ def _write_inline_media(
     temp = destination.with_suffix(destination.suffix + ".tmp")
     temp.write_bytes(payload)
     temp.replace(destination)
-    return _stored_ref(destination, task_dir, mime_type, safe)
+    ref = _stored_ref(destination, task_dir, mime_type, safe)
+    if fingerprint:
+        ref["sha256"] = hashlib.sha256(payload).hexdigest()
+    return ref
 
 
 def _media_field(field: str, key: str) -> str:
@@ -168,7 +172,7 @@ def _inline_object(value: dict, field: str, index: int, ref_for) -> dict | None:
 
 
 def externalize_inline_media(
-    request: dict[str, Any], settings: Settings, task_id: str
+    request: dict[str, Any], settings: Settings, task_id: str, *, fingerprint: bool = False
 ) -> dict[str, Any]:
     """Move inline data URLs out of a request before it is persisted in SQLite.
 
@@ -201,6 +205,7 @@ def externalize_inline_media(
                 relative_name=f"inputs/{field[:-1]}-{counters[field]:02d}",
                 declared_mime=declared_mime,
                 name=name or f"{field[:-1]}-{index}",
+                fingerprint=fingerprint,
             )
         except MediaInputError as exc:
             errors.append(str(exc))

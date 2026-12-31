@@ -2,6 +2,67 @@ export type ChatMediaSource = {
   kind: 'image' | 'video' | 'audio'
   name: string
   url: string
+  mediaSha256?: string
+  width?: number | null
+  height?: number | null
+}
+
+export type PreviewVariant = 'attachment' | 'result'
+
+const chatPath = /^\/admin\/chat\/sessions\/[^/]+\/messages\/[^/]+\/media\/.+$/
+const taskPath = /^\/v1\/tasks\/[^/]+\/(inputs|outputs)\/[^/]+$/
+const digestPattern = /^[a-f0-9]{64}$/
+const maxAliases = 1024
+
+function remember<T>(cache: Map<string, T>, key: string, value: T) {
+  cache.delete(key)
+  if (cache.size >= maxAliases) cache.delete(cache.keys().next().value!)
+  cache.set(key, value)
+}
+
+function gatewayPath(url: string) {
+  if (!url.startsWith('/') && !/^https?:\/\//i.test(url)) return
+  try {
+    const origin = window.location.origin
+    const parsed = new URL(url, origin)
+    if (parsed.origin === origin && !parsed.search && !parsed.hash) return parsed.pathname
+  } catch {
+    return
+  }
+}
+
+// Keep only URL aliases, scoped to the mounted workspace. The browser coalesces
+// requests for identical src values and manages the image bytes and eviction.
+export class ChatPreviews {
+  private readonly byDigest = new Map<string, string>()
+  private readonly legacy = new Map<string, Promise<string | null>>()
+
+  async resolve(source: Pick<ChatMediaSource, 'url' | 'kind' | 'mediaSha256'>, variant: PreviewVariant) {
+    const path = gatewayPath(source.url)
+    if (!path || source.kind === 'audio' || (source.kind === 'video' && variant === 'result')) return source.url
+    if (taskPath.test(path)) return `${path}?preview=${variant}`
+    if (!chatPath.test(path)) return source.url
+
+    const digest = source.mediaSha256 || await this.legacyDigest(path)
+    if (!digest || !digestPattern.test(digest)) return `${path}?preview=${variant}`
+    const shared = this.byDigest.get(digest) ?? path
+    remember(this.byDigest, digest, shared)
+    return `${shared}?preview=${variant}&v=${digest}`
+  }
+
+  private legacyDigest(path: string) {
+    const previous = this.legacy.get(path)
+    if (previous) return previous
+    const lookup = fetch(path, { method: 'HEAD' })
+      .then((response) => response.ok ? response.headers.get('X-Media-SHA256') : null)
+      .catch(() => null)
+      .then((digest) => {
+        if (!digest) this.legacy.delete(path)
+        return digest
+      })
+    remember(this.legacy, path, lookup)
+    return lookup
+  }
 }
 
 const fallbackMime = { image: 'image/png', video: 'video/mp4', audio: 'audio/wav' }

@@ -1,7 +1,9 @@
+import { inputModel, isStandalone, nativeSelection, standaloneConfig, telaVideoPlan } from './tela-upscale.ts'
+import { canvasSize, currentStrategy, upscalePromptText, upscaleSizeLabel } from './upscale.ts'
 import type { CompleteAttachment } from '@assistant-ui/react'
 import type { ChatConfig, ChatMessage } from './chat-store'
 import { type Capabilities, type Mode, type GenerationModel } from './api.ts'
-import { defaultGenerationRatio, validateGenerationMedia } from './generation-input.ts'
+import { defaultGenerationRatio, isVideoUpscaleModel, validateGenerationMedia } from './generation-input.ts'
 import { createId } from './ids.ts'
 
 export function apiModelId(config: ChatConfig, model: GenerationModel): string {
@@ -53,6 +55,11 @@ function attachmentMime(value: string, part: any, fallbackMime?: string) {
 
 export function generationBody(user: ChatMessage, current: ChatConfig, models: GenerationModel[], maxBytes: number) {
   const model = models.find((item) => item.id === current.modelId && item.enabled)
+  if (model && isStandalone(current)) {
+    const { assets } = resolveReferences(user, inputModel(model, current)!, current, maxBytes)
+    if (assets.length !== 1 || assets[0].kind !== 'video') throw new Error('请添加一个待超分的视频。')
+    return nativeBody(model, source(assets[0]), chatMetadata(user, current))
+  }
   const caps = model?.capabilities
   const mode = caps?.modes.find((item) => item.id === current.modeId)
   if (!model || !caps || !mode) throw new Error('请先选择可用的生成模型和生成模式')
@@ -69,14 +76,13 @@ export function generationBody(user: ChatMessage, current: ChatConfig, models: G
       ...(caps.negative_prompt && current.negativePrompt ? { negative_prompt: current.negativePrompt } : {}),
     }
   const content: any[] = videoContent(model, current, resolved, assets, mode)
-  return { ...common, content, duration: current.duration, generate_audio: current.audio }
+  return { ...common, content, duration: current.duration }
 }
 
 function videoContent(model: GenerationModel, current: ChatConfig, resolved: string, assets: InputAsset[], mode: Mode) {
-  const defaultVideoPrompt =
-    typeof model.config_json?.default_prompt === 'string' && model.config_json.default_prompt.trim()
-      ? model.config_json.default_prompt.trim()
-      : '根据参考素材生成视频，保持主体、动作与镜头连贯。'
+  const defaultVideoPrompt = isVideoUpscaleModel(model)
+    ? upscalePromptText(model.config_json, current.resolution)
+    : model.config_json?.default_prompt?.trim() || '根据参考素材生成视频，保持主体、动作与镜头连贯。'
   const effectivePrompt = current.promptOverride?.trim() || resolved || defaultVideoPrompt
   const content: any[] = [{ type: 'text', text: effectivePrompt }]
   let imageIndex = 0
@@ -94,13 +100,26 @@ function videoContent(model: GenerationModel, current: ChatConfig, resolved: str
   return content
 }
 
-function generationMetadata(user: ChatMessage, current: ChatConfig, model: GenerationModel, filteredParams: Record<string, unknown>) {
-  const metadata: Record<string, string> = {
+function nativeBody(model: GenerationModel, video: { url: string; name: string }, metadata: Record<string, string>) {
+  const config = standaloneConfig(model)
+  return {
+    model: model.id, context_ir: false, parameters: config.parameters, metadata: { ...metadata, action: 'tela_upscale' },
+    // The gateway requires one text part. The native multipart request only carries video + upscaler.
+    content: [{ type: 'text', text: 'Upscaler' }, { type: 'video_url', video_url: video, role: 'reference_video' }],
+  }
+}
+
+function chatMetadata(user: ChatMessage, current: ChatConfig) {
+  return {
     client_id: 'comfyui2api-chat',
     session_id: user.threadId,
     message_id: user.id,
     ...(current.extraMetadata || {}),
   }
+}
+
+function generationMetadata(user: ChatMessage, current: ChatConfig, model: GenerationModel, filteredParams: Record<string, unknown>) {
+  const metadata = chatMetadata(user, current)
   const common = {
     model: apiModelId(current, model),
     context_ir: model.context_ir_enabled && current.contextIR !== false,
@@ -115,6 +134,12 @@ function generationMetadata(user: ChatMessage, current: ChatConfig, model: Gener
 }
 
 function generationParameters(model: GenerationModel, current: ChatConfig) {
+  const plan = telaVideoPlan(model)
+  if (plan) {
+    const selected = nativeSelection(model, current)
+    if (!selected) throw new Error('该 Tela 超分设置已不可用，请重新选择。')
+    return plan.upscaler || plan.latent_upscaler ? { tela_upscale: selected.value } : {}
+  }
   const allowedParamKeys = new Set(Object.keys(model.config_json?.parameters_schema?.properties || {}))
   const filteredParams: Record<string, unknown> = {}
   if (current.parameters && allowedParamKeys.size > 0) {
@@ -167,29 +192,12 @@ export function buildUpscaleSubmission(options: UpscaleOptions & { threadId: str
 } {
   const { threadId, sourceVideoUrl, sourceVideoName, sourceTaskId, model } = options
   const caps = model.capabilities
-  if (!model.enabled || !caps?.modes?.length) throw new Error('当前没有可用的 2K 视频超分模型')
-  const { contextIR, mode, ratio, resolution } = upscaleSettings(caps, options, model)
-  const config: ChatConfig = {
-    modelId: model.id,
-    irProviderId: model.ir_llms?.[0]?.id,
-    contextIR,
-    modeId: mode.id,
-    ratio,
-    resolution,
-    duration: caps.defaults.duration || caps.duration.min || 5,
-    width: 2560,
-    height: 1440,
-    audio: caps.audio.default ?? true,
-    ...(options.parameters ? { parameters: { ...options.parameters } } : {}),
-    ...(typeof model.config_json?.default_prompt === 'string' && model.config_json.default_prompt.trim()
-      ? { promptOverride: model.config_json.default_prompt.trim() }
-      : {}),
-    extraMetadata: {
-      action: 'upscale_2k',
-      ...(sourceTaskId ? { source_task_id: sourceTaskId } : {}),
-    },
-  }
-  config.apiModelId = apiModelId(config, model)
+  if (!model.enabled || !caps?.modes?.length) throw new Error('当前没有可用的视频超分配置')
+  const config = upscaleConfig(options, caps)
+  const { resolution } = config
+  const strategy = currentStrategy(model.config_json, options.parameters)
+  const target = canvasSize(model.workflows) ? '超分 · 按画布输出' : '超分至 ' + resolution
+  const title = isStandalone(config) ? 'Upscaler · ' + resolution : target + (strategy ? '（' + strategy.label + '）' : '')
   const now = new Date().toISOString()
   const userId = createId()
   const responseId = createId()
@@ -199,7 +207,7 @@ export function buildUpscaleSubmission(options: UpscaleOptions & { threadId: str
     threadId,
     role: 'user',
     createdAt: now,
-    content: [{ type: 'text', text: `超分至 ${resolution}（原画保真）` }],
+    content: [{ type: 'text', text: title }],
     attachments: [
       {
         id: createId(),
@@ -217,7 +225,7 @@ export function buildUpscaleSubmission(options: UpscaleOptions & { threadId: str
     threadId,
     role: 'assistant',
     createdAt: now,
-    content: [{ type: 'text', text: `正在提交 ${resolution} 超分任务…` }],
+    content: [{ type: 'text', text: `正在提交 ${upscaleSizeLabel(model, resolution)} 超分任务…` }],
     status: { type: 'complete', reason: 'stop' },
     metadata: {
       custom: {
@@ -233,6 +241,33 @@ export function buildUpscaleSubmission(options: UpscaleOptions & { threadId: str
   return { user, assistant, config }
 }
 
+function upscaleConfig(options: UpscaleOptions, caps: Capabilities): ChatConfig {
+  const { model, sourceTaskId } = options
+  const source: Record<string, string> = sourceTaskId ? { source_task_id: sourceTaskId } : {}
+  if (telaVideoPlan(model)) {
+    return { ...standaloneConfig(model), extraMetadata: { action: 'tela_upscale', ...source } }
+  }
+  const { contextIR, mode, ratio, resolution } = upscaleSettings(caps, options, model)
+  const config: ChatConfig = {
+    modelId: model.id,
+    irProviderId: model.ir_llms?.[0]?.id,
+    contextIR,
+    modeId: mode.id,
+    ratio,
+    resolution,
+    duration: caps.defaults.duration || caps.duration.min || 5,
+    width: 2560,
+    height: 1440,
+    ...(options.parameters ? { parameters: { ...options.parameters } } : {}),
+    promptOverride: upscalePromptText(model.config_json, resolution),
+    extraMetadata: {
+      action: 'upscale_2k', ...source,
+    },
+  }
+  config.apiModelId = apiModelId(config, model)
+  return config
+}
+
 function upscaleSettings(caps: Capabilities, options: UpscaleOptions, model: GenerationModel) {
   const mode = caps.modes.find((item) => item.id === 'reference') || caps.modes[0]
   const { contextIR, ratio, resolution } = directUpscaleSettings(options, caps, model)
@@ -243,29 +278,31 @@ function directUpscaleSettings(options: UpscaleOptions, caps: Capabilities, mode
   const resolution =
     options.resolution && caps.resolutions.includes(options.resolution)
       ? options.resolution
-      : caps.resolutions.includes('2K')
-        ? '2K'
-        : caps.defaults.resolution || caps.resolutions[0] || '2K'
+      : caps.defaults.resolution || caps.resolutions[0] || '2K'
   const ratio = defaultGenerationRatio(caps) || 'auto'
-  const contextIR = model.config_json?.default_context_ir !== undefined ? Boolean(model.config_json.default_context_ir) : false
+  const contextIR = model.context_ir_enabled && Boolean(model.config_json?.default_context_ir)
   return { contextIR, ratio, resolution }
 }
 
 export function buildDirectUpscaleRequest(options: UpscaleOptions): { body: Record<string, unknown>; idempotencyKey: string; resolution: string } {
   const { sourceVideoUrl, sourceVideoName, sourceTaskId, model } = options
   const caps = model.capabilities
-  if (!model.enabled || !caps?.modes?.length) throw new Error('当前没有可用的 2K 视频超分模型')
+  if (!model.enabled || !caps?.modes?.length) throw new Error('当前没有可用的视频超分配置')
   const { resolution, ratio, contextIR } = directUpscaleSettings(options, caps, model)
   const resolvedUrl = resolveSourceUrl(sourceVideoUrl, options)
   const filteredParams: Record<string, unknown> = upscaleParameters(model, options)
-  const { metadata, prompt }: { metadata: Record<string, string>; prompt: string } = upscalePrompt(model, options, sourceTaskId)
+  const prompt = upscalePromptText(model.config_json, resolution)
+  const metadata = upscaleMetadata(options)
+  if (telaVideoPlan(model)) {
+    const video = { url: resolvedUrl, name: sourceVideoName || (sourceTaskId || 'video') + '.mp4' }
+    return { body: nativeBody(model, video, metadata), idempotencyKey: 'upscale_' + createId(), resolution: standaloneConfig(model).resolution }
+  }
   const body: Record<string, unknown> = {
     model: model.id,
     context_ir: contextIR,
     ratio,
     resolution,
     duration: caps.defaults.duration || caps.duration.min || 5,
-    generate_audio: caps.audio.default ?? true,
     ...(Object.keys(filteredParams).length ? { parameters: filteredParams } : {}),
     metadata,
     content: [
@@ -273,19 +310,16 @@ export function buildDirectUpscaleRequest(options: UpscaleOptions): { body: Reco
       { type: 'video_url', video_url: { url: resolvedUrl, name: sourceVideoName || `${sourceTaskId || 'video'}.mp4` }, role: 'reference_video' },
     ],
   }
-  return { body, idempotencyKey: `upscale_${createId()}`, resolution }
+  return { body, idempotencyKey: 'upscale_' + createId(), resolution: upscaleSizeLabel(model, resolution) }
 }
-function upscalePrompt(model: GenerationModel, options: UpscaleOptions, sourceTaskId: string | undefined) {
-  const prompt =
-    typeof model.config_json?.default_prompt === 'string' && model.config_json.default_prompt.trim()
-      ? model.config_json.default_prompt.trim()
-      : '<Video 1> is the exact reference video. Faithfully upscale and refine <Video 1> to ultra-crisp 2K resolution while preserving original art style, characters, framing, motion, colors, and text.'
+function upscaleMetadata(options: UpscaleOptions) {
+  const { sourceTaskId } = options
   const metadata: Record<string, string> = {
     client_id: options.clientId || 'comfyui2api-logs',
     action: 'upscale_2k',
     ...(sourceTaskId ? { source_task_id: sourceTaskId } : {}),
   }
-  return { metadata, prompt }
+  return metadata
 }
 
 function upscaleParameters(model: GenerationModel, options: UpscaleOptions) {

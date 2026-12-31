@@ -156,7 +156,7 @@ export function StageArtifactBody({ kind, ctx }: { kind: StageArtifactKind; ctx:
 
 function renderInputArtifacts({ inputText, detail, hasIrStage, prompt, fields }: StageArtifactContext) {
   const inputParams = Object.fromEntries(
-    ['model', 'mode', 'duration', 'seconds', 'ratio', 'resolution', 'generateAudio', 'refresh_media_understanding', 'referenceOrder']
+    ['model', 'mode', 'duration', 'seconds', 'ratio', 'resolution', 'refresh_media_understanding', 'referenceOrder']
       .filter((k) => detail.input?.[k] !== undefined)
       .map((k) => [k, detail.input[k]]),
   )

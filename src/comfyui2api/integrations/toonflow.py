@@ -26,7 +26,6 @@ def _set_video_modes(item: dict, caps: dict) -> None:
         "reference": ["imageReference:9", "videoReference:3", "audioReference:3"],
     }
     item["mode"] = [mapping[m] for m in caps["modes"] if m in mapping]
-    item["audio"] = caps["audio"]["default"] or caps["audio"]["toggle"]
     d = caps["duration"]
     item["durationResolutionMap"] = [
         {

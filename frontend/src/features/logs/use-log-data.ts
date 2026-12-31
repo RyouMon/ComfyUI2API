@@ -3,7 +3,7 @@ import { api, terminal, type GenerationModel } from '@/lib/api'
 import { buildDirectUpscaleRequest } from '@/lib/chat-generation'
 import { type ConfirmOptions } from '@/components/ui/confirm-dialog'
 import { toast } from 'sonner'
-import { type LogRow, batchLimit, pageSize, type UpscalePresetMode, type ResultOutput, UPSCALE_PRESET_PARAMS } from './records'
+import { type LogRow, batchLimit, pageSize, type ResultOutput } from './records'
 
 export type LogPagination = {
   requested: boolean
@@ -302,10 +302,8 @@ export function useAutoLoadMore({ sentinelRef, enabled, onLoadMore }: UseAutoLoa
 type UpscaleActionsOptions = {
   onOpenTask: ((taskId: string) => void) | undefined
   setLocalRoute: React.Dispatch<React.SetStateAction<string>>
-  upscaleModel: GenerationModel | undefined
   upscaling: boolean
   setUpscaling: React.Dispatch<React.SetStateAction<boolean>>
-  upscalePreset: UpscalePresetMode
   setPreviewLog: React.Dispatch<React.SetStateAction<LogRow | null>>
   setPreviewDetail: React.Dispatch<any>
   setPreviewError: React.Dispatch<React.SetStateAction<string>>
@@ -317,10 +315,8 @@ type UpscaleActionsOptions = {
 export function upscaleActions({
   onOpenTask,
   setLocalRoute,
-  upscaleModel,
   upscaling,
   setUpscaling,
-  upscalePreset,
   setPreviewLog,
   setPreviewDetail,
   setPreviewError,
@@ -332,8 +328,9 @@ export function upscaleActions({
     if (onOpenTask) onOpenTask(nextTaskId)
     else setLocalRoute(nextTaskId)
   }
-  const upscaleOutput = async (output: ResultOutput, sourceTaskId?: string) => {
-    if (!upscaleModel || upscaling || output.type !== 'video' || !output.url) return
+  const upscaleOutput = async (output: ResultOutput, sourceTaskId: string | undefined, upscaleModel: GenerationModel,
+    targetResolution: string, parameters?: Record<string, unknown>) => {
+    if (upscaling || output.type !== 'video' || !output.url) return false
     setUpscaling(true)
     try {
       const { body, idempotencyKey, resolution } = buildDirectUpscaleRequest({
@@ -341,7 +338,8 @@ export function upscaleActions({
         sourceVideoName: output.filename || `${sourceTaskId || output.id}.mp4`,
         sourceTaskId,
         model: upscaleModel,
-        parameters: UPSCALE_PRESET_PARAMS[upscalePreset],
+        resolution: targetResolution,
+        parameters,
         clientId: 'comfyui2api-logs',
       })
       const task = await api('/v1/videos/generations', {
@@ -352,12 +350,11 @@ export function upscaleActions({
       setPreviewLog(null)
       setPreviewDetail(null)
       setPreviewError('')
-      toast.success(`已提交 ${resolution} 超分任务`, { description: `使用 ${upscaleModel.name} 处理视频` })
+      toast.success(`已提交 ${resolution} 超分任务`)
       if (task?.id) navigateToTask(String(task.id))
       else if (path) setRevision((x) => x + 1)
       else void list()
-    } catch (e) {
-      toast.error('提交 2K 超分失败', { description: e instanceof Error ? e.message : String(e) })
+      return true
     } finally {
       setUpscaling(false)
     }

@@ -2506,7 +2506,6 @@
                     "ratio": "16:9",
                     "resolution": "360P",
                     "duration": 1,
-                    "generate_audio": true,
                     "sampling_profile": "h3-larry6",
                     "ref_image_size": "match",
                     "parameters": {}
@@ -3541,11 +3540,6 @@
                         "max_reference_images": 9,
                         "max_reference_videos": 3,
                         "max_reference_audios": 3,
-                        "audio": {
-                          "supported": true,
-                          "toggle": false,
-                          "default": true
-                        },
                         "sampling_profiles": [
                           "h3-larry6",
                           "h3-native25"
@@ -3563,8 +3557,7 @@
                           "resolution": "360P",
                           "duration": 1,
                           "sampling_profile": "h3-larry6",
-                          "ref_image_size": "match",
-                          "generate_audio": true
+                          "ref_image_size": "match"
                         }
                       }
                     },
@@ -3965,11 +3958,6 @@
                         "max_reference_images": 9,
                         "max_reference_videos": 3,
                         "max_reference_audios": 3,
-                        "audio": {
-                          "supported": true,
-                          "toggle": false,
-                          "default": true
-                        },
                         "sampling_profiles": [
                           "h3-larry6",
                           "h3-native25"
@@ -3987,8 +3975,7 @@
                           "resolution": "360P",
                           "duration": 1,
                           "sampling_profile": "h3-larry6",
-                          "ref_image_size": "match",
-                          "generate_audio": true
+                          "ref_image_size": "match"
                         }
                       }
                     }
@@ -4294,30 +4281,6 @@
   },
   "components": {
     "schemas": {
-      "AudioCapability": {
-        "properties": {
-          "supported": {
-            "type": "boolean",
-            "title": "Supported"
-          },
-          "toggle": {
-            "type": "boolean",
-            "title": "Toggle"
-          },
-          "default": {
-            "type": "boolean",
-            "title": "Default"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "supported",
-          "toggle",
-          "default"
-        ],
-        "title": "AudioCapability"
-      },
       "AudioContent": {
         "properties": {
           "type": {
@@ -5381,17 +5344,6 @@
             ],
             "title": "N"
           },
-          "generate_audio": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generate Audio"
-          },
           "sampling_profile": {
             "anyOf": [
               {
@@ -5956,9 +5908,6 @@
             "minimum": 0.0,
             "title": "Max Reference Audios"
           },
-          "audio": {
-            "$ref": "#/components/schemas/AudioCapability"
-          },
           "sampling_profiles": {
             "items": {
               "type": "string"
@@ -5990,7 +5939,6 @@
           "max_reference_images",
           "max_reference_videos",
           "max_reference_audios",
-          "audio",
           "sampling_profiles",
           "ref_image_sizes",
           "defaults"
@@ -6212,18 +6160,6 @@
             "maxProperties": 16,
             "title": "Metadata",
             "description": "客户端关联信息，原样返回。建议 client_id、session_id、message_id；键最多 64 字符，值最多 512 字符。只用于关联与筛选，不作为权限依据。"
-          },
-          "generate_audio": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generate Audio",
-            "description": "是否输出音频。省略使用模型默认值；固定带音频的工作流传 false 应返回 422，不能静默忽略。"
           },
           "sampling_profile": {
             "anyOf": [

@@ -1,9 +1,12 @@
+import { isStandalone, nativeSelection, telaVideoPlan } from '@/lib/tela-upscale'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { useExternalStoreRuntime, type AttachmentAdapter, type ThreadMessageLike } from '@assistant-ui/react'
 import { type GenerationModel } from '@/lib/api'
 import { chatStore, type ChatConfig, type ChatMessage, type ChatState } from '@/lib/chat-store'
 import { chatJobs } from '@/lib/chat-jobs'
 import { apiModelId, generationBody } from '@/lib/chat-generation'
+import { isVideoUpscaleModel } from '@/lib/generation-input'
+import { currentStrategy } from '@/lib/upscale'
 import { createId } from '@/lib/ids'
 
 export const ACTIVE_THREAD_STORAGE_KEY = 'media-gateway:chat-active-thread-v2'
@@ -30,6 +33,23 @@ type UseChatRuntimeOptions = {
   models: GenerationModel[]
   maxMediaBytes: number
   setRegenerateNotice: React.Dispatch<React.SetStateAction<string>>
+}
+
+function submissionConfig(config: ChatConfig, model?: GenerationModel): ChatConfig {
+  const next = { ...config, apiModelId: undefined as string | undefined }
+  if (isStandalone(config)) next.extraMetadata = { ...next.extraMetadata, action: 'tela_upscale' }
+  const plan = telaVideoPlan(model)
+  if (model && !isStandalone(config) && (plan?.upscaler || plan?.latent_upscaler)) {
+    const selected = nativeSelection(model, config)
+    if (selected) next.parameters = { tela_upscale: selected.value }
+  }
+  if (isVideoUpscaleModel(model)) {
+    const strategy = currentStrategy(model?.config_json, config.parameters)
+    if (strategy) next.parameters = { ...strategy.parameters, ...config.parameters }
+    next.extraMetadata = { ...next.extraMetadata, action: 'upscale_2k' }
+  }
+  if (model) next.apiModelId = apiModelId(next, model)
+  return next
 }
 
 export function useChatRuntime({
@@ -72,9 +92,8 @@ export function useChatRuntime({
       },
     },
     onNew: async (message) => {
-      const currentConfig = { ...configRef.current, apiModelId: undefined as string | undefined }
-      const currentModel = models.find((model) => model.id === currentConfig.modelId)
-      if (currentModel) currentConfig.apiModelId = apiModelId(currentConfig, currentModel)
+      const currentModel = models.find((model) => model.id === configRef.current.modelId)
+      const currentConfig = submissionConfig(configRef.current, currentModel)
       const now = new Date().toISOString()
       const userId = createId(),
         responseId = createId()
@@ -83,7 +102,7 @@ export function useChatRuntime({
         threadId,
         role: 'user',
         createdAt: now,
-        content: [...message.content],
+        content: isStandalone(currentConfig) ? [{ type: 'text', text: 'Upscaler · ' + currentConfig.resolution }] : [...message.content],
         attachments: message.role === 'user' ? (message.attachments || []).map(({ file: _file, ...attachment }) => attachment) : [],
         metadata: { custom: {} },
       }

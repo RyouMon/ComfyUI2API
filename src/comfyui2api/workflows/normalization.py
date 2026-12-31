@@ -37,7 +37,6 @@ class VideoRequest(BaseModel):
     last_frame: Any = Field(default=None, alias="lastFrame")
     reference_order: list[Any] = Field(default_factory=list, alias="referenceOrder")
     workflow_id: str | None = Field(default=None, alias="workflowId")
-    generate_audio: bool | None = Field(default=None, alias="generateAudio")
     refresh_media_understanding: bool | None = Field(
         default=None, alias="refreshMediaUnderstanding"
     )
@@ -475,7 +474,6 @@ def normalize_video_request(
     _validate_media_limits(normalized_mode_name, images, videos, audios)
     selection_mode = _selection_mode(normalized_mode_name, images, keyframe_role)
     validate_selection(
-        value,
         profile,
         mode=selection_mode,
         seconds=seconds,
@@ -511,9 +509,6 @@ def normalize_video_request(
         "first_frame": value.first_frame,
         "last_frame": value.last_frame,
         "referenceOrder": list(value.reference_order or []),
-        "generate_audio": value.generate_audio
-        if value.generate_audio is not None
-        else True,
         **workflow,
         "profile_config": config,
         "context_ir_enabled": bool(profile.get("context_ir_enabled")),

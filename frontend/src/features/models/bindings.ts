@@ -43,6 +43,7 @@ function inferImageBindings(node: any, add: (key: string, node: string, field: s
 function inferStandardBindings(node: any, add: (key: string, node: string, field: string) => void, id: string) {
   if (node.class_type === 'SaveImage' || node.class_type === 'SaveVideo') add('filename_prefix', id, 'filename_prefix')
   if (node.class_type === 'LoadVideo') add('video_1', id, 'file')
+  if (node.class_type === 'VHS_LoadVideo') add('video_1', id, 'video')
   if (node.class_type === 'KSampler') add('seed', id, 'seed')
   if (node.class_type === 'RandomNoise') add('seed', id, 'noise_seed')
   inferLatentSize(node, add, id)
@@ -64,4 +65,13 @@ function annotatedBindings(graph: any) {
     }
   }
   return result
+}
+
+export function videoBindingIssue(workflow: any) {
+  if (!workflow.api_json || workflow.enabled === false) return
+  const inputs = workflow.input_bindings || []
+  if (!inputs.some((binding: any) => ['video_1', 'input_video', 'media_state'].includes(binding.key))) {
+    return '请将视频加载节点的输入绑定到 video_1。'
+  }
+  if (!workflow.output_node_id) return '请选择保存超分视频的输出节点。'
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from comfyui2api.core.config import Settings
+from comfyui2api.core.tela import upscale_parameter
 from comfyui2api.workflows.capabilities import model_capabilities
 from comfyui2api.workflows.normalization import workflow_summaries
 from comfyui2api.workflows.variants import context_ir_enabled
@@ -26,9 +27,7 @@ def _video_capabilities(caps: dict, modes: list[dict], settings: Settings) -> No
         sampling_profiles=["h3-larry6", "h3-native25"],
         ref_image_sizes=["match", "1k", "1.5k", "2k", "original"],
     )
-    caps["audio"].pop("description", None)
     caps["defaults"].update(
-        generate_audio=caps["audio"]["default"],
         sampling_profile=settings.default_acceleration,
         ref_image_size="match",
     )
@@ -48,7 +47,6 @@ def _public_capabilities(profile: dict, settings: Settings, kind: str) -> dict:
     caps["defaults"]["mode"] = _MODE_NAMES.get(default, default)
     if kind == "image":
         caps.pop("duration", None)
-        caps.pop("audio", None)
         caps["defaults"].pop("duration", None)
     else:
         _video_capabilities(caps, modes, settings)
@@ -84,6 +82,18 @@ def _ir_capability(profile: dict, option: dict | None) -> dict:
     }
 
 
+def parameter_schema(profile: dict) -> dict:
+    plans = profile.get("plans")
+    if plans:
+        properties = upscale_parameter(plans[0])
+    else:
+        configured = (profile.get("config_json") or {}).get("parameters_schema")
+        if configured:
+            return configured
+        properties = {}
+    return {"type": "object", "properties": properties, "additionalProperties": False}
+
+
 def public_model(
     profile: dict, settings: Settings, option: dict | None = None
 ) -> dict[str, Any]:
@@ -101,11 +111,6 @@ def public_model(
             for w in workflow_summaries(profile, settings)
             if w.get("enabled", True)
         ],
-        "parameters_schema": config.get("parameters_schema")
-        or {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
+        "parameters_schema": parameter_schema(profile),
         "capabilities": _public_capabilities(profile, settings, kind),
     }

@@ -7,7 +7,7 @@ const stores: ChatStore[] = []
 afterEach(() => { stores.splice(0).forEach(store => store.close()) })
 const make = async (name = crypto.randomUUID()) => { const store = new ChatStore(name); stores.push(store); await store.open(); return store }
 const user = (threadId = 'A', id = 'u'): ChatMessage => ({ id, threadId, role: 'user', createdAt: new Date().toISOString(), content: [{ type: 'text', text: `request ${id}` }], metadata: { custom: {} } })
-const reply = (threadId = 'A', id = 'a'): ChatMessage => ({ ...user(threadId, id), role: 'assistant', metadata: { custom: { status: 'creating', userMessageId: 'u', requestConfig: { modelId: 'model', modeId: 'first', ratio: '16:9', resolution: '360P', duration: 1, width: 640, height: 360, audio: true } } } })
+const reply = (threadId = 'A', id = 'a'): ChatMessage => ({ ...user(threadId, id), role: 'assistant', metadata: { custom: { status: 'creating', userMessageId: 'u', requestConfig: { modelId: 'model', modeId: 'first', ratio: '16:9', resolution: '360P', duration: 1, width: 640, height: 360 } } } })
 
 test('test_should_retain_pair_when_reopening_database', async () => {
   const name = crypto.randomUUID(), store = await make(name)

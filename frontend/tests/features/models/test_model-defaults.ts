@@ -28,3 +28,13 @@ test('test_should_drop_workflow_fields_when_selecting_a_tela_backend', async () 
   assert.equal(saved.if_updated_at, 'timestamp')
   assert.equal('id' in saved, false)
 })
+
+test('test_should_use_a_blank_comfyui_canvas_when_creating_a_custom_upscale_workflow', async () => {
+  const { newUpscaleWorkflow } = await load('features/models/model-defaults.ts')
+  const workflow = newUpscaleWorkflow([{ id: 't', kind: 'tela', enabled: true }, { id: 'c', kind: 'comfyui', enabled: true }])
+  assert.equal(workflow.comfyui_instance_id, 'c')
+  assert.equal(workflow.config_json.role, 'video_upscale')
+  assert.deepEqual(workflow.config_json.generation.modes, ['reference'])
+  assert.equal(workflow.workflows[0].api_json, '')
+  assert.equal(workflow.config_json.parameters_schema, undefined)
+})

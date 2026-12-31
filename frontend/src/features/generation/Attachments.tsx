@@ -91,28 +91,25 @@ function readDataUrl(file: File, signal?: AbortSignal) {
   })
 }
 
-function useAttachmentPreviewUrl(attachment: Attachment, kind: MediaKind | null) {
+function useAttachmentPreview(attachment: Attachment, kind: MediaKind | null) {
   const [url, setUrl] = useState<string>()
+  const file = kind && attachment.file instanceof Blob ? attachment.file : undefined
 
   useEffect(() => {
-    if (!kind) {
+    if (!file) return
+    const objectUrl = URL.createObjectURL(file)
+    setUrl(objectUrl)
+    return () => {
+      URL.revokeObjectURL(objectUrl)
       setUrl(undefined)
-      return
     }
-    if (attachment.file instanceof Blob) {
-      const objectUrl = URL.createObjectURL(attachment.file)
-      setUrl(objectUrl)
-      return () => {
-        URL.revokeObjectURL(objectUrl)
-        setUrl(undefined)
-      }
-    }
-    const part = attachment.content?.find((item: any) => item.type === 'image' || item.type === 'file') as any
-    const data = part?.image || part?.data
-    setUrl(typeof data === 'string' ? data : undefined)
-  }, [attachment.content, attachment.file, kind])
+  }, [file])
 
-  return url
+  const part = attachment.content?.find((item) => item.type === 'image' || item.type === 'file')
+  if (file || !part) return { url }
+  const data = part.type === 'image' ? part.image : part.data
+  const mediaSha256 = 'mediaSha256' in part && typeof part.mediaSha256 === 'string' ? part.mediaSha256 : undefined
+  return { url: typeof data === 'string' ? data : undefined, mediaSha256 }
 }
 
 type AttachmentPreviewProps = {
@@ -131,14 +128,14 @@ export function AttachmentPreview({
   incompatibleReason,
 }: AttachmentPreviewProps) {
   const kind = mediaKindOf(attachment.contentType || '') || (attachment.type === 'image' ? 'image' : null)
-  const url = useAttachmentPreviewUrl(attachment, kind)
+  const { url, mediaSha256 } = useAttachmentPreview(attachment, kind)
   const { detail, Icon } = attachmentInfo(kind, attachment)
 
   if (variant === 'message') {
     return (
       <AttachmentPrimitive.Root className="relative w-44 shrink-0" aria-label={detail}>
         {url && kind ? (
-          <ChatMedia source={{ kind, name: attachment.name, url }} variant="attachment" />
+          <ChatMedia source={{ kind, name: attachment.name, url, mediaSha256 }} variant="attachment" />
         ) : (
           <div className="flex aspect-[4/3] items-center justify-center rounded-xl bg-muted/20">
             <Icon className="size-8" />

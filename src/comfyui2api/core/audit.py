@@ -224,7 +224,6 @@ def enrich_detail(detail: dict[str, Any], data_dir: Path) -> dict[str, Any]:
             "width",
             "height",
             "seed",
-            "generate_audio",
             "refresh_media_understanding",
             "retry_count",
             "referenceOrder",

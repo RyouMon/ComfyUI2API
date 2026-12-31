@@ -1,16 +1,13 @@
 export type ResultOutput = { id: string; type: string; url: string; filename?: string }
 
-export type UpscalePresetMode = 'fidelity' | 'realistic'
-
-export const UPSCALE_PRESET_PARAMS: Record<UpscalePresetMode, Record<string, unknown>> = {
-  fidelity: { steps: '2', sharp_curve: false },
-  realistic: { steps: '3', sharp_curve: true },
-}
+export type RenderUpscale = (output: ResultOutput, sourceTaskId?: string, sourceModelId?: string) => import('react').ReactNode
 
 export function isAlreadyUpscaled(detail: any): boolean {
   const action = detail?.input?.metadata?.action || detail?.normalized?.metadata?.action
   const resolution = detail?.final_fields?.resolution || detail?.input?.resolution || detail?.normalized?.resolution
-  return action === 'upscale_2k' || String(resolution || '').toUpperCase() === '2K'
+  const native = detail?.normalized?.parameters?.tela_upscale ?? detail?.input?.parameters?.tela_upscale
+  if (native) return native !== 'off'
+  return action === 'upscale_2k' || action === 'tela_upscale' || String(resolution || '').toUpperCase() === '2K'
 }
 
 export type LogPreview = { type: 'image' | 'video' | 'audio'; url: string | null; count: number }

@@ -13,7 +13,7 @@ export const terminal = (status?: string) => ['completed', 'failed', 'cancelled'
 export const stateLabels: Record<string, string> = { running: '处理中', cancelling: '正在停止', preparing_inputs: '准备素材', preparing_workflow: '构建工作流', waiting_for_backend: '提交到生成后端', submission_unknown: '核对上游接收结果', generating: '生成中', saving_outputs: '保存产物', finished: '已结束', unknown: '状态未记录', creating: '创建任务', accepted: '已接收', queued: '排队中', in_progress: '处理中', understanding_media: '理解素材', writing_prompt: '编写提示词', uploading: '上传素材', building_workflow: '构建工作流', submitting: '提交到生成后端', polling: '生成中', downloading: '保存结果', completed: '已完成', failed: '失败', cancelled: '已停止' }
 export const stateLabel = (value?: string) => stateLabels[value || ''] || value || '等待处理'
 export type Mode = { id: string; label: string; request_mode: string; images: number; videos: number; audios: number; first_frame?: boolean; last_frame?: boolean; requires_visual?: boolean }
-export type Capabilities = { modes: Mode[]; ratios: string[]; resolutions: string[]; duration: { min: number; max: number; step: number }; audio: { toggle: boolean; default: boolean; description: string }; n?: { min: number; max: number; default: number }; negative_prompt?: boolean; output_formats?: string[]; defaults: { mode: string; ratio: string; resolution: string; duration: number }; custom_dimensions?: { min: number; max: number; step: number } }
+export type Capabilities = { modes: Mode[]; ratios: string[]; resolutions: string[]; duration: { min: number; max: number; step: number }; n?: { min: number; max: number; default: number }; negative_prompt?: boolean; output_formats?: string[]; defaults: { mode: string; ratio: string; resolution: string; duration: number }; custom_dimensions?: { min: number; max: number; step: number } }
 export type ModelConfigJson = {
   media_type?: string
   role?: 'video_generation' | 'video_upscale' | string
@@ -27,4 +27,7 @@ export type ModelConfigJson = {
   parameters_schema?: { type?: string; properties?: Record<string, { type?: string; enum?: unknown[]; default?: unknown; description?: string; minimum?: number; maximum?: number }> }
   [key: string]: unknown
 }
-export type GenerationModel = { id: string; name: string; config_json?: ModelConfigJson; enabled: boolean; context_ir_enabled: boolean; ir_llms?: { id: string; name: string; model: string; api_model_id: string }[]; capabilities?: Capabilities; workflows?: { id: string; name: string; enabled: boolean }[] }
+export type GenerationModel = {
+  plans?: { kind?: string; backend_id: string; upscaler?: string; latent_upscaler?: string; default_upscale?: string }[]
+  comfyui_instance_id?: string | null
+  id: string; name: string; config_json?: ModelConfigJson; enabled: boolean; context_ir_enabled: boolean; ir_llms?: { id: string; name: string; model: string; api_model_id: string }[]; capabilities?: Capabilities; workflows?: { id: string; name: string; enabled: boolean; input_bindings?: { key: string }[] }[] }

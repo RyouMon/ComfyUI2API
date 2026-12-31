@@ -101,7 +101,6 @@ class NormalizedRequest(ContractModel):
     resolution: str
     duration: int | None = None
     n: int | None = None
-    generate_audio: bool | None = None
     sampling_profile: str | None = None
     ref_image_size: str | None = None
     output_format: str | None = None

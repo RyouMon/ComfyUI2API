@@ -334,7 +334,6 @@ async def run_context_ir(
         "duration": normalized.get("seconds"),
         "ratio": "auto" if auto_ratio_pending else normalized.get("ratio"),
         "resolution": normalized.get("resolution"),
-        "generateAudio": normalized.get("generate_audio", True),
         "media": media,
         "mediaUnderstanding": understanding,
         "workflows": workflow_summaries(model, settings),

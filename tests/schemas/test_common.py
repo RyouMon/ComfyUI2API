@@ -25,6 +25,12 @@ from comfyui2api.schemas.videos import VideoGenerationRequest
             "generateAudio",
             True,
         ),
+        (
+            VideoGenerationRequest,
+            ex.VIDEO_EXAMPLES["text"]["value"],
+            "generate_audio",
+            True,
+        ),
         (VideoGenerationRequest, ex.VIDEO_EXAMPLES["text"]["value"], "other", {}),
         (VideoGenerationRequest, ex.VIDEO_EXAMPLES["text"]["value"], "duration", 1.5),
         (VideoGenerationRequest, ex.VIDEO_EXAMPLES["text"]["value"], "duration", True),

@@ -1,21 +1,25 @@
 import { useRef, useState, type DragEvent as ReactDragEvent, type RefObject } from 'react'
 import { ComposerPrimitive, useAui, useAuiState, type Attachment } from '@assistant-ui/react'
+import { inputModel, isStandalone, standaloneConfig, nativeAction, sourceModel, telaVideoPlan } from '@/lib/tela-upscale'
+import { UpscaleAction } from '@/components/layout/UpscaleAction'
 import { GenerationControls } from './GenerationControls'
-import { AlertCircle, Plus, Send } from 'lucide-react'
+import { AlertCircle, Plus, Scaling, Send, X } from 'lucide-react'
 import { Mode, type GenerationModel } from '@/lib/api'
 import { type ChatConfig } from '@/lib/chat-store'
-import { compatibleMediaMode, isVideoUpscaleModel, mediaLimit, modelMediaAccept, validateGenerationMedia } from '@/lib/generation-input'
+import { configDefaults, compatibleMediaMode, findVideoUpscaleModel, isVideoUpscaleModel, mediaLimit, modelMediaAccept, validateGenerationMedia } from '@/lib/generation-input'
 import { cn } from '@/lib/utils'
 import { mediaKindOf, mimeOf, labelForKind, AttachmentPreview } from './Attachments'
 
 export function ChatComposer({
   models,
+  restoreConfig,
   config,
   setConfig,
   inputRef,
   maxMediaBytes,
 }: {
   models: GenerationModel[]
+  restoreConfig: (config: ChatConfig) => void
   config: ChatConfig
   setConfig: (patch: Partial<ChatConfig>) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -27,7 +31,8 @@ export function ChatComposer({
   const dragDepth = useRef(0)
   const attachments = useAuiState((state) => state.composer.attachments)
   const hasDraft = useAuiState((state) => !state.composer.isEmpty)
-  const model = models.find((model) => model.id === config.modelId)
+  const model = inputModel(models.find((model) => model.id === config.modelId), config)
+  const upscale = isVideoUpscaleModel(model)
   const mode = model?.capabilities?.modes.find((mode) => mode.id === config.modeId)
   const media = attachments.flatMap((attachment) => {
     const kind = mediaKindOf(attachment.contentType || (attachment.file ? mimeOf(attachment.file) : ''))
@@ -37,6 +42,7 @@ export function ChatComposer({
   const attachmentIssue = (attachment: Attachment) => {
     const kind = mediaKindOf(attachment.contentType || (attachment.file ? mimeOf(attachment.file) : ''))
     if (!kind || !mode || mediaLimit(mode, kind) !== 0) return undefined
+    if (upscale) return `视频超分不支持${labelForKind(kind)}素材`
     return `${model?.name || '当前模型'} 的“${mode.label}”不支持${labelForKind(kind)}素材`
   }
   const unsupported = attachments.filter((attachment) => Boolean(attachmentIssue(attachment)))
@@ -66,21 +72,23 @@ export function ChatComposer({
           <span className="rounded-full bg-background/90 px-4 py-2 shadow-sm">释放以上传素材</span>
         </div>
       )}
-      {renderAttachments(model, unsupported, attachmentIssue)}
+      {renderAttachments(model, unsupported, attachmentIssue,
+        <UpscaleMode models={models} config={config} restore={restoreConfig} active={upscale} />)}
       <ComposerPrimitive.Input
         ref={inputRef}
         autoFocus
+        readOnly={isStandalone(config)}
         submitMode={issue ? 'none' : 'ctrlEnter'}
         aria-describedby={issue && hasDraft ? 'composer-media-error' : undefined}
         placeholder={
-          isVideoUpscaleModel(model)
-            ? '可选：补充超分保真要求（留空按默认 2K 保真策略处理），直接拖入或添加待超分视频…'
+          isStandalone(config) ? '添加或拖入一个视频。Upscaler 按原视频尺寸放大，无需提示词。' : upscale
+            ? '添加或拖入一个视频，可选填需要保留的画面细节…'
             : '输入想法、剧本或上传参考素材…'
         }
         className="min-h-28 max-h-64 w-full resize-none bg-transparent px-5 py-3 text-base leading-7 outline-none placeholder:text-muted-foreground/80 sm:px-6 sm:text-[15px]"
       />
       {renderAttachmentErrors({ dropError, issue, hasDraft, alternative, setConfig, unsupported, removeUnsupported })}
-      {renderComposerToolbar(models, config, setConfig, issue)}
+      {renderComposerToolbar(models, config, setConfig, issue, upscale)}
     </ComposerPrimitive.Root>
   )
 }
@@ -90,6 +98,7 @@ function renderComposerToolbar(
   config: ChatConfig,
   setConfig: (patch: Partial<ChatConfig>) => void,
   issue: string | undefined,
+  upscale: boolean,
 ) {
   return (
     <div className="composer-toolbar-shell px-3 pb-3 sm:px-4">
@@ -99,12 +108,12 @@ function renderComposerToolbar(
           <ComposerPrimitive.Send disabled={Boolean(issue)} asChild>
             <button
               type="button"
-              aria-label="生成"
-              title="生成（Ctrl/⌘ + Enter）"
+              aria-label={upscale ? '开始超分' : '生成'}
+              title={(upscale ? '开始超分' : '生成') + '（Ctrl/⌘ + Enter）'}
               className="composer-send flex h-9 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Send className="size-3.5" aria-hidden="true" />
-              <span className="composer-send-label">生成</span>
+              <span className="composer-send-label">{upscale ? '超分' : '生成'}</span>
             </button>
           </ComposerPrimitive.Send>
         </div>
@@ -180,23 +189,65 @@ function renderAttachmentErrors({
   )
 }
 
+function UpscaleMode({ models, config, restore, active }: {
+  models: GenerationModel[]
+  config: ChatConfig
+  restore: (config: ChatConfig) => void
+  active: boolean
+}) {
+  const aui = useAui()
+  const previous = useRef<ChatConfig | null>(null)
+  const prompt = useRef<{ id: string; text: string } | null>(null)
+  const selected = sourceModel(models, config.modelId)
+  if (!selected || selected.config_json?.media_type === 'image') return null
+  const plan = telaVideoPlan(selected)
+  if (plan && !plan.upscaler && !active) return <UpscaleAction targets={[]} tela={nativeAction(selected)} />
+  const target = plan ? selected : findVideoUpscaleModel(models)
+  const regular = models.filter((item) => !isVideoUpscaleModel(item))
+  if (!target) return <UpscaleAction targets={[]} />
+  if (active && !regular.length) return <span className="shrink-0 text-xs text-muted-foreground">视频超分</span>
+  const toggle = () => {
+    if (active) {
+      if (prompt.current?.id === aui.threads.getState().mainThreadId) aui.composer.setText(prompt.current.text)
+      prompt.current = null
+      const saved = previous.current
+      restore(saved && regular.some((item) => item.id === saved.modelId) ? saved : configDefaults(regular[0]))
+    } else {
+      previous.current = config
+      if (plan) {
+        prompt.current = { id: aui.threads.getState().mainThreadId, text: aui.composer.getState().text }
+        aui.composer.setText('')
+      }
+      restore(plan ? standaloneConfig(target) : configDefaults(target))
+    }
+  }
+  return (
+    <button type="button" onClick={toggle} aria-pressed={active} title={active ? '返回常规生成' : '上传视频进行超分'}
+      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-pressed:bg-secondary aria-pressed:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      <Scaling className="size-4" />{plan ? 'Upscaler · 独立超分' : '视频超分'}{active && <X className="size-3.5" />}
+    </button>
+  )
+}
+
 function renderAttachments(
   model: GenerationModel | undefined,
   unsupported: Attachment[],
   attachmentIssue: (attachment: Attachment) => string | undefined,
+  modeControl: React.ReactNode,
 ) {
   return (
     <div className="flex min-h-16 items-center gap-2 px-3 pt-3 sm:px-4">
       <ComposerPrimitive.AddAttachment disabled={!modelMediaAccept(model)} asChild>
         <button
           type="button"
-          aria-label="添加素材"
+          aria-label={isVideoUpscaleModel(model) ? '添加待超分视频' : '添加素材'}
           title={modelMediaAccept(model) ? '添加素材' : '当前模型不支持参考素材'}
           className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45"
         >
           <Plus className="size-5" />
         </button>
       </ComposerPrimitive.AddAttachment>
+      {modeControl}
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1">
         <ComposerPrimitive.Attachments>
           {({ attachment }) => (

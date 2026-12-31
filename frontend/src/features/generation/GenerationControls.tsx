@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
-import { AudioLines, Check, ChevronDown, Cpu, Film, ImageIcon, Images, Settings2, Type, VolumeX } from 'lucide-react'
+import { Check, ChevronDown, Cpu, Film, ImageIcon, Images, Scaling, Settings2, Type, WandSparkles } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { Capabilities, GenerationModel, Mode } from '@/lib/api'
 import type { ChatConfig } from '@/lib/chat-store'
+import { canvasSize, currentStrategy, upscaleStrategies, upscaleTargets } from '@/lib/upscale'
+import { isStandalone, nativeAction, nativeChoices, nativeSelection, telaVideoPlan, modelSettingsHash } from '@/lib/tela-upscale'
 import { isVideoUpscaleModel } from '@/lib/generation-input'
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
@@ -24,12 +26,15 @@ function useControlFit(models: GenerationModel[], config: ChatConfig) {
     config.ratio,
     config.resolution,
     config.duration,
-    config.audio,
     config.n,
     config.outputFormat,
     config.width,
     config.height,
     config.refreshMediaUnderstanding,
+    config.contextIR,
+    config.parameters?.steps,
+    config.parameters?.sharp_curve,
+    config.parameters?.tela_upscale,
   ].join('|')
   useLayoutEffect(() => {
     const strip = ref.current
@@ -286,17 +291,22 @@ export function GenerationControls({ models, config, setConfig }: Props) {
   const caps = model?.capabilities
   const mode = caps?.modes.find((item) => item.id === config.modeId) || caps?.modes[0]
   if (!model || !caps || !mode) return <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">请先在设置中配置生成模型。</div>
+  if (isStandalone(config)) return <StandaloneControls model={model} />
   const isImage = model.config_json?.media_type === 'image'
   const isUpscale = isVideoUpscaleModel(model)
   const { hasCustomUpscaleParams, stepsSchema, currentSteps, sharpCurveSchema, currentSharpCurve } = upscaleControls(model, config, isUpscale)
   const setParam = (key: string, value: unknown) => setConfig({ parameters: { ...(config.parameters || {}), [key]: value } })
-  const { durationValues, audioDescription, audioLabel } = playbackOptions(caps, config)
+  const durationValues = playbackDurationValues(caps)
   return (
     <TooltipProvider delayDuration={350}>
       <div ref={stripRef} className="composer-controls no-scrollbar" aria-label="生成参数">
         {renderModelPickers({ config, models, setConfig, isImage, model, isUpscale, caps, mode })}
-        {renderDimensions(config, caps, setConfig)}
-        {renderPlayback({ isImage, isUpscale, config, durationValues, setConfig, caps, audioDescription, audioLabel })}
+        {isUpscale && <UpscaleStrategy model={model} config={config} setConfig={setConfig} />}
+        {isUpscale && canvasSize(model.workflows)
+          ? <span className="shrink-0 px-2 text-xs text-muted-foreground">按画布输出</span>
+          : renderDimensions(config, caps, setConfig, isUpscale)}
+        <NativeUpscalePicker model={model} config={config} setConfig={setConfig} />
+        {renderPlayback({ isImage, isUpscale, config, durationValues, setConfig })}
         {renderImageOptions(isImage, config, caps, setConfig)}
         {renderExtraOptions({
           isImage,
@@ -311,10 +321,32 @@ export function GenerationControls({ models, config, setConfig }: Props) {
           sharpCurveSchema,
           currentSharpCurve,
           model,
-          audioDescription,
         })}
       </div>
     </TooltipProvider>
+  )
+}
+
+function StandaloneControls({ model }: { model: GenerationModel }) {
+  const action = nativeAction(model)
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+      <Scaling className="size-4 shrink-0" />
+      <span className="truncate font-medium">{action?.upscaler || 'Upscaler 不可用'}</span>
+      <a className="shrink-0 text-muted-foreground hover:underline" href={modelSettingsHash(model.id)}>模型设置</a>
+    </div>
+  )
+}
+
+function NativeUpscalePicker({ model, config, setConfig }: Pick<RenderModelPickersOptions, 'model' | 'config' | 'setConfig'>) {
+  const plan = telaVideoPlan(model)
+  if (!plan || (!plan.upscaler && !plan.latent_upscaler)) return null
+  const options = nativeChoices(plan).map((item) => item.value === 'off' ? { ...item, label: '超分关闭' } : item)
+  const selected = nativeSelection(model, config)
+  return (
+    <CompactPicker label="Tela 原生超分" priority={5} icon={<Scaling className={iconClass} />}
+      value={selected?.value ?? 'off'} options={options}
+      onChange={(tela_upscale) => setConfig({ parameters: { tela_upscale } })} />
   )
 }
 
@@ -331,7 +363,6 @@ type RenderExtraOptionsOptions = {
   sharpCurveSchema: { type?: string; enum?: unknown[]; default?: unknown; description?: string; minimum?: number; maximum?: number }
   currentSharpCurve: boolean
   model: GenerationModel
-  audioDescription: string
 }
 
 function renderExtraOptions({
@@ -347,7 +378,6 @@ function renderExtraOptions({
   sharpCurveSchema,
   currentSharpCurve,
   model,
-  audioDescription,
 }: RenderExtraOptionsOptions) {
   return (
     <PopoverPrimitive.Root>
@@ -358,7 +388,7 @@ function renderExtraOptions({
           side="top"
           sideOffset={8}
           collisionPadding={12}
-          className={cn(panelClass, 'space-y-4 p-4')}
+          className={cn(panelClass, 'max-h-[min(78dvh,var(--radix-popover-content-available-height))] space-y-4 overflow-y-auto p-4')}
           aria-label="更多参数"
         >
           <p className="text-sm font-medium">更多参数</p>
@@ -374,59 +404,98 @@ function renderExtraOptions({
               />
             </label>
           )}
-          {renderUpscaleControls({ isUpscale, stepsSchema, currentSteps, setParam, sharpCurveSchema, currentSharpCurve })}
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3">
-            <div>
-              <p className="text-sm font-medium">Context IR</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                {isUpscale
-                  ? '超分默认关闭以直通原画保真；开启后先由视觉模型分析原视频再补充超分提示词。'
-                  : '默认使用管理台配置的 LLM；关闭后直接提交原始提示词。'}
-              </p>
-            </div>
-            <Switch
-              aria-label="启用 Context IR"
-              checked={config.contextIR !== false}
-              onCheckedChange={(contextIR) => setConfig({ contextIR, apiModelId: undefined })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3">
-            <div>
-              <p className="text-sm font-medium">重新理解全部素材</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                {config.contextIR === false
-                  ? '关闭 Context IR 时不会执行素材理解。'
-                  : '默认复用未变化素材的理解缓存；开启后忽略缓存并重新理解全部参考素材。'}
-              </p>
-            </div>
-            <Switch
-              aria-label="重新理解全部素材"
-              disabled={config.contextIR === false}
-              checked={Boolean(config.refreshMediaUnderstanding)}
-              onCheckedChange={(refreshMediaUnderstanding) => setConfig({ refreshMediaUnderstanding })}
-            />
-          </div>
-          {isUpscale && (
-            <p className="text-xs leading-5 text-muted-foreground">
-              {model.config_json?.auto_chunk
-                ? `最长支持 ${model.config_json?.max_input_duration ?? 60} 秒视频；超过 ${model.config_json?.chunk_duration ?? 5} 秒自动重叠分片超分并羽化合并，完整保留原始音轨。`
-                : `单段视频上限 ${model.config_json?.max_input_duration ?? 6} 秒；自动保持原视频时长与音轨（无音轨时自动补静音轨）。`}
-            </p>
+          {isUpscale && (stepsSchema || sharpCurveSchema) && (
+            <details className="space-y-3 text-sm">
+              <summary className="cursor-pointer font-medium">手动调整画面细节</summary>
+              {renderUpscaleControls({ isUpscale, stepsSchema, currentSteps, setParam, sharpCurveSchema, currentSharpCurve })}
+            </details>
           )}
-          {!isImage && !isUpscale && <p className="text-xs leading-5 text-muted-foreground">{audioDescription}</p>}
+          {model.context_ir_enabled && <PromptOptions model={model} isUpscale={isUpscale} config={config} setConfig={setConfig} />}
+          {isUpscale && <UpscaleHint model={model} />}
           <PopoverPrimitive.Close asChild>
             <button
               type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('media-gateway:open-settings'))}
+              onClick={() => {
+                if (isUpscale) window.location.hash = 'upscale/edit/' + encodeURIComponent(model.id)
+                else window.location.hash = modelSettingsHash(model.id)
+              }}
               className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Settings2 className="size-4" />
-              打开模型设置
+              {isUpscale ? '编辑超分工作流' : '打开模型设置'}
             </button>
           </PopoverPrimitive.Close>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
+  )
+}
+
+function UpscaleHint({ model }: { model: GenerationModel }) {
+  return (
+    <p className="text-xs leading-5 text-muted-foreground">
+      最长支持 {model.config_json?.max_input_duration ?? (model.config_json?.auto_chunk ? 60 : 6)} 秒。
+      {model.config_json?.auto_chunk && <>超过 {model.config_json.chunk_duration ?? 5} 秒会自动分段并合并。</>}
+      保留原视频音轨。{model.config_json?.ensure_audio_track !== false && '无音轨时添加静音音轨。'}
+    </p>
+  )
+}
+
+type PromptOptionsProps = Pick<RenderExtraOptionsOptions, 'model' | 'config' | 'isUpscale' | 'setConfig'>
+
+function PromptOptions({ model, config, isUpscale, setConfig }: PromptOptionsProps) {
+  const label = isUpscale ? '智能补充提示词' : 'Context IR'
+  const refreshLabel = isUpscale ? '重新分析视频' : '重新理解全部素材'
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3">
+        <div>
+          <p className="text-sm font-medium">{label}</p>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {isUpscale
+              ? '分析原视频，自动补充画面细节。'
+              : '默认使用管理台配置的 LLM；关闭后直接提交原始提示词。'}
+          </p>
+        </div>
+        <Switch
+          aria-label={isUpscale ? label : '启用 Context IR'}
+          checked={config.contextIR !== false}
+          onCheckedChange={(contextIR) => setConfig({ contextIR, apiModelId: undefined })}
+        />
+      </div>
+      {isUpscale && config.contextIR !== false && (model.ir_llms?.length ?? 0) > 1 && (
+        <label className="block space-y-1.5 text-sm">
+          <span>视频分析服务</span>
+          <select className="h-9 w-full rounded-lg border bg-background px-2" value={config.irProviderId}
+            onChange={(event) => setConfig({ irProviderId: event.target.value, apiModelId: undefined })}>
+            {model.ir_llms?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>
+      )}
+      {(!isUpscale || config.contextIR !== false) && <RefreshAnalysis config={config}
+        isUpscale={isUpscale} setConfig={setConfig} label={refreshLabel} />}
+    </>
+  )
+}
+
+function RefreshAnalysis({ config, isUpscale, setConfig, label }: Omit<PromptOptionsProps, 'model'> & { label: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3">
+      <div>
+        <p className="text-sm font-medium">{label}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          {isUpscale ? '忽略上次的分析结果，重新识别视频内容。' : config.contextIR === false
+            ? '关闭 Context IR 时不会执行素材理解。'
+            : '默认复用未变化素材的理解缓存；开启后忽略缓存并重新理解全部参考素材。'}
+        </p>
+      </div>
+      <Switch
+        aria-label={label}
+        disabled={config.contextIR === false}
+        checked={Boolean(config.refreshMediaUnderstanding)}
+        onCheckedChange={(refreshMediaUnderstanding) => setConfig({ refreshMediaUnderstanding })}
+      />
+    </div>
   )
 }
 
@@ -451,7 +520,7 @@ function renderUpscaleControls({
     <>
       {isUpscale && stepsSchema && Array.isArray(stepsSchema.enum) && (
         <div className="space-y-2 rounded-xl bg-muted/40 p-3">
-          <p className="text-sm font-medium">超分步数</p>
+          <p className="text-sm font-medium">处理步数</p>
           <div className="grid grid-cols-2 gap-1.5">
             {stepsSchema.enum.map((option) => {
               const val = String(option)
@@ -467,21 +536,20 @@ function renderUpscaleControls({
                     active ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-foreground hover:bg-muted',
                   )}
                 >
-                  {val === '2' ? '2 步 · 原画保真' : val === '3' ? '3 步 · 写实精修' : `${val} 步`}
+                  {val} 步
                 </button>
               )
             })}
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">2 步最忠实原画风与文字；3 步适合写实画面增强纹理细节。</p>
         </div>
       )}
       {isUpscale && sharpCurveSchema && (
         <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 p-3">
           <div>
-            <p className="text-sm font-medium">高锐度分支</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">写实场景更锐利；二次元或插画建议保持关闭以防画风漂移。</p>
+            <p className="text-sm font-medium">增强锐度</p>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">加强轮廓和纹理。动画和插画建议关闭。</p>
           </div>
-          <Switch aria-label="高锐度分支" checked={currentSharpCurve} onCheckedChange={(enabled) => setParam('sharp_curve', enabled)} />
+          <Switch aria-label="增强锐度" checked={currentSharpCurve} onCheckedChange={(enabled) => setParam('sharp_curve', enabled)} />
         </div>
       )}
     </>
@@ -510,10 +578,10 @@ function renderOptionsButton(isImage: boolean, config: ChatConfig, hasCustomUpsc
       </TooltipTrigger>
       <TooltipContent side="top">
         {config.contextIR !== false && config.refreshMediaUnderstanding
-          ? '更多参数与模型设置 · 已开启重新理解全部素材'
+          ? '更多参数 · 已开启重新理解全部素材'
           : hasCustomUpscaleParams
-            ? '更多参数与模型设置 · 已调整超分参数'
-            : '更多参数与模型设置'}
+            ? '更多参数 · 已调整超分参数'
+            : '更多参数'}
       </TooltipContent>
     </Tooltip>
   )
@@ -552,54 +620,24 @@ type RenderPlaybackOptions = {
   config: ChatConfig
   durationValues: number[]
   setConfig: (patch: Partial<ChatConfig>) => void
-  caps: Capabilities
-  audioDescription: string
-  audioLabel: string
 }
 
-function renderPlayback({ isImage, isUpscale, config, durationValues, setConfig, caps, audioDescription, audioLabel }: RenderPlaybackOptions) {
+function renderPlayback({ isImage, isUpscale, config, durationValues, setConfig }: RenderPlaybackOptions) {
+  if (isImage || isUpscale) return null
   return (
-    <>
-      {!isImage && !isUpscale && (
-        <CompactPicker
-          label="时长"
-          value={String(config.duration)}
-          options={durationValues.map((item) => ({ value: String(item), label: `${item}s` }))}
-          onChange={(value) => setConfig({ duration: Number(value) })}
-          icon={<DurationIcon value={String(config.duration)} />}
-          optionIcon={(value) => <DurationIcon value={value} />}
-          priority={6}
-        />
-      )}
-      {!isImage && !isUpscale && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={caps.audio.toggle ? '生成音频' : '固定音频'}
-              aria-description={audioDescription}
-              aria-disabled={!caps.audio.toggle}
-              aria-pressed={config.audio}
-              data-active={String(Boolean(config.audio && caps.audio.toggle))}
-              onClick={() => caps.audio.toggle && setConfig({ audio: !config.audio })}
-              className="composer-control"
-              data-composer-control="audio"
-              data-collapse-priority="0"
-            >
-              {(caps.audio.toggle ? config.audio : caps.audio.default) ? <AudioLines className={iconClass} /> : <VolumeX className={iconClass} />}
-              <span data-control-copy className="composer-control-copy" aria-hidden="true">
-                <span className="composer-control-label">{audioLabel}</span>
-              </span>
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top">{audioDescription}</TooltipContent>
-        </Tooltip>
-      )}
-    </>
+    <CompactPicker
+      label="时长"
+      value={String(config.duration)}
+      options={durationValues.map((item) => ({ value: String(item), label: `${item}s` }))}
+      onChange={(value) => setConfig({ duration: Number(value) })}
+      icon={<DurationIcon value={String(config.duration)} />}
+      optionIcon={(value) => <DurationIcon value={value} />}
+      priority={6}
+    />
   )
 }
 
-function renderDimensions(config: ChatConfig, caps: Capabilities, setConfig: (patch: Partial<ChatConfig>) => void) {
+function renderDimensions(config: ChatConfig, caps: Capabilities, setConfig: (patch: Partial<ChatConfig>) => void, isUpscale: boolean) {
   return (
     <>
       <CompactPicker
@@ -616,13 +654,13 @@ function renderDimensions(config: ChatConfig, caps: Capabilities, setConfig: (pa
         priority={7}
       />
       <CompactPicker
-        label="分辨率"
+        label={isUpscale ? '目标分辨率' : '分辨率'}
         value={config.resolution}
         options={caps.resolutions.map((value) => ({ value, label: value === 'custom' ? `自定义 ${config.width} × ${config.height}` : value }))}
         onChange={(resolution) => setConfig({ resolution })}
         icon={<ResolutionIcon value={config.resolution} />}
         optionIcon={(value) => <ResolutionIcon value={value} />}
-        priority={4}
+        priority={isUpscale ? 8 : 4}
         keepOpenValue="custom"
       >
         {config.resolution === 'custom' && (
@@ -648,23 +686,40 @@ type RenderModelPickersOptions = {
 }
 
 function renderModelPickers({ config, models, setConfig, isImage, model, isUpscale, caps, mode }: RenderModelPickersOptions) {
+  if (isUpscale) {
+    const targets = upscaleTargets(models)
+    if (targets.length === 1) return (
+      <a href={'#upscale/edit/' + encodeURIComponent(model.id)} aria-label={'编辑超分工作流 ' + model.name} title={model.name}
+        className="inline-flex h-9 max-w-48 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium hover:bg-muted">
+        <Scaling className="size-4 shrink-0" /><span className="truncate">{model.name}</span>
+      </a>
+    )
+    return (
+      <CompactPicker label="超分工作流" value={config.modelId} icon={<Scaling className={iconClass} />} priority={1}
+        options={targets.map((item) => ({
+          value: item.id, label: item.name,
+          description: [item.canvasSize ? '按画布输出' : item.resolutions.join(' / ') || '自定义', item.maxDuration && '最长 ' + item.maxDuration + ' 秒'].filter(Boolean).join(' · '),
+        }))}
+        onChange={(modelId) => setConfig({ modelId, resolution: targets.find((item) => item.id === modelId)?.resolution || 'custom' })} />
+    )
+  }
   return (
     <>
       <CompactPicker
         label="生成模型"
         value={config.modelId}
-        options={models.map((item) => ({
+        options={models.filter((item) => !isVideoUpscaleModel(item)).map((item) => ({
           value: item.id,
           label: item.name,
           description: item.id,
-          badge: isVideoUpscaleModel(item) ? '2K 超分' : item.context_ir_enabled ? 'Context IR' : '直连',
+          badge: item.context_ir_enabled ? 'Context IR' : '直连',
         }))}
         onChange={(modelId) => setConfig({ modelId })}
         icon={isImage ? <ImageIcon className={iconClass} /> : <Film className={iconClass} />}
         priority={9}
         kind="model"
       />
-      {model.context_ir_enabled && (!isUpscale || config.contextIR !== false) && (
+      {model.context_ir_enabled && (
         <CompactPicker
           label="IR 使用的 LLM"
           value={config.irProviderId || ''}
@@ -675,31 +730,39 @@ function renderModelPickers({ config, models, setConfig, isImage, model, isUpsca
           kind="provider"
         />
       )}
-      {(!isUpscale || caps.modes.length > 1) && (
-        <CompactPicker
-          label="生成模式"
-          value={mode.id}
-          options={caps.modes.map((item) => ({ value: item.id, label: modeLabel(item), description: item.label }))}
-          onChange={(modeId) => setConfig({ modeId })}
-          icon={<ModeIcon mode={mode} />}
-          optionIcon={(value) => <ModeIcon mode={caps.modes.find((m) => m.id === value)!} />}
-          priority={2}
-        />
-      )}
+      <CompactPicker
+        label="生成模式"
+        value={mode.id}
+        options={caps.modes.map((item) => ({ value: item.id, label: modeLabel(item), description: item.label }))}
+        onChange={(modeId) => setConfig({ modeId })}
+        icon={<ModeIcon mode={mode} />}
+        optionIcon={(value) => <ModeIcon mode={caps.modes.find((m) => m.id === value)!} />}
+        priority={2}
+      />
     </>
   )
 }
 
-function playbackOptions(caps: Capabilities, config: ChatConfig) {
-  const durationValues = Array.from(
+function UpscaleStrategy({ model, config, setConfig }: Pick<RenderModelPickersOptions, 'model' | 'config' | 'setConfig'>) {
+  const options = upscaleStrategies(model.config_json)
+  if (!options.length) return null
+  const selected = currentStrategy(model.config_json, config.parameters)
+  return (
+    <CompactPicker label="处理方式" icon={<WandSparkles className={iconClass} />} priority={9}
+      value={selected?.value || 'custom'}
+      options={selected ? options : [{ value: 'custom', label: '自定义' }, ...options]}
+      onChange={(value) => {
+        const option = options.find((item) => item.value === value)
+        if (option) setConfig({ parameters: { ...config.parameters, ...option.parameters } })
+      }} />
+  )
+}
+
+function playbackDurationValues(caps: Capabilities) {
+  return Array.from(
     { length: Math.floor((caps.duration.max - caps.duration.min) / caps.duration.step) + 1 },
     (_, index) => caps.duration.min + index * caps.duration.step,
   )
-  const audioLabel = caps.audio.toggle ? (config.audio ? '音频开' : '音频关') : '固定音频'
-  const audioDescription = caps.audio.toggle
-    ? `生成音频：${config.audio ? '开启' : '关闭'}`
-    : `固定音频：${caps.audio.default ? '开启' : '关闭'}${caps.audio.description ? ` · ${caps.audio.description}` : ''}`
-  return { durationValues, audioDescription, audioLabel }
 }
 
 function upscaleControls(model: GenerationModel, config: ChatConfig, isUpscale: boolean) {

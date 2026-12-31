@@ -26,7 +26,6 @@ const imageModel: GenerationModel = {
     ratios: ['auto', '1:1'],
     resolutions: ['16MP'],
     duration: { min: 1, max: 1, step: 1 },
-    audio: { toggle: false, default: false, description: '' },
     defaults: { mode: 'reference', ratio: 'auto', resolution: '16MP', duration: 1 },
   },
 }
@@ -108,7 +107,6 @@ function makePair(threadId = 'chat_t1', userId = 'u1', assistantId = 'a1') {
           duration: 1,
           width: 1024,
           height: 1024,
-          audio: false,
         },
       },
     },

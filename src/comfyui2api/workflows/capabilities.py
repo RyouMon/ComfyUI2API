@@ -126,17 +126,6 @@ def _video_duration(config: dict, configured: dict, is_upscale: bool) -> dict:
     return duration
 
 
-def _has_audio_toggle(profile: dict) -> bool:
-    bindings = [
-        b
-        for w in (profile.get("workflows") or profile.get("workflows_json") or [])
-        if isinstance(w, dict) and w.get("enabled", True)
-        for b in w.get("input_bindings", [])
-    ]
-    audio_toggle = any(b.get("key") == "generate_audio" for b in bindings)
-    return audio_toggle
-
-
 def _default_video_ratio(ratios: list[str], is_upscale: bool) -> str:
     if is_upscale and "auto" in ratios:
         return "auto"
@@ -161,28 +150,16 @@ def model_capabilities(profile: dict[str, Any]) -> dict[str, Any]:
         "resolutions",
         ["2K", "custom"] if is_upscale else [*DEFAULT_VIDEO_RESOLUTIONS, "custom"],
     )
-    audio_toggle = _has_audio_toggle(profile)
     defaults = configured.get("defaults") or {}
     default_ratio = _default_video_ratio(ratios, is_upscale)
     default_duration = (
         min(duration["max"], max(duration["min"], 5)) if is_upscale else duration["min"]
-    )
-    audio_description = (
-        "可切换音频输出"
-        if audio_toggle
-        else ("默认保留输入视频原始音轨" if is_upscale else "当前工作流固定生成音频")
     )
     return {
         "modes": _video_modes(mode_ids, role=role, configured=configured),
         "ratios": ratios,
         "resolutions": resolutions,
         "duration": duration,
-        "audio": {
-            "supported": True,
-            "toggle": audio_toggle,
-            "default": True,
-            "description": audio_description,
-        },
         "defaults": {
             "mode": defaults.get("mode", mode_ids[0]),
             "ratio": defaults.get("ratio", default_ratio),
@@ -396,7 +373,6 @@ def _check_reference_counts(
 
 
 def validate_selection(
-    value: Any,
     profile: dict[str, Any],
     *,
     mode: str,
@@ -416,8 +392,6 @@ def validate_selection(
     d = caps["duration"]
     if not d["min"] <= seconds <= d["max"] or (seconds - d["min"]) % d["step"]:
         raise ValueError("时长不在该视频模型的配置范围内")
-    if value.generate_audio is False and not caps["audio"]["toggle"]:
-        raise ValueError("当前 MiniMax H3 执行图固定保留视频音频输出，暂不支持关闭音频")
     _check_reference_counts(mode, mode_cap, image_count, video_count, audio_count)
 
 
@@ -454,12 +428,6 @@ def image_capabilities(config: dict) -> dict:
         "ratios": ratios,
         "resolutions": resolutions,
         "duration": {"min": 1, "max": 1, "step": 1},
-        "audio": {
-            "supported": False,
-            "toggle": False,
-            "default": False,
-            "description": "",
-        },
         "max_images": max_images,
         "n": {"min": 1, "max": int(g.get("max_outputs", 4)), "step": 1, "default": 1},
         "negative_prompt": bool(g.get("negative_prompt", False)),

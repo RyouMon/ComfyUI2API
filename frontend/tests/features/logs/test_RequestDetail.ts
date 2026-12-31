@@ -13,7 +13,7 @@ test('test_should_show_actual_weights_and_job_when_displaying_tela_events', asyn
       { at: '2026-12-30T10:32:38.000Z', stage: 'finished', status: 'completed' },
     ],
   }
-  const html = render(h(RequestDetail, { detail, upscalePreset: 'fidelity', onUpscalePresetChange: () => {} }))
+  const html = render(h(RequestDetail, { detail }))
   assert.match(html, /提交 Tela/)
   assert.match(html, /ref2va.safetensors/)
   assert.match(html, /vid_1234/)
@@ -25,8 +25,6 @@ test('test_should_show_progress_when_running_task_has_percentage', async () => {
   const html = render(
     h(RequestDetail, {
       detail: { task_id: 'job', task: { status: 'in_progress', progress: 45 } },
-      upscalePreset: 'fidelity',
-      onUpscalePresetChange: () => {},
     }),
   )
   assert.match(html, /45%/)
@@ -37,8 +35,6 @@ test('test_should_render_collapsible_timeline_and_total_duration_without_redunda
   const { RequestDetail } = await load('features/logs/RequestDetail.tsx')
   const html = render(
     h(RequestDetail, {
-      upscalePreset: 'fidelity',
-      onUpscalePresetChange: () => {},
       detail: {
         id: 'req-1',
         task_id: 'job-1',
@@ -132,4 +128,21 @@ test('test_should_keep_pinned_stage_header_at_top_when_collapsing_scrolled_stage
   }
   collapseStagePreservingTop(details, shortSummary, scrollPane)
   assert.equal(scrollPane.scrollTop, 750)
+})
+
+test('test_should_offer_upscale_only_beside_each_finished_source_video_when_viewing_details', async () => {
+  const { RequestDetail } = await load('features/logs/RequestDetail.tsx')
+  const view = (status: string, resolution: string) => render(h(RequestDetail, {
+    detail: {
+      task_id: 'source', input: { resolution }, task: { status, outputs: [
+        { type: 'image', id: 'photo', url: '/photo' }, { type: 'video', id: 'clip', url: '/clip' },
+      ] },
+    },
+    renderUpscale: (output: any, source: string) => h('button', {}, 'upscale-' + source + '-' + output.id),
+  }))
+  const complete = view('completed', '480P')
+  assert.equal(complete.match(/upscale-source-clip/g)?.length, 1)
+  assert.doesNotMatch(complete, /upscale-source-photo/)
+  assert.doesNotMatch(view('in_progress', '480P'), /upscale-source/)
+  assert.doesNotMatch(view('completed', '2K'), /upscale-source/)
 })

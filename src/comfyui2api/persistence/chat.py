@@ -137,6 +137,7 @@ def externalize_chat_message(
         copy.deepcopy(message),
         settings,
         chat_media_task_id(session_id, message_id),
+        fingerprint=True,
     )
 
 
@@ -159,7 +160,13 @@ def public_chat_message(message: dict[str, Any], session_id: str) -> dict[str, A
             if value.get("type") == "file" and value.get("path"):
                 result = _chat_media_url(session_id, message_id, str(value["path"]))
                 return result
-            return {key: replace(item) for key, item in value.items()}
+            part = {key: replace(item) for key, item in value.items()}
+            # Keep the original URL for generation, download and PATCH. Only the
+            # view needs to recognize copies saved under different message IDs.
+            media = value.get("image") or value.get("data")
+            if isinstance(media, dict) and media.get("type") == "file" and media.get("sha256"):
+                part["mediaSha256"] = media["sha256"]
+            return part
         return value
 
     return replace(copy.deepcopy(message))
@@ -186,7 +193,10 @@ def restore_chat_media_references(
         if isinstance(value, list):
             return [replace(item) for item in value]
         if isinstance(value, dict):
-            return {key: replace(item) for key, item in value.items()}
+            part = {key: replace(item) for key, item in value.items()}
+            if part.get("type") in ("image", "file"):
+                part.pop("mediaSha256", None)
+            return part
         return value
 
     return replace(copy.deepcopy(message))

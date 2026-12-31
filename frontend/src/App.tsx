@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Activity, Bot, ChevronRight, Code2, FileJson, LayoutDashboard, Menu, RefreshCw, Server, ShieldCheck, Wrench } from 'lucide-react'
+import { Activity, Bot, ChevronRight, Code2, FileJson, LayoutDashboard, Menu, RefreshCw, Server, ShieldCheck, Scaling, Wrench } from 'lucide-react'
 import { SidebarUserMenu } from '@/components/layout/SidebarUserMenu'
 import { WorkspaceHeader } from '@/components/layout/WorkspaceHeader'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import type { ComfyUIInstance } from '@/features/instances/ComfyUIInstances'
 import { api, type Capabilities } from '@/lib/api'
+import { isVideoUpscaleModel } from '@/lib/generation-input'
 import { chatJobs } from '@/lib/chat-jobs'
 import { chatStore } from '@/lib/chat-store'
 import { createId } from '@/lib/ids'
@@ -52,7 +53,9 @@ type Workflow = {
 }
 
 type VideoModel = {
-  plans?: { backend_id: string }[]
+  comfyui_instance_id?: string | null
+  config_json?: import('@/lib/api').ModelConfigJson
+  plans?: import('@/lib/api').GenerationModel['plans']
   id: string
   name: string
   description: string
@@ -92,6 +95,7 @@ const nav = [
   { id: 'overview', label: '设置概览', icon: LayoutDashboard },
   { id: 'instances', label: '生成后端', icon: Server },
   { id: 'models', label: '生成模型', icon: FileJson },
+  { id: 'upscale', label: 'ComfyUI 超分工作流', icon: Scaling },
   { id: 'providers', label: 'LLM 提供商', icon: Bot },
   { id: 'guides', label: '模型指南', icon: Wrench },
   { id: 'logs', label: '请求与日志', icon: Activity },
@@ -210,7 +214,10 @@ type RenderSettingsOptions = {
 function availableModels(data: Bootstrap | null) {
   if (!data) return []
   const enabled = new Set(data.comfyuiInstances.filter((backend) => backend.enabled).map((backend) => backend.id))
-  return data.videoModels.filter((model) => !model.plans?.length || enabled.has(model.plans[0].backend_id))
+  return data.videoModels.filter((model) => {
+    if (isVideoUpscaleModel(model) && model.comfyui_instance_id) return enabled.has(model.comfyui_instance_id)
+    return !model.plans?.length || enabled.has(model.plans[0].backend_id)
+  })
 }
 
 function refreshSettings(
@@ -328,8 +335,8 @@ function renderSettings({
     <SettingsContent key={active} detail={route.editor || route.taskId ? routeHash(route) : ''}>
       <Suspense fallback={<PanelFallback />}>
         {active === 'overview' && <Overview data={data} onNavigate={navigate} />}
-        {active === 'models' && (
-          <ModelEditor data={data} navigation={navigation} save={save} remove={remove} onNavigate={navigate} onRefresh={refresh} />
+        {(active === 'models' || active === 'upscale') && (
+          <ModelEditor key={active} upscale={active === 'upscale'} data={data} navigation={navigation} save={save} remove={remove} onNavigate={navigate} onRefresh={refresh} />
         )}
         {active === 'instances' && <ComfyUIInstances items={data.comfyuiInstances || []} navigation={navigation} onRefresh={refresh} />}
         {active === 'providers' && <ProviderPanel items={data.llmProviders} navigation={navigation} save={save} remove={remove} />}
@@ -337,7 +344,7 @@ function renderSettings({
         {active === 'logs' && (
           <RequestLogs
             taskId={route.taskId || ''}
-            models={data.videoModels}
+            models={availableModels(data)}
             onOpenTask={openTask}
             onEditRegenerate={editAndRegenerate}
             onBack={navigation.onBack}
@@ -529,9 +536,11 @@ function renderNavigation({ active, setMobileNavOpen, navigate, mobileNavOpen, a
 
 function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Page) => void }) {
   const count = (items: { enabled: boolean }[]) => items.filter((item) => item.enabled !== false).length + ' / ' + items.length + ' 已启用'
+  const split = nav.findIndex(({ id }) => id === 'logs')
   const details = {
     instances: ['配置 ComfyUI 或 Tela 服务，检查连接与模型目录', count(data.comfyuiInstances || [])],
-    models: ['管理图片、视频和超分模型的生成能力与执行方案', count(data.videoModels)],
+    models: ['管理图片和视频生成模型的能力与执行方案', count(data.videoModels.filter((item) => !isVideoUpscaleModel(item)))],
+    upscale: ['管理 ComfyUI 的独立视频超分工作流', count(data.videoModels.filter(isVideoUpscaleModel))],
     providers: ['管理 Context IR 使用的接口和模型目录', count(data.llmProviders)],
     guides: ['编辑系统提示词，导入和维护技能文件', count(data.modelGuides)],
     logs: ['查看任务进度、生成结果和错误详情', (data.counts.requests || 0) + ' 条记录'],
@@ -545,7 +554,7 @@ function Overview({ data, onNavigate }: { data: Bootstrap; onNavigate: (id: Page
         <section key={group} className="space-y-3">
           <h3 className="font-semibold">{group}</h3>
           <div className="divide-y rounded-xl border bg-card">
-            {nav.slice(index ? 5 : 1, index ? undefined : 5).map(({ id, label, icon: Icon }) => {
+            {nav.slice(index ? split : 1, index ? undefined : split).map(({ id, label, icon: Icon }) => {
               if (id === 'overview') return null
               const [hint, status] = details[id]
               return (

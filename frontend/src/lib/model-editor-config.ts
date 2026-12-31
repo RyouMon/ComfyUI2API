@@ -19,6 +19,9 @@ export type TelaPlan = {
   mode_models: Record<string, string>
   sampling_profiles: Record<string, { steps?: number; cfg?: number; prompt_neg?: string; sampler?: string; audio?: 'none' | 'generate' }>
   default_sampling_profile: string
+  upscaler?: string
+  latent_upscaler?: string
+  default_upscale?: 'off' | 'upscaler' | 'latent-upscaler'
 }
 
 type ModelDraft = ProviderSelection & {

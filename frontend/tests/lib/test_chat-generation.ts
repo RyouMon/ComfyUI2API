@@ -23,7 +23,6 @@ test('test_should_reset_parameters_when_leaving_upscale', () => {
     duration: 10,
     width: 1280,
     height: 720,
-    audio: true,
   }
   const switched = reconcileGenerationConfig({ ...baseConfig, modelId: upscaleModel.id }, upscaleModel, regularVideo)
   assert.equal(switched.modelId, 'minimax-h3-upscale-2k')
@@ -64,7 +63,7 @@ test('test_should_reference_gateway_output_when_creating_upscale', () => {
     parameters: { steps: '2', sharp_curve: false },
   })
   assert.equal(user.role, 'user')
-  assert.equal(user.content[0].text, '超分至 2K（原画保真）')
+  assert.equal(user.content[0].text, '超分至 2K（2 步 · 不锐化）')
   assert.equal(assistant.metadata.custom.requestConfig?.extraMetadata?.action, 'upscale_2k')
   assert.equal(assistant.metadata.custom.requestConfig?.extraMetadata?.source_task_id, 'tsk_src')
 
@@ -73,6 +72,7 @@ test('test_should_reference_gateway_output_when_creating_upscale', () => {
   assert.equal(body.context_ir, false)
   assert.equal(body.ratio, 'auto')
   assert.equal(body.resolution, '2K')
+  assert.equal('generate_audio' in body, false)
   assert.deepEqual(body.parameters, { steps: '2', sharp_curve: false })
   assert.equal(body.metadata.action, 'upscale_2k')
   assert.equal(body.metadata.source_task_id, 'tsk_src')
@@ -108,7 +108,6 @@ test('test_should_use_default_prompt_when_video_prompt_empty', () => {
     duration: 5,
     width: 2560,
     height: 1440,
-    audio: true,
     parameters: { steps: '3', unknown_key: 'ignored' },
   }
   const body = generationBody(user, config, [upscaleModel], 50_000_000) as any
@@ -132,6 +131,7 @@ test('test_should_resolve_origin_when_upscaling_from_logs', () => {
   assert.equal(body.context_ir, false)
   assert.equal(body.ratio, 'auto')
   assert.equal(body.resolution, '2K')
+  assert.equal('generate_audio' in body, false)
   assert.deepEqual(body.parameters, { steps: '3', sharp_curve: true })
   assert.deepEqual(body.metadata, {
     client_id: 'comfyui2api-logs',

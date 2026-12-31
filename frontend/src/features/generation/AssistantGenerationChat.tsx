@@ -1,3 +1,4 @@
+import { inputModel, isStandalone } from '@/lib/tela-upscale'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AssistantRuntimeProvider,
@@ -10,7 +11,7 @@ import {
 import { MessageSquare, Plus, Settings2, Trash2, X } from 'lucide-react'
 import { type GenerationModel } from '@/lib/api'
 import { ChatState, type ChatConfig } from '@/lib/chat-store'
-import { configDefaults, findVideoUpscaleModel, reconcileGenerationConfig } from '@/lib/generation-input'
+import { configDefaults, isVideoUpscaleModel, reconcileGenerationConfig } from '@/lib/generation-input'
 import { SidebarUserMenu } from '@/components/layout/SidebarUserMenu'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -33,6 +34,7 @@ import { MediaAttachmentAdapter } from './Attachments'
 import { type PendingDraft, ChatRuntimeBridge } from './ChatRuntimeBridge'
 import { useChatThreads, useChatRuntime } from './use-chat-runtime'
 import { ChatCapabilitiesContext, UserMessage, AssistantMessage } from './ChatMessages'
+import { ChatPreviewProvider } from './ChatMedia'
 import { ChatComposer } from './ChatComposer'
 
 type AssistantGenerationChatProps = {
@@ -46,16 +48,17 @@ type AssistantGenerationChatProps = {
   onLogout?: () => void
 }
 
-function ChatEmptyState({ onSelect }: { onSelect: () => void }) {
+function ChatEmptyState({ onSelect, upscale, standalone }: { onSelect: () => void; upscale: boolean; standalone: boolean }) {
   return (
     <ThreadPrimitive.Empty>
       <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pb-8 pt-[clamp(4.5rem,17vh,10.5rem)] text-center sm:pb-12">
-        <h2 className="text-balance text-3xl font-semibold tracking-[-0.03em] text-foreground sm:text-5xl">你想创作什么？</h2>
+        <h2 className="text-balance text-3xl font-semibold tracking-[-0.03em] text-foreground sm:text-5xl">{upscale ? '想提升哪段视频的清晰度？' : '你想创作什么？'}</h2>
+        {upscale ? <p className="mt-5 text-sm leading-6 text-muted-foreground">{standalone ? '添加或拖入一个视频，使用当前模型的 Upscaler 放大。' : '添加或拖入一个视频，使用 ComfyUI 超分工作流处理。'}</p> : (
         <div className="mt-7 flex flex-wrap justify-center gap-2">
           <Suggestion text="雨夜街角的固定镜头" onSelect={onSelect} />
           <Suggestion text="橘猫回头看向镜头" onSelect={onSelect} />
           <Suggestion text="柔和光线下的产品展示" onSelect={onSelect} />
-        </div>
+        </div>)}
       </div>
     </ThreadPrimitive.Empty>
   )
@@ -172,9 +175,8 @@ export function AssistantGenerationChat({
   onLogout,
 }: AssistantGenerationChatProps) {
   const models = useMemo(() => allModels.filter((model) => model.enabled && model.capabilities?.modes?.length), [allModels])
-  const upscaleModel = useMemo(() => findVideoUpscaleModel(models), [models])
   const [config, setConfigState] = useState<ChatConfig>(() =>
-    configDefaults(models.find((model) => model.id === 'minimaxh3-context-ir') || models[0]),
+    configDefaults(models.find((model) => model.id === 'minimaxh3-context-ir') || models.find((model) => !isVideoUpscaleModel(model)) || models[0]),
   )
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const focusComposer = useCallback(() => composerInputRef.current?.focus({ preventScroll: true }), [])
@@ -193,8 +195,8 @@ export function AssistantGenerationChat({
     if (selectedModel) setConfigState((current) => reconcileGenerationConfig(current, selectedModel))
   }, [selectedModel])
 
-  const selectedModelRef = useRef(selectedModel)
-  selectedModelRef.current = selectedModel
+  const selectedModelRef = useRef<GenerationModel | undefined>(selectedModel)
+  selectedModelRef.current = inputModel(selectedModel, config)
   const attachmentAdapter = useMemo<AttachmentAdapter>(() => new MediaAttachmentAdapter(() => selectedModelRef.current), [])
   const { state, threadId, regenerateNotice, setRegenerateNotice, switchThread, makeDraftThread, selectThreadForDraft } = useChatThreads(
     models,
@@ -233,7 +235,6 @@ export function AssistantGenerationChat({
     )
 
   return renderConversation({
-    upscaleModel,
     runtime,
     models,
     maxMediaBytes,
@@ -256,7 +257,6 @@ export function AssistantGenerationChat({
 }
 
 type RenderConversationOptions = {
-  upscaleModel: GenerationModel | undefined
   runtime: ReturnType<typeof useChatRuntime>
   models: GenerationModel[]
   maxMediaBytes: number
@@ -278,7 +278,6 @@ type RenderConversationOptions = {
 }
 
 function renderConversation({
-  upscaleModel,
   runtime,
   models,
   maxMediaBytes,
@@ -299,11 +298,10 @@ function renderConversation({
   onLogout,
 }: RenderConversationOptions) {
   return (
-    <ChatCapabilitiesContext.Provider value={{ upscaleModel }}>
+    <ChatCapabilitiesContext.Provider value={{ models, maxMediaBytes }}>
       <AssistantRuntimeProvider runtime={runtime}>
         <ChatRuntimeBridge
           models={models}
-          maxMediaBytes={maxMediaBytes}
           chatLoaded={state.loaded}
           pendingDraft={pendingDraft}
           onConsumePendingDraft={onConsumePendingDraft}
@@ -327,12 +325,14 @@ function renderConversation({
                   {state.threads.find((t) => t.id === threadId)?.title || '新会话'}
                 </h2>
               </div>
-              <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 sm:px-4">
-                <ChatEmptyState onSelect={focusComposer} />
-                <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+              <ThreadPrimitive.Viewport data-chat-viewport className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 sm:px-4">
+                <ChatEmptyState onSelect={focusComposer} standalone={isStandalone(config)} upscale={isStandalone(config) || isVideoUpscaleModel(models.find((item) => item.id === config.modelId))} />
+                <ChatPreviewProvider>
+                  <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                </ChatPreviewProvider>
               </ThreadPrimitive.Viewport>
               <div className="shrink-0 px-1 pb-4 pt-2 sm:px-4 sm:pb-6">
-                <ChatComposer models={models} config={config} setConfig={setConfig} inputRef={composerInputRef} maxMediaBytes={maxMediaBytes} />
+                <ChatComposer restoreConfig={restoreConfig} models={models} config={config} setConfig={setConfig} inputRef={composerInputRef} maxMediaBytes={maxMediaBytes} />
               </div>
             </ThreadPrimitive.Root>
           </SidebarProvider>
@@ -378,7 +378,7 @@ function useComposerConfig(setConfigState: React.Dispatch<React.SetStateAction<C
       setConfigState((current) => {
         const targetModel = models.find((model) => model.id === nextConfig.modelId)
         if (!targetModel) return current
-        return reconcileGenerationConfig({ ...current, ...nextConfig, modelId: targetModel.id, apiModelId: undefined }, targetModel)
+        return reconcileGenerationConfig({ ...nextConfig, modelId: targetModel.id, apiModelId: undefined }, targetModel)
       }),
     [models],
   )

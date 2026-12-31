@@ -13,7 +13,6 @@ export type ChatConfig = {
   duration: number
   width: number
   height: number
-  audio: boolean
   n?: number
   outputFormat?: string
   negativePrompt?: string
@@ -23,7 +22,7 @@ export type ChatConfig = {
 }
 export type TaskMeta = {
   version?: number
-  outputs?: { id: string; type: string; url: string; filename: string }[]
+  outputs?: { id: string; type: string; url: string; filename: string; width?: number | null; height?: number | null }[]
   taskId?: string
   status?: string
   stage?: string

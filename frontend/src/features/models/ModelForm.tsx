@@ -1,3 +1,4 @@
+import { canvasSize } from '@/lib/upscale'
 import { AdminSelect } from '@/components/ui/admin-select'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, Plus, Trash2, Upload, WandSparkles } from 'lucide-react'
@@ -11,12 +12,12 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { type ConfirmOptions, useConfirm } from '@/components/ui/confirm-dialog'
+import { UpscaleDefaults, UpscaleProcessing } from './UpscaleSettings'
+import { Field, fieldClass } from './ModelField'
 import { type ModelProps, emptyWorkflow, imageGeneration, selectBackend, telaDefaults } from './model-defaults'
 import { TelaPlanEditor, VideoModes } from './TelaPlanEditor'
 import { type DraftRecord, serializeConfig, formatDraftTime, removeDraft, saveDraft } from './drafts'
-import { infer } from './bindings'
-
-const fieldClass = 'h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-base md:text-sm'
+import { infer, videoBindingIssue } from './bindings'
 
 const videoFields = [
   'prompt',
@@ -39,7 +40,6 @@ const videoFields = [
   'filename_prefix',
   'keyframe_role',
   'ref_image_size',
-  'generate_audio',
   'sampling_profile',
 ]
 
@@ -48,26 +48,6 @@ const imageFields = ['prompt', 'negative_prompt', 'seed', 'images', 'image_count
 const videoResolutionChoices = ['360P', '480P', '720P', '1080P', '2K', 'custom']
 
 const defaultVideoResolutions = ['360P', '416P', '480P', '540P', '640P', '720P', '768P', '832P', '928P', '1024P', '1080P', 'custom']
-
-const videoUpscaleGeneration = {
-  modes: ['reference'],
-  ratios: ['auto', '16:9', '9:16', '4:3', '3:4', '1:1', '2:3', '3:2', '21:9'],
-  resolutions: ['1080P', '2K', 'custom'],
-  duration: { min: 1, max: 6, step: 1 },
-  max_images: 0,
-  max_videos: 1,
-  max_audios: 0,
-  defaults: { mode: 'reference', ratio: 'auto', resolution: '2K', duration: 5 },
-}
-
-function Field({ label, children }: any) {
-  return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm">
-      <span className="font-medium">{label}</span>
-      {children}
-    </div>
-  )
-}
 
 function parseConfig(text: string) {
   const config = JSON.parse(text)
@@ -99,13 +79,13 @@ export function ModelForm({
 }) {
   const { confirm, dialog: confirmDialog } = useConfirm()
   const { onBack, onDone, onDirtyChange } = navigation
-  const draft = useModelDraft(initialModel, initialDraft, initialError)
+  const draft = useModelDraft(initialModel, initialDraft, initialError, navigation.editor?.tab)
   const { current, tabs, tab, setTab, error, setError, saving, draftSavedAt, rawConfigText, draftError } = draft
   const editingExisting = Boolean(sourceModel)
   const config = current.config_json || {}
   const image = config.media_type === 'image'
   const isVideoUpscale = !image && config.role === 'video_upscale'
-  const instances = data.comfyuiInstances || []
+  const instances = (data.comfyuiInstances || []).filter((item) => !isVideoUpscale || item.kind !== 'tela')
   const workflows = current.workflows || current.workflows_json || []
   const dirty = draftError ? true : draftSavedAt ? 'draft' : false
   useLayoutEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
@@ -120,7 +100,7 @@ export function ModelForm({
 
   const setConfig = (patch: any) => update({ config_json: { ...config, ...patch } })
   const setGeneration = (patch: any) => setConfig({ generation: changeGeneration(config.generation, patch, image) })
-  const { updateWorkflow, parse } = workflowActions(workflows, update, setError)
+  const { updateWorkflow, parse } = workflowActions(workflows, update, setError, image)
 
   const { submit, deleteModel, clearDraft } = modelActions({
     ...draft,
@@ -145,7 +125,7 @@ export function ModelForm({
   return (
     <>
       <Tabs ref={tabs} value={tab} onValueChange={changeTab} className="gap-6">
-        {renderFormHeading({ editingExisting, sourceModel, onBack, saving, submit, status, draftError, error })}
+        {renderFormHeading({ isVideoUpscale, editingExisting, sourceModel, onBack, saving, submit, status, draftError, error })}
         {renderModelTabs({
           saving,
           current,
@@ -199,6 +179,7 @@ type ModelActionsOptions = {
 }
 
 type RenderFormHeadingOptions = {
+  isVideoUpscale: boolean
   editingExisting: boolean
   sourceModel: any
   onBack: () => void
@@ -209,25 +190,25 @@ type RenderFormHeadingOptions = {
   error: string
 }
 
-function renderFormHeading({ editingExisting, sourceModel, onBack, saving, submit, status, draftError, error }: RenderFormHeadingOptions) {
+function renderFormHeading({ isVideoUpscale, editingExisting, sourceModel, onBack, saving, submit, status, draftError, error }: RenderFormHeadingOptions) {
   return (
     <EditorHeader
-      title={editingExisting ? '编辑模型 · ' + sourceModel.name : '新增生成模型'}
+      title={isVideoUpscale ? (editingExisting ? '编辑超分工作流 · ' + sourceModel.name : '新增超分工作流') : editingExisting ? '编辑模型 · ' + sourceModel.name : '新增生成模型'}
       onBack={onBack}
       saving={saving}
-      saveLabel="保存模型"
+      saveLabel={isVideoUpscale ? '保存工作流' : '保存模型'}
       onSave={() => void submit()}
       status={status}
     >
-      <TabsList aria-label="模型配置" className="grid h-10 w-full grid-cols-4 sm:inline-flex sm:w-fit">
+      <TabsList aria-label={isVideoUpscale ? '超分工作流配置' : '模型配置'} className="grid h-10 w-full grid-cols-4 sm:inline-flex sm:w-fit">
         <TabsTrigger className="px-1 sm:px-4" value="basic">
           基本信息
         </TabsTrigger>
         <TabsTrigger className="px-1 sm:px-4" value="capabilities">
-          生成能力
+          {isVideoUpscale ? '超分设置' : '生成能力'}
         </TabsTrigger>
         <TabsTrigger className="px-1 sm:px-4" value="workflows">
-          执行方案
+          {isVideoUpscale ? '工作流配置' : '执行方案'}
         </TabsTrigger>
         <TabsTrigger className="px-1 sm:px-4" value="advanced">
           高级配置
@@ -307,13 +288,14 @@ function renderModelTabs({
         deleteModel,
         clearDraft,
       })}
-      {renderModelCapabilities({ image, isVideoUpscale, setConfig, config, update, setGeneration, tela: Boolean(current.plans?.length) })}
+      {renderModelCapabilities({ image, isVideoUpscale, fixedSize: isVideoUpscale && canvasSize(workflows), contextIR: Boolean(current.context_ir_enabled), setConfig, config, update, setGeneration, tela: Boolean(current.plans?.length) })}
       {current.plans?.[0] ? (
         <TabsContent value="workflows">
           <TelaPlanEditor plan={current.plans[0]} image={image} modes={config.generation?.modes}
             onChange={(plan) => update({ plans: [plan] })} />
         </TabsContent>
       ) : renderModelWorkflows({ update, workflows, tab, image, config, updateWorkflow,
+        backend: isVideoUpscale ? renderModelInstance(onNavigate, current, update, instances, editingExisting) : undefined,
         instances: instances.filter((item: any) => item.kind !== 'tela'), parse })}
       {renderAdvancedModel({ rawConfigText, updateAdvancedConfigText, setError, dirty, clearDraft })}
     </fieldset>
@@ -352,6 +334,8 @@ function modelActions({
     } catch {
       return invalid('高级能力配置格式有误，请检查 JSON 和生成参数。', 'advanced')
     }
+    const issue = upscaleWorkflowIssue(current, workflows)
+    if (issue) return invalid(issue, 'workflows')
     let payload: ReturnType<typeof buildModelSavePayload>
     try {
       payload = buildModelSavePayload(current, sourceModel, data.videoModels)
@@ -411,7 +395,13 @@ function modelActions({
   return { submit, deleteModel, clearDraft }
 }
 
-function workflowActions(workflows: any, update: (patch: any) => void, setError: React.Dispatch<React.SetStateAction<string>>) {
+function upscaleWorkflowIssue(current: any, workflows: any[]) {
+  if (current.config_json?.role !== 'video_upscale') return
+  if (!current.comfyui_instance_id) return '请在工作流配置中选择 ComfyUI 后端。'
+  return workflows.map(videoBindingIssue).find(Boolean)
+}
+
+function workflowActions(workflows: any, update: (patch: any) => void, setError: React.Dispatch<React.SetStateAction<string>>, image: boolean) {
   const updateWorkflow = (index: number, patch: any) => {
     const next = workflows.map((workflow: any, itemIndex: number) => (itemIndex === index ? { ...workflow, ...patch } : workflow))
     update({ workflows: next, workflows_json: next })
@@ -422,11 +412,12 @@ function workflowActions(workflows: any, update: (patch: any) => void, setError:
       const graph = JSON.parse(text ?? workflows[index].api_json)
       if (!Object.keys(graph).length || Object.values<any>(graph).some((node) => !node.class_type || !node.inputs))
         throw new Error('请选择 ComfyUI 导出的 API JSON。画布 JSON 无法用于执行工作流。')
-      const output = Object.keys(graph).find((key) => ['SaveImage', 'SaveVideo', 'VHS_VideoCombine'].includes(graph[key].class_type))
+      const outputs = image ? ['SaveImage'] : ['SaveVideo', 'VHS_VideoCombine']
+      const output = Object.keys(graph).find((key) => outputs.includes(graph[key].class_type))
       updateWorkflow(index, {
         api_json: JSON.stringify(graph, null, 2),
         input_bindings: infer(graph),
-        output_node_id: output || workflows[index].output_node_id,
+        output_node_id: output || (graph[workflows[index].output_node_id] ? workflows[index].output_node_id : ''),
       })
       setError('')
     } catch (cause) {
@@ -557,7 +548,24 @@ function renderAdvancedModel({ rawConfigText, updateAdvancedConfigText, setError
   )
 }
 
+function WorkflowGuidance({ image, upscale }: { image: boolean; upscale: boolean }) {
+  if (image) return <p className="text-xs text-muted-foreground">导入 ComfyUI 的 API JSON，确认输出节点和输入绑定。</p>
+  return (
+    <div className="space-y-1.5 text-sm leading-6 text-muted-foreground">
+      {upscale ? (
+        <p>在 ComfyUI 画布中选择超分模型，连接视频输入和保存节点。导入 API JSON 后，核对 video_1 与视频输出节点。固定倍率的工作流按画布输出，只有绑定了尺寸参数才会读取目标分辨率。</p>
+      ) : (
+        <>
+          <p>生成时超分由画布决定。请在 ComfyUI 中配置超分节点和模型，将输出连接到保存节点，再导入 API JSON。</p>
+          <a className="inline-flex font-medium text-foreground underline underline-offset-4" href="#upscale">为已有视频配置独立超分工作流</a>
+        </>
+      )}
+    </div>
+  )
+}
+
 type RenderModelWorkflowsOptions = {
+  backend?: React.ReactNode
   update: (patch: any) => void
   workflows: any
   tab: string
@@ -568,10 +576,11 @@ type RenderModelWorkflowsOptions = {
   parse: (index: number, text?: string) => void
 }
 
-function renderModelWorkflows({ update, workflows, tab, image, config, updateWorkflow, instances, parse }: RenderModelWorkflowsOptions) {
+function renderModelWorkflows({ backend, update, workflows, tab, image, config, updateWorkflow, instances, parse }: RenderModelWorkflowsOptions) {
   return (
     <TabsContent value="workflows">
       <section className="min-w-0 space-y-4">
+        {backend}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-medium">ComfyUI 工作流</h3>
           <Button variant="outline" onClick={() => update({ workflows: [...workflows, { ...emptyWorkflow(), id: 'workflow-' + Date.now() }] })}>
@@ -579,7 +588,7 @@ function renderModelWorkflows({ update, workflows, tab, image, config, updateWor
             添加工作流
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">直接导入 ComfyUI 导出的 API JSON。解析后从节点列表中确认输出节点和输入绑定。</p>
+        <WorkflowGuidance image={image} upscale={config.role === 'video_upscale'} />
         {tab === 'workflows' &&
           workflows.map((workflow: any, index: number) => {
             let graph: any = {}
@@ -639,6 +648,8 @@ function renderModelWorkflows({ update, workflows, tab, image, config, updateWor
 }
 
 type RenderModelCapabilitiesOptions = {
+  fixedSize: boolean
+  contextIR: boolean
   tela: boolean
   image: boolean
   isVideoUpscale: boolean
@@ -820,49 +831,17 @@ function changeGeneration(previous: any, patch: any, image: boolean) {
   return next
 }
 
-function renderModelCapabilities({ tela, image, isVideoUpscale, setConfig, config, update, setGeneration }: RenderModelCapabilitiesOptions) {
+function renderModelCapabilities({ tela, image, isVideoUpscale, fixedSize, contextIR, setConfig, config, update, setGeneration }: RenderModelCapabilitiesOptions) {
   return (
     <TabsContent value="capabilities">
       {!image && (
         <section className="space-y-5">
-          <h3 className="font-semibold">视频能力</h3>
+          <h3 className="font-semibold">{isVideoUpscale ? '输出与处理方式' : '视频能力'}</h3>
+          {fixedSize && <p className="text-sm text-muted-foreground">输出尺寸由 ComfyUI 画布决定。绑定宽高或分辨率后，可以在此设置目标尺寸。</p>}
+          {isVideoUpscale && !fixedSize && <UpscaleDefaults config={config} setGeneration={setGeneration} setConfig={setConfig} />}
           {tela && <VideoModes modes={config.generation?.modes} onChange={(modes) => setGeneration({ modes })} />}
-          <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-            <Field label="模型用途">
-              <AdminSelect
-                aria-label="模型用途"
-                className={fieldClass}
-                value={isVideoUpscale ? 'video_upscale' : 'video_generation'}
-                onChange={(event) => {
-                  const nextRole = event.target.value
-                  if (nextRole === 'video_upscale') {
-                    setConfig({
-                      role: 'video_upscale',
-                      default_context_ir: config.default_context_ir ?? false,
-                      auto_chunk: config.auto_chunk ?? true,
-                      chunk_duration: config.chunk_duration ?? 5,
-                      chunk_overlap: config.chunk_overlap ?? 0.5,
-                      max_input_duration: config.max_input_duration ?? 60,
-                      ensure_audio_track: config.ensure_audio_track ?? true,
-                      generation: config.generation?.resolutions?.includes('2K') ? config.generation : videoUpscaleGeneration,
-                    })
-                  } else {
-                    const nextConfig = { ...config, role: 'video_generation' }
-                    delete nextConfig.default_context_ir
-                    delete nextConfig.auto_chunk
-                    delete nextConfig.chunk_duration
-                    delete nextConfig.chunk_overlap
-                    delete nextConfig.max_input_duration
-                    delete nextConfig.ensure_audio_track
-                    update({ config_json: nextConfig })
-                  }
-                }}
-              >
-                <option value="video_generation">常规视频生成</option>
-                {!tela && <option value="video_upscale">视频超分（2K）</option>}
-              </AdminSelect>
-            </Field>
-            <Field label="分辨率档位">
+          {!fixedSize && <div className="min-w-0">
+            <Field label={isVideoUpscale ? '可选分辨率' : '分辨率档位'}>
               <div className="flex flex-wrap gap-3 pt-1">
                 {videoResolutionChoices.map((tier) => {
                   const activeList: string[] =
@@ -880,9 +859,9 @@ function renderModelCapabilities({ tela, image, isVideoUpscale, setConfig, confi
                         checked={checked}
                         onChange={(event) => {
                           const nextResolutions = event.target.checked ? [...activeList, tier] : activeList.filter((item) => item !== tier)
-                          if (!nextResolutions.length) return
+                          if (!nextResolutions.length || (isVideoUpscale && nextResolutions.every((value) => value === 'custom'))) return
                           const currentDefault = config.generation?.defaults?.resolution
-                          const nextDefault = currentDefault && nextResolutions.includes(currentDefault) ? currentDefault : nextResolutions[0]
+                          const nextDefault = currentDefault && nextResolutions.includes(currentDefault) ? currentDefault : nextResolutions.find((value) => value !== 'custom') || nextResolutions[0]
                           setGeneration({
                             resolutions: nextResolutions,
                             defaults: { ...(config.generation?.defaults || {}), resolution: nextDefault },
@@ -895,8 +874,8 @@ function renderModelCapabilities({ tela, image, isVideoUpscale, setConfig, confi
                 })}
               </div>
             </Field>
-            {renderChunkSettings(isVideoUpscale, config, setConfig)}
-          </div>
+          </div>}
+          {isVideoUpscale && <UpscaleProcessing config={config} setConfig={setConfig} contextIR={contextIR} />}
         </section>
       )}
       {image && renderImageCapabilities(config, setGeneration, tela)}
@@ -1023,78 +1002,6 @@ function renderDimensionLimits(config: any, setGeneration: (patch: any) => void)
   )
 }
 
-function renderChunkSettings(isVideoUpscale: boolean, config: any, setConfig: (patch: any) => void) {
-  return (
-    <>
-      {isVideoUpscale && (
-        <>
-          <Field label="最大输入总时长（秒）">
-            <Input
-              aria-label="最大输入总时长"
-              type="number"
-              min={1}
-              max={600}
-              step={1}
-              value={config.max_input_duration ?? (config.auto_chunk !== false ? 60 : 6)}
-              onChange={(event) => {
-                const parsed = Math.max(1, Math.min(600, Number(event.target.value) || 60))
-                setConfig({ max_input_duration: parsed })
-              }}
-            />
-          </Field>
-          {renderVideoToggles(config, setConfig)}
-          {Boolean(config.auto_chunk) && (
-            <>
-              <Field label="单段窗口时长（秒，建议 5）">
-                <Input
-                  aria-label="单段窗口时长"
-                  type="number"
-                  min={2}
-                  max={15}
-                  step={0.5}
-                  value={config.chunk_duration ?? 5}
-                  onChange={(event) => {
-                    const parsed = Math.max(2, Math.min(15, Number(event.target.value) || 5))
-                    const overlap = Math.min(Number(config.chunk_overlap ?? 0.5), Math.max(0, parsed / 2 - 0.1))
-                    setConfig({ chunk_duration: parsed, chunk_overlap: Number(overlap.toFixed(2)) })
-                  }}
-                />
-              </Field>
-              <Field label="相邻分片重叠时长（秒，建议 0.5）">
-                <Input
-                  aria-label="相邻分片重叠时长"
-                  type="number"
-                  min={0}
-                  max={Math.max(0, Number(config.chunk_duration ?? 5) / 2 - 0.1)}
-                  step={0.1}
-                  value={config.chunk_overlap ?? 0.5}
-                  onChange={(event) => {
-                    const maxOv = Math.max(0, Number(config.chunk_duration ?? 5) / 2 - 0.1)
-                    const raw = Number(event.target.value)
-                    const parsed = Number.isFinite(raw) ? Math.max(0, Math.min(maxOv, raw)) : 0.5
-                    setConfig({ chunk_overlap: Number(parsed.toFixed(2)) })
-                  }}
-                />
-              </Field>
-            </>
-          )}
-          <div className="sm:col-span-2">
-            <Field label="默认保真提示词（用户留空或一键超分时自动使用）">
-              <Textarea
-                aria-label="默认保真提示词"
-                rows={3}
-                value={config.default_prompt || ''}
-                placeholder="<Video 1> is the exact reference video. Faithfully upscale..."
-                onChange={(event) => setConfig({ default_prompt: event.target.value })}
-              />
-            </Field>
-          </div>
-        </>
-      )}
-    </>
-  )
-}
-
 type RenderBasicModelOptions = {
   current: any
   update: (patch: any) => void
@@ -1108,48 +1015,6 @@ type RenderBasicModelOptions = {
   dirty: string | boolean
   deleteModel: () => Promise<void>
   clearDraft: () => Promise<void>
-}
-
-function renderVideoToggles(config: any, setConfig: (patch: any) => void) {
-  return (
-    <div className="flex flex-col justify-center gap-3">
-      <label className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-semibold">超长视频自动重叠分片超分</span>
-        <Switch
-          aria-label="超长视频自动重叠分片超分"
-          checked={Boolean(config.auto_chunk)}
-          onCheckedChange={(auto_chunk) =>
-            setConfig({
-              auto_chunk,
-              ...(auto_chunk
-                ? {
-                    chunk_duration: config.chunk_duration ?? 5,
-                    chunk_overlap: config.chunk_overlap ?? 0.5,
-                    max_input_duration: Math.max(Number(config.max_input_duration || 6), 60),
-                  }
-                : {}),
-            })
-          }
-        />
-      </label>
-      <label className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-semibold">无音轨视频自动补静音轨</span>
-        <Switch
-          aria-label="无音轨视频自动补静音轨"
-          checked={config.ensure_audio_track !== false}
-          onCheckedChange={(ensure_audio_track) => setConfig({ ensure_audio_track })}
-        />
-      </label>
-      <label className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-semibold">对话默认关闭 Context IR</span>
-        <Switch
-          aria-label="对话默认关闭 Context IR"
-          checked={config.default_context_ir === false}
-          onCheckedChange={(direct) => setConfig({ default_context_ir: !direct })}
-        />
-      </label>
-    </div>
-  )
 }
 
 function renderContextIr(current: any, update: (patch: any) => void) {
@@ -1170,43 +1035,37 @@ function renderContextIr(current: any, update: (patch: any) => void) {
 }
 
 function renderBasicModel({
-  current,
-  update,
-  editingExisting,
-  image,
-  setConfig,
-  config,
-  data,
-  onNavigate,
-  instances,
-  dirty,
-  deleteModel,
-  clearDraft,
+  current, update, editingExisting, image, setConfig, config, data,
+  onNavigate, instances, dirty, deleteModel, clearDraft,
 }: RenderBasicModelOptions) {
+  const upscale = config.role === 'video_upscale'
+  const entity = upscale ? '工作流' : '模型'
   return (
     <TabsContent value="basic" className="space-y-5">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="font-semibold">模型信息</h3>
+        <h3 className="font-semibold">{entity}信息</h3>
         <label className="flex items-center gap-2 text-sm">
-          <Switch aria-label="启用模型" checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} />
-          启用模型
+          <Switch aria-label={'启用' + entity} checked={current.enabled !== false} onCheckedChange={(enabled) => update({ enabled })} />
+          启用{entity}
         </label>
       </div>
       <div className="grid min-w-0 gap-5 sm:grid-cols-2">
-        <Field label="模型 ID">
+        <Field label={entity + ' ID'}>
           <Input
-            aria-label="模型 ID"
+            aria-label={entity + ' ID'}
             readOnly={editingExisting}
             className="read-only:bg-muted/50 read-only:text-muted-foreground"
             value={current.id}
             onChange={(event) => update({ id: event.target.value })}
           />
-          {editingExisting && <span className="text-xs text-muted-foreground">ID 固定。如需更换，请在列表中复制模型。</span>}
+          {editingExisting && <span className="text-xs text-muted-foreground">ID 固定。如需更换，请在列表中复制{entity}。</span>}
         </Field>
         <Field label="显示名称">
           <Input aria-label="显示名称" value={current.name} onChange={(event) => update({ name: event.target.value })} />
         </Field>
-        <Field label="媒体类型">
+        {upscale ? (
+          <Field label="处理类型"><p className="pt-2 text-muted-foreground">视频超分 · 单个视频</p></Field>
+        ) : <Field label="媒体类型">
           <AdminSelect
             aria-label="媒体类型"
             className={fieldClass}
@@ -1220,7 +1079,7 @@ function renderBasicModel({
             <option value="image">图片</option>
             <option value="video">视频</option>
           </AdminSelect>
-        </Field>
+        </Field>}
         <Field label="模型指南">
           <AdminSelect
             aria-label="模型指南"
@@ -1239,22 +1098,22 @@ function renderBasicModel({
           </AdminSelect>
         </Field>
       </div>
-      {renderModelInstance(onNavigate, current, update, instances, editingExisting)}
+      {!upscale && renderModelInstance(onNavigate, current, update, instances, editingExisting)}
       <Field label="说明">
         <Textarea
-          aria-label="模型说明"
+          aria-label={entity + '说明'}
           rows={2}
           value={current.description || ''}
           onChange={(event) => update({ description: event.target.value })}
         />
       </Field>
-      {renderContextIr(current, update)}
+      {!upscale && renderContextIr(current, update)}
       {(editingExisting || dirty) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-5">
           {editingExisting && (
             <Button type="button" variant="outline" className="text-destructive-soft" onClick={() => void deleteModel()}>
               <Trash2 />
-              删除模型
+              删除{entity}
             </Button>
           )}
           {dirty && (
@@ -1275,7 +1134,7 @@ function renderModelInstance(onNavigate: (page: Page) => void, current: any, upd
       <div className="flex items-center justify-between gap-2">
         <Label htmlFor="model-comfyui-instance">生成后端</Label>
         <Button type="button" variant="link" size="sm" onClick={() => onNavigate?.('instances')}>
-          管理实例
+          管理生成后端
         </Button>
       </div>
       <AdminSelect
@@ -1295,12 +1154,12 @@ function renderModelInstance(onNavigate: (page: Page) => void, current: any, upd
           </option>
         ))}
       </AdminSelect>
-      <p className="text-xs text-muted-foreground">{plan ? '在执行方案中选择 Tela 权重，可为不同生成模式指定独立权重。' : '地址与 Token 在实例中集中维护。工作流默认使用此实例。'}</p>
+      <p className="text-xs text-muted-foreground">{plan ? '在执行方案中选择 Tela 权重。视频模型还可以配置原生超分。' : '工作流默认使用此后端。连接地址和凭据在「生成后端」中维护。'}</p>
     </div>
   )
 }
 
-function useModelDraft(initialModel: any, initialDraft: DraftRecord | null, initialError?: string) {
+function useModelDraft(initialModel: any, initialDraft: DraftRecord | null, initialError?: string, initialTab = 'basic') {
   const [current, setValue] = useState(initialModel)
   const tabs = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState(() => {
@@ -1311,7 +1170,7 @@ function useModelDraft(initialModel: any, initialDraft: DraftRecord | null, init
         return 'advanced'
       }
     }
-    return 'basic'
+    return initialTab
   })
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)

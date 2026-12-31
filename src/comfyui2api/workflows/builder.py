@@ -467,7 +467,6 @@ def _binding_value(
         "filename_prefix": f"media-gateway/{task_id}",
         "keyframe_role": keyframe_role,
         "ref_image_size": str(request.get("ref_image_size") or "match"),
-        "generate_audio": request.get("generate_audio", True),
         "sampling_profile": str(
             request.get("sampling_profile")
             or request.get("acceleration")

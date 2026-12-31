@@ -55,7 +55,6 @@ class ContextIROfficialRepairTests(unittest.IsolatedAsyncioTestCase):
             "seconds": 5,
             "ratio": "1:1",
             "resolution": "768P",
-            "generate_audio": True,
             "images": [],
             "videos": [],
             "audios": [],

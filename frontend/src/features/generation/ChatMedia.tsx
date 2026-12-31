@@ -1,18 +1,77 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAui } from '@assistant-ui/react'
 import { AudioLines, Download, Expand, Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { appendChatMediaReference, loadChatMediaFile, type ChatMediaSource } from '@/lib/chat-media'
+import { appendChatMediaReference, ChatPreviews, loadChatMediaFile, type ChatMediaSource, type PreviewVariant } from '@/lib/chat-media'
 import { cn } from '@/lib/utils'
 
-type Props = { source: ChatMediaSource; variant?: 'attachment' | 'result' }
+type Props = { source: ChatMediaSource; variant?: PreviewVariant }
 
 const previewLabels = { image: '查看原图', video: '查看视频', audio: '播放音频' }
+const PreviewContext = createContext<ReturnType<typeof createPreviewContext> | null>(null)
+
+function createPreviewContext() {
+  const pending = new WeakMap<Element, () => void>()
+  let observer: IntersectionObserver | undefined
+  function observe(target: Element, show: () => void) {
+    observer ??= new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) pending.get(entry.target)?.()
+        }
+      },
+      { root: target.closest('[data-chat-viewport]'), rootMargin: '320px 0px' },
+    )
+    pending.set(target, show)
+    observer.observe(target)
+    return () => {
+      observer?.unobserve(target)
+      pending.delete(target)
+    }
+  }
+  return { previews: new ChatPreviews(), observe }
+}
+
+export function ChatPreviewProvider({ children }: { children: ReactNode }) {
+  const [context] = useState(createPreviewContext)
+  return <PreviewContext.Provider value={context}>{children}</PreviewContext.Provider>
+}
+
+function useNearViewport() {
+  const context = useContext(PreviewContext)
+  const ref = useRef<HTMLDivElement>(null)
+  const [ready, setReady] = useState(() => !context || typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    const target = ref.current
+    if (ready || !target) return
+    return context?.observe(target, () => setReady(true))
+  }, [context, ready])
+  return { ref, ready, onFocus: () => setReady(true) }
+}
 
 export function ChatMedia({ source, variant = 'result' }: Props) {
+  const { ref, ready, onFocus } = useNearViewport()
+  return (
+    <div
+      ref={ref}
+      onFocus={onFocus}
+      data-chat-media={source.kind}
+      data-media-name={source.name}
+      className={cn(
+        'group/media relative overflow-hidden rounded-xl bg-muted/20',
+        variant === 'attachment' && 'aspect-[4/3] w-44 ring-1 ring-border/30',
+      )}
+    >
+      <MediaContent key={source.url} source={source} variant={variant} ready={ready} />
+    </div>
+  )
+}
+
+function MediaContent({ source, variant, ready }: Required<Props> & { ready: boolean }) {
   const aui = useAui()
+  const [thumbnail, setThumbnail] = useThumbnail(source, variant, ready)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [busy, setBusy] = useState<'download' | 'reference' | null>(null)
   const operation = useRef<AbortController | null>(null)
@@ -49,35 +108,34 @@ export function ChatMedia({ source, variant = 'result' }: Props) {
   }
 
   const previewLabel = previewLabels[source.kind]
-  const thumbnail = mediaThumbnail(source, variant)
-
   return (
     <>
-      <div
-        data-chat-media={source.kind}
-        data-media-name={source.name}
-        className={cn(
-          'group/media relative overflow-hidden rounded-xl bg-muted/20',
-          variant === 'attachment' && 'aspect-[4/3] w-44 ring-1 ring-border/30',
-        )}
-      >
-        {variant === 'result' && source.kind === 'video' ? (
-          <video controls preload="metadata" src={source.url} aria-label={source.name} className="max-h-[520px] w-full rounded-xl bg-black" />
-        ) : variant === 'result' && source.kind === 'audio' ? (
-          <div className="px-3 pb-3 pt-14">
-            <audio controls preload="metadata" src={source.url} aria-label={source.name} className="w-full" />
-          </div>
-        ) : (
-          <button
-            type="button"
-            aria-label={`${previewLabel} ${source.name}`}
-            title={source.name}
-            onClick={() => setPreviewOpen(true)}
-            className="block size-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            {thumbnail}
-          </button>
-        )}
+      {variant === 'result' && source.kind === 'video' ? (
+        <video
+          controls
+          preload={ready ? 'metadata' : 'none'}
+          src={source.url}
+          aria-label={source.name}
+          width={source.width ?? undefined}
+          height={source.height ?? undefined}
+          className="max-h-[520px] w-full rounded-xl bg-black"
+        />
+      ) : variant === 'result' && source.kind === 'audio' ? (
+        <div className="px-3 pb-3 pt-14">
+          <audio controls preload={ready ? 'metadata' : 'none'} src={source.url} aria-label={source.name} className="w-full" />
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label={`${previewLabel} ${source.name}`}
+          title={source.name}
+          onClick={() => setPreviewOpen(true)}
+          className="block size-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <MediaThumbnail source={source} variant={variant} src={thumbnail} onError={() => setThumbnail(source.url)} />
+        </button>
+      )}
+      {ready && (
         <TooltipProvider delayDuration={150}>
           <div
             role="toolbar"
@@ -108,13 +166,18 @@ export function ChatMedia({ source, variant = 'result' }: Props) {
             ))}
           </div>
         </TooltipProvider>
-      </div>
-      {renderPreviewDialog(previewOpen, setPreviewOpen, source)}
+      )}
+      {ready && renderPreviewDialog(previewOpen, setPreviewOpen, source, thumbnail)}
     </>
   )
 }
 
-function renderPreviewDialog(previewOpen: boolean, setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>, source: ChatMediaSource) {
+function renderPreviewDialog(
+  previewOpen: boolean,
+  setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>,
+  source: ChatMediaSource,
+  thumbnail?: string,
+) {
   return (
     <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
       <DialogContent
@@ -126,7 +189,7 @@ function renderPreviewDialog(previewOpen: boolean, setPreviewOpen: React.Dispatc
         </DialogTitle>
         <div className="flex min-h-0 items-center justify-center overflow-auto rounded-xl bg-muted/20">
           {source.kind === 'image' ? (
-            <img src={source.url} alt={source.name} className="max-h-[82svh] max-w-full object-contain" />
+            <OriginalImage source={source} thumbnail={thumbnail} />
           ) : source.kind === 'video' ? (
             <video controls autoPlay src={source.url} className="max-h-[82svh] w-full" />
           ) : (
@@ -138,20 +201,78 @@ function renderPreviewDialog(previewOpen: boolean, setPreviewOpen: React.Dispatc
   )
 }
 
-function mediaThumbnail(source: ChatMediaSource, variant: string) {
-  return source.kind === 'image' ? (
+function OriginalImage({ source, thumbnail }: { source: ChatMediaSource; thumbnail?: string }) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
+  const showPreview = thumbnail && thumbnail !== source.url && status !== 'loaded'
+  const sizing = 'max-h-[82svh] max-w-full object-contain'
+  return (
+    <div className="relative flex min-h-12 min-w-40 items-center justify-center" aria-busy={status === 'loading'}>
+      <img
+        src={source.url}
+        alt={source.name}
+        decoding="async"
+        fetchPriority="high"
+        className={cn(sizing, (showPreview || status === 'failed') && 'hidden')}
+        onLoad={() => setStatus('loaded')}
+        onError={() => setStatus('failed')}
+      />
+      {showPreview && <img src={thumbnail} alt={source.name} width={source.width ?? undefined} className={sizing} />}
+      {status === 'loading' && (
+        <span role="status" className="absolute bottom-2 right-2 flex items-center gap-1.5 rounded-md bg-background/95 px-2 py-1 text-xs text-foreground">
+          <Loader2 className="size-3.5 motion-safe:animate-spin" />
+          正在加载原图
+        </span>
+      )}
+      {status === 'failed' && (
+        <span role="alert" className="absolute bottom-2 rounded-md bg-background px-2 py-1 text-xs">
+          原图加载失败，请稍后重试
+        </span>
+      )}
+    </div>
+  )
+}
+
+function useThumbnail(source: ChatMediaSource, variant: PreviewVariant, ready: boolean) {
+  const previews = useContext(PreviewContext)?.previews
+  const [src, setSrc] = useState<string>()
+  const { url, kind, mediaSha256 } = source
+  useEffect(() => {
+    if (!ready || kind === 'audio' || (kind === 'video' && variant === 'result')) return
+    let current = true
+    void (previews ?? new ChatPreviews()).resolve({ url, kind, mediaSha256 }, variant).then((value) => {
+      if (current) setSrc(value)
+    })
+    return () => {
+      current = false
+    }
+  }, [previews, ready, url, kind, mediaSha256, variant])
+  return [src, setSrc] as const
+}
+
+function MediaThumbnail({ source, variant, src, onError }: Required<Props> & { src?: string; onError: () => void }) {
+  const { kind, url } = source
+  if (kind === 'audio') {
+    return (
+      <span className="flex size-full items-center justify-center text-muted-foreground">
+        <AudioLines className="size-8" />
+      </span>
+    )
+  }
+  if (kind === 'video' && src === url) {
+    return <video src={url} muted preload="metadata" className="size-full object-cover" />
+  }
+  const result = variant === 'result'
+  return (
     <img
-      src={source.url}
-      alt={variant === 'result' ? '生成图片' : source.name}
-      className={variant === 'attachment' ? 'size-full object-cover' : 'max-h-[600px] w-full object-contain'}
+      src={src}
+      alt={result ? '生成图片' : source.name}
+      width={result ? source.width || 4 : undefined}
+      height={result ? source.height || 3 : undefined}
+      className={cn(result ? 'max-h-[600px] w-full object-contain' : 'size-full object-cover', !src && 'invisible')}
       loading="lazy"
+      decoding="async"
+      onError={src && src !== url ? onError : undefined}
     />
-  ) : source.kind === 'video' ? (
-    <video src={source.url} muted preload="metadata" className="size-full object-cover" />
-  ) : (
-    <span className="flex size-full items-center justify-center text-muted-foreground">
-      <AudioLines className="size-8" />
-    </span>
   )
 }
 

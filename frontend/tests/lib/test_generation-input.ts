@@ -10,14 +10,14 @@ const reference: Mode = { id: 'reference', label: '全能参考', request_mode: 
 const video: GenerationModel = {
   id: 'video', name: '视频模型', enabled: true, context_ir_enabled: true,
   ir_llms: [{ id: 'local', name: '本地', model: 'llm', api_model_id: 'video:ir:local' }],
-  capabilities: { modes: [text, { ...text, id: 'first', label: '首帧生成', images: 1, first_frame: true }, reference], ratios: ['16:9', '3:4'], resolutions: ['360P', 'custom'], duration: { min: 1, max: 15, step: 1 }, audio: { toggle: false, default: true, description: '' }, defaults: { mode: 'text', ratio: '16:9', resolution: '360P', duration: 1 }, custom_dimensions: { min: 32, max: 4096, step: 32 } },
+  capabilities: { modes: [text, { ...text, id: 'first', label: '首帧生成', images: 1, first_frame: true }, reference], ratios: ['16:9', '3:4'], resolutions: ['360P', 'custom'], duration: { min: 1, max: 15, step: 1 }, defaults: { mode: 'text', ratio: '16:9', resolution: '360P', duration: 1 }, custom_dimensions: { min: 32, max: 4096, step: 32 } },
 }
 const image: GenerationModel = {
   ...video, id: 'image', name: '图像模型', config_json: { media_type: 'image' },
   ir_llms: [{ id: 'local', name: '本地', model: 'llm', api_model_id: 'image:ir:local' }],
-  capabilities: { ...video.capabilities!, modes: [text, { ...reference, label: '参考图生成', images: 16, videos: 0, audios: 0 }], resolutions: ['4MP', 'custom'], duration: { min: 1, max: 1, step: 1 }, audio: { toggle: false, default: false, description: '' }, defaults: { mode: 'text', ratio: '3:4', resolution: '4MP', duration: 1 }, n: { min: 1, max: 4, default: 1 }, output_formats: ['png', 'webp'], custom_dimensions: { min: 512, max: 8192, step: 32 } },
+  capabilities: { ...video.capabilities!, modes: [text, { ...reference, label: '参考图生成', images: 16, videos: 0, audios: 0 }], resolutions: ['4MP', 'custom'], duration: { min: 1, max: 1, step: 1 }, defaults: { mode: 'text', ratio: '3:4', resolution: '4MP', duration: 1 }, n: { min: 1, max: 4, default: 1 }, output_formats: ['png', 'webp'], custom_dimensions: { min: 512, max: 8192, step: 32 } },
 }
-const config: ChatConfig = { modelId: 'video', apiModelId: 'video:ir:local', irProviderId: 'local', modeId: 'reference', ratio: '3:4', resolution: '360P', duration: 15, width: 320, height: 240, audio: true }
+const config: ChatConfig = { modelId: 'video', apiModelId: 'video:ir:local', irProviderId: 'local', modeId: 'reference', ratio: '3:4', resolution: '360P', duration: 15, width: 320, height: 240 }
 const clip = { kind: 'video' as const, name: 'reference.mp4', size: 3000 }
 const picture = { kind: 'image' as const, name: 'reference.png', size: 1000 }
 
@@ -38,7 +38,6 @@ test('test_should_retain_choices_when_switching_model', () => {
   assert.equal(selected.ratio, '3:4')
   assert.equal(selected.resolution, '4MP')
   assert.equal(selected.duration, 1)
-  assert.equal(selected.audio, false)
   assert.equal(selected.irProviderId, 'local')
   assert.equal(selected.n, 1)
   assert.equal(selected.outputFormat, 'png')

@@ -1,10 +1,10 @@
-import { Download, Loader2, RotateCcw, Sparkles } from 'lucide-react'
-import { type GenerationModel } from '@/lib/api'
+import { videoSourceId } from '@/lib/tela-upscale'
+import { Download, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { type LogRow, type UpscalePresetMode, type ResultOutput, isAlreadyUpscaled } from './records'
+import { type LogRow, type RenderUpscale, type ResultOutput, isAlreadyUpscaled } from './records'
 
 export function outputDownloadUrl(url: string) {
   return `${url}${url.includes('?') ? '&' : '?'}download=true`
@@ -15,11 +15,7 @@ export function OutputDialog({
   detail,
   loading,
   error,
-  upscaleModel,
-  upscaling,
-  upscalePreset,
-  onUpscalePresetChange,
-  onUpscale,
+  renderUpscale,
   onEditRegenerate,
   onOpenChange,
 }: {
@@ -27,16 +23,12 @@ export function OutputDialog({
   detail: any
   loading: boolean
   error: string
-  upscaleModel?: GenerationModel
-  upscaling?: boolean
-  upscalePreset: UpscalePresetMode
-  onUpscalePresetChange: (mode: UpscalePresetMode) => void
-  onUpscale?: (output: ResultOutput, sourceTaskId?: string) => void
+  renderUpscale?: RenderUpscale
   onEditRegenerate?: (detail: any) => void
   onOpenChange: (open: boolean) => void
 }) {
-  const { outputs, canUpscale, supportsPresetSwitch }: { outputs: ResultOutput[]; canUpscale: boolean; supportsPresetSwitch: boolean } =
-    outputControls(detail, upscaleModel)
+  const outputs: ResultOutput[] = detail?.task?.outputs || detail?.task?.output?.assets || []
+  const canUpscale = canUpscaleVideo(detail)
   const triggerEditRegenerate = () => {
     if (!detail || !onEditRegenerate) return
     onOpenChange(false)
@@ -67,14 +59,7 @@ export function OutputDialog({
                     {output.type === 'audio' && <audio controls preload="metadata" src={output.url} aria-label={title} className="w-full" />}
                     {renderPreviewActions({
                       output,
-                      canUpscale,
-                      onUpscale,
-                      upscaling,
-                      detail,
-                      log,
-                      supportsPresetSwitch,
-                      upscalePreset,
-                      onUpscalePresetChange,
+                      upscaleAction: canUpscale && output.type === 'video' && output.url && renderUpscale?.(output, detail.task_id || log?.task_id || undefined, videoSourceId(detail)),
                       outputs,
                       onEditRegenerate,
                       triggerEditRegenerate,
@@ -109,14 +94,7 @@ export function OutputDialog({
 
 type RenderPreviewActionsOptions = {
   output: ResultOutput
-  canUpscale: boolean
-  onUpscale: ((output: ResultOutput, sourceTaskId?: string) => void) | undefined
-  upscaling: boolean | undefined
-  detail: any
-  log: LogRow | null
-  supportsPresetSwitch: boolean
-  upscalePreset: UpscalePresetMode
-  onUpscalePresetChange: (mode: UpscalePresetMode) => void
+  upscaleAction?: React.ReactNode
   outputs: ResultOutput[]
   onEditRegenerate: ((detail: any) => void) | undefined
   triggerEditRegenerate: () => void
@@ -124,14 +102,7 @@ type RenderPreviewActionsOptions = {
 
 function renderPreviewActions({
   output,
-  canUpscale,
-  onUpscale,
-  upscaling,
-  detail,
-  log,
-  supportsPresetSwitch,
-  upscalePreset,
-  onUpscalePresetChange,
+  upscaleAction,
   outputs,
   onEditRegenerate,
   triggerEditRegenerate,
@@ -144,32 +115,7 @@ function renderPreviewActions({
           下载原文件
         </a>
       </Button>
-      {canUpscale && output.type === 'video' && onUpscale && (
-        <>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={upscaling}
-            onClick={() => onUpscale(output, detail?.task_id || log?.task_id || undefined)}
-          >
-            {upscaling ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-            {upscaling ? '正在提交…' : '超分 2K'}
-          </Button>
-          {supportsPresetSwitch && (
-            <select
-              aria-label="超分策略"
-              value={upscalePreset}
-              disabled={upscaling}
-              onChange={(event) => onUpscalePresetChange(event.target.value as UpscalePresetMode)}
-              className="h-9 rounded-md border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="fidelity">2 步 · 原画保真</option>
-              <option value="realistic">3 步 · 写实精修</option>
-            </select>
-          )}
-        </>
-      )}
+      {upscaleAction}
       {outputs.length === 1 && onEditRegenerate && (
         <Button
           type="button"
@@ -201,13 +147,8 @@ function outputTitle(output: ResultOutput, outputs: ResultOutput[], index: numbe
   return title
 }
 
-function outputControls(detail: any, upscaleModel: GenerationModel | undefined) {
-  const outputs: ResultOutput[] = detail?.task?.outputs || detail?.task?.output?.assets || []
-  const canUpscale = Boolean(upscaleModel && detail && (detail.task?.status || detail.status) === 'completed' && !isAlreadyUpscaled(detail))
-  const supportsPresetSwitch = Boolean(
-    upscaleModel?.config_json?.parameters_schema?.properties?.steps && upscaleModel?.config_json?.parameters_schema?.properties?.sharp_curve,
-  )
-  return { outputs, canUpscale, supportsPresetSwitch }
+function canUpscaleVideo(detail: any) {
+  return (detail?.task?.status || detail?.status) === 'completed' && !isAlreadyUpscaled(detail)
 }
 
 function PreviewStatus({ loading, error }: { loading: boolean; error: string }) {
